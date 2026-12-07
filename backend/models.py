@@ -23,6 +23,8 @@ class User(Base):
     verify_token = Column(String(64), default="")
     reset_token = Column(String(64), default="")
     reset_expires = Column(DateTime, nullable=True)
+    failed_login_attempts = Column(Integer, default=0)
+    lockout_until = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     jobs = relationship("Job", back_populates="employer", cascade="all,delete")
