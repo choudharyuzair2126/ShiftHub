@@ -13,12 +13,10 @@ from ..services.email_service import send_email, verification_email, reset_email
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 settings = get_settings()
 
+MAX_FAILED_ATTEMPTS = 5
+LOCKOUT_MINUTES = 15
 
 def _send_verification(user: User) -> None:
-    """
-    Regenerate the verification token and email the link.
-    IMPORTANT: The caller MUST call db.commit() after this function.
-    """
     user.verify_token = new_token()
     link = f"{settings.APP_BASE_URL}/#/verify?token={user.verify_token}"
     send_email(
@@ -28,39 +26,61 @@ def _send_verification(user: User) -> None:
         html=verification_email(user.full_name, link),
     )
 
-
 @router.post("/register", response_model=Token)
 def register(data: UserRegister, db: Session = Depends(get_db)):
     if db.query(User).filter(User.email == data.email.lower()).first():
         raise HTTPException(400, "Email already registered")
 
-    # Create user WITHOUT a verification token — the token will be set below.
     u = User(
         email=data.email.lower(),
         password_hash=hash_password(data.password),
         full_name=data.full_name,
         role=data.role if data.role in ("student", "employer") else "student",
         city=data.city or "",
-        verify_token="",       # ← empty for now
+        verify_token="",
     )
     db.add(u)
     db.commit()
     db.refresh(u)
 
-    # Generate the token, store it in memory, then COMMIT so the DB matches
-    # what's inside the email.
     _send_verification(u)
-    db.commit()                # ← THE FIX: persist the new token
+    db.commit()
     db.refresh(u)
 
     return Token(access_token=create_token(u.id), user=UserOut.model_validate(u))
 
-
 @router.post("/login", response_model=Token)
 def login(data: UserLogin, db: Session = Depends(get_db)):
     u = db.query(User).filter(User.email == data.email.lower()).first()
-    if not u or not verify_password(data.password, u.password_hash):
+    
+    # 1. Check if user exists
+    if not u:
         raise HTTPException(401, "Invalid email or password")
+
+    # 2. Check if the account is currently locked out
+    if u.lockout_until and u.lockout_until > datetime.utcnow():
+        time_left = int((u.lockout_until - datetime.utcnow()).total_seconds() / 60) + 1
+        raise HTTPException(403, f"Account locked due to too many failed attempts. Try again in {time_left} minutes.")
+
+    # 3. Verify password
+    if not verify_password(data.password, u.password_hash):
+        # Increment failed attempts
+        u.failed_login_attempts += 1
+        
+        # Lock the account if threshold is reached
+        if u.failed_login_attempts >= MAX_FAILED_ATTEMPTS:
+            u.lockout_until = datetime.utcnow() + timedelta(minutes=LOCKOUT_MINUTES)
+            db.commit()
+            raise HTTPException(403, f"Too many failed attempts. Account locked for {LOCKOUT_MINUTES} minutes.")
+        
+        db.commit()
+        raise HTTPException(401, f"Invalid email or password. {MAX_FAILED_ATTEMPTS - u.failed_login_attempts} attempts remaining.")
+
+    # 4. Successful login: Reset attempts and lockout
+    u.failed_login_attempts = 0
+    u.lockout_until = None
+    db.commit()
+
     return Token(access_token=create_token(u.id), user=UserOut.model_validate(u))
 
 
