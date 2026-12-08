@@ -23,14 +23,24 @@ export function loginView() {
 export function registerView() {
   return authShell("Create your account", "Join ShiftHub in under a minute", `
     <form data-form="register">
+      
       <div class="field">
         <label>I am a…</label>
-        <select class="select" name="role">
+        <!-- Toggles the company name field based on selection -->
+        <select class="select" name="role" onchange="document.getElementById('company-name-field').style.display = this.value === 'employer' ? 'grid' : 'none';">
           <option value="student">Student looking for work</option>
           <option value="employer">Employer posting jobs</option>
         </select>
       </div>
+
       <div class="field"><label>Full name</label><input class="input" name="full_name" required placeholder="Jane Doe" /></div>
+      
+      <!-- Hidden by default, shows if user selects Employer -->
+      <div class="field" id="company-name-field" style="display: none;">
+        <label>Company Name</label>
+        <input class="input" name="company_name" placeholder="e.g. Tech Corp" />
+      </div>
+
       <div class="field"><label>Email</label><input class="input" type="email" name="email" required placeholder="you@example.com" /></div>
       <div class="field"><label>City</label><input class="input" name="city" placeholder="Sahiwal" /></div>
       <div class="field"><label>Password</label><input class="input" type="password" name="password" minlength="6" required placeholder="At least 6 characters" /></div>
@@ -58,10 +68,6 @@ export function resetView() {
     </form>
   `);
 }
-
-// ---------------------------------------------------------------------------
-// Verify-pending page — shown when user is logged in but not verified
-// ---------------------------------------------------------------------------
 
 export function verifyPendingView() {
   const u = session.user;
@@ -100,10 +106,6 @@ export function verifyPendingView() {
     </div>
   </div>`;
 }
-
-// ---------------------------------------------------------------------------
-// Shell
-// ---------------------------------------------------------------------------
 
 function authShell(title, subtitle, body) {
   return `
