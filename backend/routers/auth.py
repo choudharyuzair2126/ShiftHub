@@ -38,6 +38,7 @@ def register(data: UserRegister, db: Session = Depends(get_db)):
         full_name=data.full_name,
         role=data.role if data.role in ("student", "employer") else "student",
         city=data.city or "",
+        company_name=data.company_name or "",
         verify_token="",
     )
     db.add(u)
@@ -62,7 +63,6 @@ def login(data: UserLogin, db: Session = Depends(get_db)):
     now = datetime.now(timezone.utc)
     if u.lockout_until:
         lockout_until = u.lockout_until
-        # Ensure the DB datetime has timezone info attached
         if lockout_until.tzinfo is None:
             lockout_until = lockout_until.replace(tzinfo=timezone.utc)
             
@@ -71,7 +71,6 @@ def login(data: UserLogin, db: Session = Depends(get_db)):
             minutes_left = math.ceil(seconds_left / 60)
             raise HTTPException(403, f"Account locked due to too many failed attempts. Try again in {minutes_left} minutes.")
         else:
-            # Lockout expired, reset the counters automatically
             u.lockout_until = None
             u.failed_login_attempts = 0
             db.commit()
@@ -80,7 +79,6 @@ def login(data: UserLogin, db: Session = Depends(get_db)):
     if not verify_password(data.password, u.password_hash):
         u.failed_login_attempts += 1
         
-        # Lock the account if threshold is reached
         if u.failed_login_attempts >= MAX_FAILED_ATTEMPTS:
             u.lockout_until = now + timedelta(minutes=LOCKOUT_MINUTES)
             db.commit()
@@ -90,7 +88,7 @@ def login(data: UserLogin, db: Session = Depends(get_db)):
         attempts_left = MAX_FAILED_ATTEMPTS - u.failed_login_attempts
         raise HTTPException(401, f"Invalid email or password. {attempts_left} attempts remaining.")
 
-    # 4. Successful login: Reset attempts and lockout
+    # 4. Successful login
     u.failed_login_attempts = 0
     u.lockout_until = None
     db.commit()
