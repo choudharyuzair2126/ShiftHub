@@ -8,6 +8,7 @@ class UserRegister(BaseModel):
     full_name: str
     role: str = "student"
     city: Optional[str] = ""
+    company_name: Optional[str] = ""
 
 class UserLogin(BaseModel):
     email: EmailStr
