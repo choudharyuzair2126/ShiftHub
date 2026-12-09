@@ -32,7 +32,7 @@ export async function employerDashboardView(ctx) {
       ${jobs.length ? `
         <div class="grid grid--2">
           ${jobs.map(j => `
-            <div class="card">
+            <div class="card" style="${j.is_active ? '' : 'opacity: 0.6;'}">
               <div class="card__head">
                 <div>
                   <div class="card__title">${escape(j.title)}</div>
@@ -44,8 +44,14 @@ export async function employerDashboardView(ctx) {
                 <span>💰 ${escape(j.payLabel)}</span>
                 ${j.shift ? `<span>⏰ ${escape(j.shift)}</span>` : ""}
               </div>
-              <div class="flex gap-2 mt-4">
+              <div class="flex gap-2 mt-4" style="flex-wrap: wrap;">
                 <button class="btn btn--soft btn--sm" data-view-apps="${j.id}">View applicants</button>
+                
+                <!-- NEW TOGGLE BUTTON -->
+                <button class="btn btn--ghost btn--sm" data-toggle-job="${j.id}">
+                  ${j.is_active ? "Close Job" : "Reopen Job"}
+                </button>
+                
                 <button class="btn btn--ghost btn--sm" data-del-job="${j.id}">Delete</button>
               </div>
             </div>`).join("")}
@@ -56,8 +62,10 @@ export async function employerDashboardView(ctx) {
 
 function bind(jobs) {
   document.querySelector("[data-new-job]")?.addEventListener("click", openPostModal);
+  
+  // Delete Job
   document.querySelectorAll("[data-del-job]").forEach(b => b.addEventListener("click", async () => {
-    if (!confirm("Delete this job?")) return;
+    if (!confirm("Delete this job? This cannot be undone.")) return;
     try {
       await jobsVM.remove(Number(b.dataset.delJob));
       toast.success("Job deleted");
@@ -65,18 +73,24 @@ function bind(jobs) {
     } catch (e) { toast.error(e.message); }
   }));
 
+  // Toggle Status
   document.querySelectorAll("[data-toggle-job]").forEach(b => b.addEventListener("click", async () => {
     try {
       await jobsVM.toggleStatus(Number(b.dataset.toggleJob));
       toast.success("Job status updated");
-      window.dispatchEvent(new Event("hashchange")); // Refresh dashboard
+      window.dispatchEvent(new Event("hashchange")); 
     } catch (e) { toast.error(e.message); }
   }));
 
+  // View Applicants
   document.querySelectorAll("[data-view-apps]").forEach(b =>
     b.addEventListener("click", () => openApplicants(Number(b.dataset.viewApps), jobs))
   );
 }
+
+// ---------------------------------------------------------------------------
+// Modals & Forms
+// ---------------------------------------------------------------------------
 
 function openPostModal() {
   const root = document.getElementById("modal-root");
@@ -88,10 +102,7 @@ function openPostModal() {
           <button class="btn btn--icon btn--ghost" data-close>✕</button>
         </div>
         <form data-job-form>
-          <div class="field"><label>Job title</label><input class="input" name="title" required /></div>
-          <div class="field"><label>Pay</label><input class="input" name="pay" placeholder="Rs 300/hr" /></div>
-          <button type="button" class="btn btn--soft" data-generate-draft>✨ Generate editable draft with AI</button>
-          <p class="text-muted text-sm" data-draft-status>Enter a job title and pay, then generate a draft to review before publishing.</p>
+          <div class="field"><label>Title</label><input class="input" name="title" required /></div>
           <div class="grid grid--2" style="gap:.75rem">
             <div class="field"><label>City</label><input class="input" name="city" required /></div>
             <div class="field"><label>Category</label>
@@ -99,6 +110,7 @@ function openPostModal() {
                 ${["General","Cafe","Restaurant","Retail","Tutoring","Delivery","Office","Events"].map(c => `<option>${c}</option>`).join("")}
               </select>
             </div>
+            <div class="field"><label>Pay</label><input class="input" name="pay" placeholder="Rs 300/hr" /></div>
             <div class="field"><label>Job type</label>
               <select class="select" name="job_type"><option>Part-time</option><option>Full-time</option><option>Internship</option><option>Gig</option></select>
             </div>
@@ -119,43 +131,7 @@ function openPostModal() {
   root.querySelector("[data-modal]").addEventListener("click", e => e.stopPropagation());
   function close() { root.innerHTML = ""; }
 
-  const form = root.querySelector("[data-job-form]");
-  const generateButton = form.querySelector("[data-generate-draft]");
-  generateButton.addEventListener("click", async () => {
-    const title = form.elements.namedItem("title").value.trim();
-    if (!title) {
-      toast.error("Enter a job title first.");
-      form.elements.namedItem("title").focus();
-      return;
-    }
-
-    const payload = Object.fromEntries(new FormData(form));
-    delete payload.required_skills;
-    const originalText = generateButton.textContent;
-    generateButton.disabled = true;
-    form.querySelector('button[type="submit"]').disabled = true;
-    generateButton.textContent = "Generating draft…";
-
-    try {
-      const draft = await jobsVM.generateDraft(payload);
-      for (const field of ["title", "description", "category", "city", "address", "pay", "job_type", "shift"]) {
-        const input = form.elements.namedItem(field);
-        if (input && draft[field] != null) input.value = draft[field];
-      }
-      form.elements.namedItem("required_skills").value = (draft.required_skills || []).join(", ");
-      form.querySelector("[data-draft-status]").textContent =
-        "AI draft ready. Review and edit the details, then publish when you're satisfied.";
-      toast.success("Job draft generated. Review it before publishing.");
-    } catch (err) {
-      toast.error(err.message);
-    } finally {
-      generateButton.disabled = false;
-      generateButton.textContent = originalText;
-      form.querySelector('button[type="submit"]').disabled = false;
-    }
-  });
-
-  form.addEventListener("submit", async (e) => {
+  root.querySelector("[data-job-form]").addEventListener("submit", async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
     const payload = Object.fromEntries(fd);
