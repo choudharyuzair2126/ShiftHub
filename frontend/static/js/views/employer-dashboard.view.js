@@ -64,6 +64,15 @@ function bind(jobs) {
       window.dispatchEvent(new Event("hashchange"));
     } catch (e) { toast.error(e.message); }
   }));
+
+   document.querySelectorAll("[data-toggle-job]").forEach(b => b.addEventListener("click", async () => {
+    try {
+      await jobsVM.toggleStatus(Number(b.dataset.toggleJob));
+      toast.success("Job status updated");
+      window.dispatchEvent(new Event("hashchange")); // Refresh dashboard
+    } catch (e) { toast.error(e.message); }
+  }));
+
   document.querySelectorAll("[data-view-apps]").forEach(b =>
     b.addEventListener("click", () => openApplicants(Number(b.dataset.viewApps), jobs))
   );
