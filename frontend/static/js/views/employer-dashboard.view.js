@@ -65,7 +65,7 @@ function bind(jobs) {
     } catch (e) { toast.error(e.message); }
   }));
 
-   document.querySelectorAll("[data-toggle-job]").forEach(b => b.addEventListener("click", async () => {
+  document.querySelectorAll("[data-toggle-job]").forEach(b => b.addEventListener("click", async () => {
     try {
       await jobsVM.toggleStatus(Number(b.dataset.toggleJob));
       toast.success("Job status updated");
