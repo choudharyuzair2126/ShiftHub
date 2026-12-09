@@ -31,4 +31,7 @@ export const jobsVM = {
   async remove(id) {
     await api.del(`/api/jobs/${id}`);
   },
+  async toggleStatus(id) {
+    return await api.patch(`/api/jobs/${id}/toggle`, {});
+  }
 };
