@@ -46,12 +46,9 @@ export async function employerDashboardView(ctx) {
               </div>
               <div class="flex gap-2 mt-4" style="flex-wrap: wrap;">
                 <button class="btn btn--soft btn--sm" data-view-apps="${j.id}">View applicants</button>
-                
-                <!-- NEW TOGGLE BUTTON -->
                 <button class="btn btn--ghost btn--sm" data-toggle-job="${j.id}">
                   ${j.is_active ? "Close Job" : "Reopen Job"}
                 </button>
-                
                 <button class="btn btn--ghost btn--sm" data-del-job="${j.id}">Delete</button>
               </div>
             </div>`).join("")}
@@ -63,7 +60,6 @@ export async function employerDashboardView(ctx) {
 function bind(jobs) {
   document.querySelector("[data-new-job]")?.addEventListener("click", openPostModal);
   
-  // Delete Job
   document.querySelectorAll("[data-del-job]").forEach(b => b.addEventListener("click", async () => {
     if (!confirm("Delete this job? This cannot be undone.")) return;
     try {
@@ -73,7 +69,6 @@ function bind(jobs) {
     } catch (e) { toast.error(e.message); }
   }));
 
-  // Toggle Status
   document.querySelectorAll("[data-toggle-job]").forEach(b => b.addEventListener("click", async () => {
     try {
       await jobsVM.toggleStatus(Number(b.dataset.toggleJob));
@@ -82,14 +77,13 @@ function bind(jobs) {
     } catch (e) { toast.error(e.message); }
   }));
 
-  // View Applicants
   document.querySelectorAll("[data-view-apps]").forEach(b =>
     b.addEventListener("click", () => openApplicants(Number(b.dataset.viewApps), jobs))
   );
 }
 
 // ---------------------------------------------------------------------------
-// Modals & Forms
+// Post Job Modal with AI Drafting
 // ---------------------------------------------------------------------------
 
 function openPostModal() {
@@ -101,8 +95,19 @@ function openPostModal() {
           <h3 style="margin:0">Post a new job</h3>
           <button class="btn btn--icon btn--ghost" data-close>✕</button>
         </div>
+
+        <!-- AI DRAFT BUTTON BANNER -->
+        <div style="background:rgba(99, 102, 241, 0.1);border:1px solid rgba(99, 102, 241, 0.2);color:var(--brand-700);padding:.75rem;border-radius:var(--radius-sm);font-size:.85rem;margin-bottom:1.25rem;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.5rem;">
+          <span><b>Short on time?</b> Just enter a title and let AI write the rest.</span>
+          <button type="button" class="btn btn--primary btn--sm" id="ai-draft-btn">✨ AI Auto-Fill</button>
+        </div>
+
         <form data-job-form>
-          <div class="field"><label>Title</label><input class="input" name="title" required /></div>
+          <div class="field">
+            <label>Job Title <span style="color:var(--c-danger)">*</span></label>
+            <input class="input" name="title" required placeholder="e.g. Barista, Math Tutor" />
+          </div>
+          
           <div class="grid grid--2" style="gap:.75rem">
             <div class="field"><label>City</label><input class="input" name="city" required /></div>
             <div class="field"><label>Category</label>
@@ -117,8 +122,10 @@ function openPostModal() {
             <div class="field"><label>Shift</label><input class="input" name="shift" placeholder="Evenings 5-9 PM" /></div>
             <div class="field"><label>Address</label><input class="input" name="address" /></div>
           </div>
+          
           <div class="field"><label>Required skills (comma-separated)</label><input class="input" name="required_skills" placeholder="Communication, POS" /></div>
           <div class="field"><label>Description</label><textarea class="textarea" name="description" required></textarea></div>
+          
           <div class="flex gap-2" style="justify-content:flex-end">
             <button type="button" class="btn btn--ghost" data-close>Cancel</button>
             <button type="submit" class="btn btn--primary">Publish job</button>
@@ -131,19 +138,79 @@ function openPostModal() {
   root.querySelector("[data-modal]").addEventListener("click", e => e.stopPropagation());
   function close() { root.innerHTML = ""; }
 
-  root.querySelector("[data-job-form]").addEventListener("submit", async (e) => {
+  const form = root.querySelector("[data-job-form]");
+  const aiBtn = root.querySelector("#ai-draft-btn");
+
+  // --- AI DRAFT LOGIC ---
+  aiBtn.addEventListener("click", async () => {
+    const title = form.querySelector('[name="title"]').value.trim();
+    if (!title) {
+      toast.info("Please enter a Job Title first so the AI knows what to write.");
+      form.querySelector('[name="title"]').focus();
+      return;
+    }
+
+    const originalText = aiBtn.textContent;
+    aiBtn.disabled = true;
+    aiBtn.textContent = "✨ Generating...";
+
+    try {
+      const fd = new FormData(form);
+      const payload = {
+        title: title,
+        pay: fd.get("pay") || "",
+        city: fd.get("city") || "",
+        category: fd.get("category") || "General",
+        job_type: fd.get("job_type") || "Part-time",
+        shift: fd.get("shift") || "",
+        address: fd.get("address") || ""
+      };
+
+      const draft = await jobsVM.draftJob(payload);
+
+      // Populate the form with AI generated data
+      form.querySelector('[name="description"]').value = draft.description || "";
+      form.querySelector('[name="required_skills"]').value = (draft.required_skills || []).join(", ");
+      
+      if (draft.category) form.querySelector('[name="category"]').value = draft.category;
+      if (draft.pay && !payload.pay) form.querySelector('[name="pay"]').value = draft.pay;
+
+      toast.success("AI has drafted the job details! Review and publish.");
+    } catch (err) {
+      toast.error(err.message || "Failed to generate AI draft.");
+    } finally {
+      aiBtn.disabled = false;
+      aiBtn.textContent = originalText;
+    }
+  });
+
+  // --- SAVE JOB ---
+  form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
     const payload = Object.fromEntries(fd);
     payload.required_skills = (payload.required_skills || "").split(",").map(s => s.trim()).filter(Boolean);
+    
+    const submitBtn = form.querySelector('button[type="submit"]');
+    submitBtn.disabled = true;
+    submitBtn.textContent = "Publishing...";
+
     try {
       await jobsVM.create(payload);
-      toast.success("Job posted!");
+      toast.success("Job posted successfully!");
       close();
       window.dispatchEvent(new Event("hashchange"));
-    } catch (err) { toast.error(err.message); }
+    } catch (err) { 
+      toast.error(err.message); 
+      submitBtn.disabled = false;
+      submitBtn.textContent = "Publish job";
+    }
   });
 }
+
+// ---------------------------------------------------------------------------
+// Applicants & Profile Modals
+// ---------------------------------------------------------------------------
 
 async function openApplicants(jobId, jobs) {
   const job = jobs.find(j => j.id === jobId);
