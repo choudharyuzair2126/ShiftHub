@@ -21,9 +21,6 @@ export const jobsVM = {
     const data = await api.post("/api/jobs", payload);
     return Job.from(data);
   },
-  async generateDraft(payload) {
-    return api.post("/api/jobs/draft", payload);
-  },
   async mine() {
     const data = await api.get("/api/jobs/employer/mine");
     return data.map(Job.from);
@@ -33,7 +30,8 @@ export const jobsVM = {
   },
   async toggleStatus(id) {
     return await api.patch(`/api/jobs/${id}/toggle`, {});
-  }
+  },
+  // NEW: AI Job Draft Generation
   async draftJob(payload) {
     const data = await api.post("/api/jobs/draft", payload);
     return data;
