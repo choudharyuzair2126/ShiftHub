@@ -34,4 +34,8 @@ export const jobsVM = {
   async toggleStatus(id) {
     return await api.patch(`/api/jobs/${id}/toggle`, {});
   }
+  async draftJob(payload) {
+    const data = await api.post("/api/jobs/draft", payload);
+    return data;
+  }
 };
