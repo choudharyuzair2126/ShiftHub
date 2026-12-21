@@ -1,3 +1,8 @@
+# ShiftHub — Updated 21 December 2026 (FINAL)
+Verification system + Admin Panel + all bug fixes + admin creation via
+environment variables (no Render shell needed). If this line is at the top,
+you have the latest code.
+
 # ShiftHub
 # ShiftHub
 # ShiftHub
@@ -53,3 +58,9 @@ columns/tables automatically on startup.
 - Job creation accepts `client_request_id` (idempotency key) so double-clicks/retries return the same job.
 - `GET /api/notifications/unread-count` returns `{"unread_count": n}`.
 - Existing databases are upgraded automatically on startup (new columns/indexes, duplicate cleanup).
+
+**No shell? (Render free plan)** Set `ADMIN_EMAIL`, `ADMIN_PASSWORD` and
+`ADMIN_NAME` in the Render dashboard under Environment, deploy/restart once,
+and the admin account is created automatically on startup. Log in, then
+**remove `ADMIN_PASSWORD`** from the environment — while it stays set, every
+restart resets the admin password to that value.

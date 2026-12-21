@@ -94,6 +94,61 @@ def _ensure_schema_columns():
 
 _ensure_schema_columns()
 
+def _seed_admin_from_env():
+    """Create/promote the admin account from ADMIN_EMAIL / ADMIN_PASSWORD /
+    ADMIN_NAME environment variables, so no shell access is needed (Render
+    free plan has no shell). Set the variables in the Render dashboard,
+    deploy/restart once, log in, then REMOVE ADMIN_PASSWORD from the
+    environment — while it is set, every restart resets the admin password
+    to that value."""
+    email = (os.environ.get("ADMIN_EMAIL") or "").strip().lower()
+    password = os.environ.get("ADMIN_PASSWORD") or ""
+    if not email or not password:
+        return
+    if len(password) < 8:
+        print("⚠️  ADMIN_PASSWORD is shorter than 8 characters; admin not seeded.")
+        return
+    try:
+        from .database import SessionLocal
+        from .models import User
+        from .security import hash_password
+
+        db = SessionLocal()
+        try:
+            user = db.query(User).filter(User.email == email).first()
+            if user:
+                user.role = "admin"
+                user.password_hash = hash_password(password)
+                user.is_verified = True
+                user.verification_status = "verified"
+                user.is_suspended = False
+                user.failed_login_attempts = 0
+                user.lockout_until = None
+                action = "promoted to admin"
+            else:
+                user = User(
+                    email=email,
+                    password_hash=hash_password(password),
+                    full_name=(os.environ.get("ADMIN_NAME") or "ShiftHub Admin").strip(),
+                    role="admin",
+                    is_verified=True,
+                    verification_status="verified",
+                    is_suspended=False,
+                )
+                db.add(user)
+                action = "created"
+            db.commit()
+            print(f"✅ Admin account {action}: {email} "
+                  "(remove ADMIN_PASSWORD from the environment now)")
+        finally:
+            db.close()
+    except Exception as e:
+        print(f"⚠️  Admin seeding failed: {type(e).__name__}: {e}")
+
+
+_seed_admin_from_env()
+
+
 app = FastAPI(title=settings.APP_NAME)
 
 app.add_middleware(
