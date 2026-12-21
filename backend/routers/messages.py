@@ -6,6 +6,7 @@ from ..database import get_db
 from ..models import Message, Application, Job, User, Notification
 from ..schemas import MessageCreate, MessageOut
 from ..deps import get_current_user
+from ..ratelimit import rate_limit
 
 router = APIRouter(prefix="/api/messages", tags=["messages"])
 
@@ -17,7 +18,7 @@ def _verify_access(app_id: int, user: User, db: Session) -> tuple[Application, J
     if not job:
         raise HTTPException(404, "Job not found")
     if user.id != app.student_id and user.id != job.employer_id:
-        raise HTTPException(403, "Not authorized to view this chat")
+        raise HTTPException(404, "Application not found")  # no existence oracle
     return app, job
 
 @router.get("/application/{app_id}", response_model=List[MessageOut])
@@ -42,7 +43,8 @@ def get_messages(app_id: int, limit: int = Query(100, ge=1, le=200),
         out.append(msg)
     return out
 
-@router.post("/application/{app_id}", response_model=MessageOut)
+@router.post("/application/{app_id}", response_model=MessageOut,
+             dependencies=[Depends(rate_limit("messages", 120, per_user=True))])
 def send_message(app_id: int, data: MessageCreate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     app, job = _verify_access(app_id, user, db)
     

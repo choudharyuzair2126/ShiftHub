@@ -2,12 +2,8 @@ import { verificationBadge } from "../viewmodels/verification.vm.js";
 import { jobsVM } from "../viewmodels/jobs.vm.js";
 import { studentVM } from "../viewmodels/employer.vm.js";
 import { session } from "../core/store.js";
-import { tokenStore } from "../core/api.js";
+import { api } from "../core/api.js";
 import { toast } from "../core/toast.js";
-
-const API = (typeof window !== "undefined" && window.SHIFTHUB_API_BASE
-  ? String(window.SHIFTHUB_API_BASE).replace(/\/+$/, "")
-  : "");
 
 export async function jobDetailView(ctx) {
   const id = Number(ctx.params.id);
@@ -39,17 +35,12 @@ export async function jobDetailView(ctx) {
   let score = null;
   if (canApply && !alreadyApplied) {
     try {
-      const res = await fetch(`${API}/api/jobs/${id}/match`, {
-        headers: { Authorization: `Bearer ${tokenStore.get()}` },
-      });
-      if (res.ok) {
-        const data = await res.json();
-        score = data.score;
-      }
+      const data = await api.get(`/api/jobs/${id}/match`); // timeout + 401 handling included
+      score = data.score;
     } catch {}
   }
 
-  setTimeout(() => bind(job, alreadyApplied), 0);
+  setTimeout(() => bind(job, alreadyApplied, id), 0);
 
   return `
   <section class="section">
@@ -121,9 +112,13 @@ function renderApplyZone({ loggedIn, verified, canApply, alreadyApplied }) {
   return `<button class="btn btn--primary btn--lg" data-apply>Apply now</button>`;
 }
 
-function bind(job, alreadyApplied) {
+function bind(job, alreadyApplied, id) {
+  // Navigated job->job within the tick: don't attach this job's handler
+  // to the new page's Apply button.
+  const path = window.location.hash.replace(/^#/, "").split("?")[0];
+  if (path !== `/jobs/${id}`) return;
   const btn = document.querySelector("[data-apply]");
-  if (!btn || alreadyApplied) return;
+  if (!btn || !btn.isConnected || alreadyApplied) return;
   btn.addEventListener("click", () => openApplyModal(job));
 }
 
@@ -142,7 +137,7 @@ function openApplyModal(job) {
         <form data-apply-form>
           <div class="field">
             <label>Cover note (optional)</label>
-            <textarea class="textarea" name="cover_note" placeholder="Tell them why you're a great fit…"></textarea>
+            <textarea class="textarea" name="cover_note" maxlength="2000" placeholder="Tell them why you're a great fit…"></textarea>
           </div>
           <div class="flex gap-2" style="justify-content:flex-end">
             <button type="button" class="btn btn--ghost" data-close>Cancel</button>
@@ -152,12 +147,26 @@ function openApplyModal(job) {
       </div>
     </div>`;
 
-  root.querySelectorAll("[data-close]").forEach(el => el.addEventListener("click", close));
+  let isSubmitting = false;
+  const applyForm = root.querySelector("[data-apply-form]");
+  root.querySelectorAll("button[data-close]").forEach(el => el.addEventListener("click", () => close()));
+  root.querySelector(".modal-backdrop").addEventListener("click", (e) => {
+    if (e.target !== e.currentTarget) return;
+    if (isSubmitting) return; // never close mid-submit
+    const note = applyForm.querySelector('[name="cover_note"]')?.value.trim();
+    if (note && !confirm("Discard your cover note?")) return;
+    close();
+  });
   root.querySelector("[data-modal]").addEventListener("click", e => e.stopPropagation());
-  function close() { root.innerHTML = ""; }
+  function close(force = false) {
+    if (isSubmitting && !force) return;
+    root.innerHTML = "";
+  }
 
-  root.querySelector("[data-apply-form]").addEventListener("submit", async (e) => {
+  applyForm.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (isSubmitting) return;
+    isSubmitting = true;
     const fd = new FormData(e.target);
     const submitBtn = e.target.querySelector('button[type="submit"]');
     submitBtn.disabled = true;
@@ -175,8 +184,10 @@ function openApplyModal(job) {
           <div class="text-sm text-muted mt-2">You've already submitted an application for this job.</div>
         `;
       }
-      close();
+      isSubmitting = false;
+      close(true);
     } catch (err) {
+      isSubmitting = false;
       toast.error(err.message);
       submitBtn.disabled = false;
       submitBtn.textContent = "Send application";

@@ -137,8 +137,10 @@ def signed_url(storage_key: str, resource_type: str, expires_in: int = 600) -> s
 
 def local_path(storage_key: str) -> str:
     """Absolute path for a local private file, guarded against traversal."""
-    path = os.path.abspath(os.path.join(PRIVATE_DIR, storage_key))
-    if not path.startswith(os.path.abspath(PRIVATE_DIR)):
+    base = os.path.abspath(PRIVATE_DIR)
+    path = os.path.abspath(os.path.join(base, storage_key))
+    # is_relative_to, not startswith: ".../verification_evil" must not pass.
+    if path != base and not path.startswith(base + os.sep):
         raise ValueError("Invalid storage key")
     return path
 

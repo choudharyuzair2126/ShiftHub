@@ -6,7 +6,9 @@ from pydantic_settings import BaseSettings
 
 class Settings(BaseSettings):
     APP_NAME: str = "ShiftHub"
-    APP_ENV: str = "development"
+    # Fail closed: default is production. Local dev must opt in explicitly
+    # with APP_ENV=development (enables /docs and the default secret).
+    APP_ENV: str = "production"
     APP_BASE_URL: str = "http://localhost:8000"
     SECRET_KEY: str = "dev-secret-change-me"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440
@@ -44,7 +46,9 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _require_real_secret_in_production(self):
-        if self.APP_ENV.lower() == "production" and (
+        # Fail closed: only an explicit development env may use the default
+        # secret (a typo'd/missing APP_ENV must not silently run insecure).
+        if self.APP_ENV.lower() != "development" and (
             not self.SECRET_KEY or self.SECRET_KEY == "dev-secret-change-me" or len(self.SECRET_KEY) < 16
         ):
             raise ValueError(
@@ -56,12 +60,12 @@ class Settings(BaseSettings):
     @property
     def cors_origins_list(self) -> List[str]:
         raw = (self.CORS_ORIGINS or "").strip()
-        if not raw or raw == "*":
-            return ["*"]
         out = []
         for o in raw.split(","):
             o = o.strip().rstrip("/")
-            if o:
+            # Never fall back to a wildcard: empty/"*" means no cross-origin
+            # access until real origins are configured.
+            if o and o != "*":
                 out.append(o)
         return out
 

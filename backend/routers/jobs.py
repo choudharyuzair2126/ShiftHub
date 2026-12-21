@@ -1,7 +1,9 @@
+import math
 from datetime import datetime, timedelta
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -86,7 +88,9 @@ def recommended(user: User = Depends(get_current_user), db: Session = Depends(ge
         ai_result = evaluate_match(user, job)
         if ai_result and "score" in ai_result:
             try:
-                final_score = float(ai_result["score"])
+                ai_score = float(ai_result["score"])
+                if math.isfinite(ai_score):  # 1e999 -> inf must not leak out
+                    final_score = max(0.0, min(100.0, ai_score))
             except (TypeError, ValueError):
                 pass
             if isinstance(ai_result.get("reason"), str):
@@ -141,9 +145,19 @@ def toggle_job_status(job_id: int, user: User = Depends(require_role("employer")
     j = db.get(Job, job_id)
     if not j or j.employer_id != user.id:
         raise HTTPException(404, "Job not found or unauthorized")
-    j.is_active = not j.is_active
+    was_active = bool(j.is_active)
+    result = db.execute(
+        update(Job)
+        .where(Job.id == job_id, Job.employer_id == user.id,
+               Job.is_active == was_active)
+        .values(is_active=not was_active)
+    )
+    if result.rowcount == 0:
+        db.rollback()
+        db.refresh(j)
+        return {"ok": True, "is_active": j.is_active}
     db.commit()
-    return {"ok": True, "is_active": j.is_active}
+    return {"ok": True, "is_active": not was_active}
 
 
 @router.get("/{job_id}")
@@ -169,7 +183,8 @@ def job_match(job_id: int, user: User = Depends(require_role("student")),
     return {"score": match_score(user, j)}
 
 
-@router.post("", response_model=JobOut)
+@router.post("", response_model=JobOut,
+             dependencies=[Depends(rate_limit("job-create", 30, per_user=True))])
 def create_job(data: JobCreate, user: User = Depends(require_role("employer")),
                db: Session = Depends(get_db)):
     if not user.is_verified:
@@ -199,6 +214,7 @@ def create_job(data: JobCreate, user: User = Depends(require_role("employer")),
         db.query(Job)
         .filter(
             Job.employer_id == user.id,
+            Job.is_active == True,  # noqa: E712 — a closed job must not swallow a repost
             Job.title == data.title,
             Job.description == data.description,
             Job.city == data.city,

@@ -13,6 +13,7 @@ import html as _html
 import smtplib
 import ssl
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from email.utils import formataddr
@@ -58,12 +59,13 @@ def _send_email_sync(to: str, subject: str, html: str, to_name: str = "") -> boo
     return False
 
 
+_email_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="shifthub-email")
+
+
 def send_email(to: str, subject: str, html: str, to_name: str = "") -> bool:
-    """Queue the email on a background thread so requests never block on
-    Brevo/SMTP latency. Returns True if queued."""
-    threading.Thread(
-        target=_send_email_sync, args=(to, subject, html, to_name), daemon=True
-    ).start()
+    """Queue the email on a bounded pool (max 4 threads) so requests never
+    block on Brevo/SMTP latency and threads can't spawn without limit."""
+    _email_pool.submit(_send_email_sync, to, subject, html, to_name)
     return True
 
 

@@ -9,12 +9,21 @@ export function verificationCardHTML() {
   return `<div id="verification-card" class="card mb-6"><p class="text-muted">Loading verification status…</p></div>`;
 }
 
+const IDENTITY_LABELS = { verified: "Verified ✓", pending: "Pending ⏳", rejected: "Rejected" };
+// Keep the dashboard Identity verification stat in sync with the card so
+// they never contradict each other after submit/cancel (no-op if absent).
+export function updateIdentityStat(status) {
+  const el = document.getElementById("stat-identity");
+  if (el) el.textContent = IDENTITY_LABELS[status] || "Not verified";
+}
+
 export async function bindVerificationCard() {
   const mount = document.getElementById("verification-card");
   if (!mount || !session.user) return;
   try {
     const data = await verificationVM.status();
     session.user.verification_status = data.verification_status;
+    updateIdentityStat(data.verification_status);
     mount.innerHTML = cardHTML(data);
     mount.querySelector("[data-verify-open]")?.addEventListener("click", () => openVerifyModal(data));
     mount.querySelector("[data-verify-cancel]")?.addEventListener("click", async (e) => {
@@ -93,9 +102,28 @@ function openVerifyModal(data) {
       </div>
     </div>`;
 
-  root.querySelectorAll("[data-close]").forEach(el => el.addEventListener("click", close));
+  let isSubmitting = false;
+  const verifyForm = root.querySelector("[data-verify-form]");
+  const initialValues = {};
+  verifyForm.querySelectorAll("input:not([type=file]), textarea, select").forEach(el => {
+    if (el.name) initialValues[el.name] = el.value;
+  });
+  const isDirty = () =>
+    [...verifyForm.querySelectorAll('input[type="file"]')].some(i => i.files.length > 0)
+    || [...verifyForm.querySelectorAll("input:not([type=file]), textarea, select")]
+      .some(el => el.name && el.value !== (initialValues[el.name] ?? ""));
+  root.querySelectorAll("button[data-close]").forEach(el => el.addEventListener("click", () => close()));
+  root.querySelector(".modal-backdrop").addEventListener("click", (e) => {
+    if (e.target !== e.currentTarget) return;
+    if (isSubmitting) return; // never close mid-upload
+    if (isDirty() && !confirm("Discard this verification request? Selected files will be lost.")) return;
+    close();
+  });
   root.querySelector("[data-modal]").addEventListener("click", e => e.stopPropagation());
-  function close() { root.innerHTML = ""; }
+  function close(force = false) {
+    if (isSubmitting && !force) return;
+    root.innerHTML = "";
+  }
 
   const isHeic = (f) => /\.(heic|heif)$/i.test(f.name || "") || /image\/hei[cf]/i.test(f.type || "");
   root.querySelectorAll('input[type="file"]').forEach(input => {
@@ -107,8 +135,7 @@ function openVerifyModal(data) {
     });
   });
 
-  let isSubmitting = false;
-  root.querySelector("[data-verify-form]").addEventListener("submit", async (e) => {
+  verifyForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (isSubmitting) return;
     const form = e.target;
@@ -156,8 +183,11 @@ function openVerifyModal(data) {
       if (before) statusEl.textContent = `Photos compressed: ${formatBytes(before)} → ${formatBytes(after)}. Uploading…`;
 
       await verificationVM.submit(fd);
+      session.user.verification_status = "pending";
+      updateIdentityStat("pending");
       toast.success("Verification request submitted — admin will review it");
-      close();
+      isSubmitting = false;
+      close(true);
       bindVerificationCard();
     } catch (err) {
       toast.error(err.message);

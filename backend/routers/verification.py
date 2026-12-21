@@ -12,9 +12,11 @@ Identity / business verification.
   deleted and no pending request is left behind.
 """
 import os
+from datetime import datetime, timedelta
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, RedirectResponse
 from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
@@ -23,6 +25,7 @@ from sqlalchemy.orm import Session
 from ..config import get_settings
 from ..database import get_db
 from ..deps import get_current_user
+from ..ratelimit import rate_limit
 from ..models import Notification, User, VerificationFile, VerificationRequest
 from ..schemas import VerificationRequestOut, VerificationStatusOut
 from ..services import verification_storage as storage
@@ -65,7 +68,7 @@ def latest_request(user_id: int, db: Session) -> Optional[VerificationRequest]:
 def my_status(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     latest = latest_request(user.id, db)
     return VerificationStatusOut(
-        verification_status=getattr(user, "verification_status", "unverified"),
+        verification_status=getattr(user, "verification_status", None) or "unverified",
         latest_request=request_out(latest, db) if latest else None,
     )
 
@@ -89,7 +92,7 @@ async def _prepare(file: UploadFile, allowed_exts, max_bytes: int, label: str) -
     if kind != "image":
         raise HTTPException(400, f"{label}: this file is not a real image")
     try:
-        compressed = storage.compress_image(data)
+        compressed = await run_in_threadpool(storage.compress_image, data)
     except Exception:
         raise HTTPException(400, f"{label}: this image could not be read")
     return {"data": compressed, "filename": file.filename,
@@ -97,7 +100,8 @@ async def _prepare(file: UploadFile, allowed_exts, max_bytes: int, label: str) -
             "original_size": len(data)}
 
 
-@router.post("/submit", response_model=VerificationRequestOut)
+@router.post("/submit", response_model=VerificationRequestOut,
+             dependencies=[Depends(rate_limit("verification-submit", 5, per_user=True))])
 async def submit(
     organization: str = Form(..., max_length=200),
     business_type: str = Form("", max_length=60),
@@ -118,7 +122,8 @@ async def submit(
         raise HTTPException(400, "Your account is already verified")
     pending = (
         db.query(VerificationRequest)
-        .filter(VerificationRequest.user_id == user.id, VerificationRequest.status == "pending")
+        .filter(VerificationRequest.user_id == user.id,
+                VerificationRequest.status.in_(("pending", "uploading")))
         .first()
     )
     if pending:
@@ -164,7 +169,7 @@ async def submit(
         registration_number=(registration_number or "").strip(),
         document_type=document_type.strip(),
         note=(note or "").strip(),
-        status="pending",
+        status="uploading",  # not admin-actionable until files are stored
     )
     db.add(req)
     try:
@@ -179,7 +184,8 @@ async def submit(
     stored = []
     try:
         for kind, item in prepared:
-            meta = storage.store_file(
+            meta = await run_in_threadpool(
+                storage.store_file,
                 item["data"], item["filename"] or "file", item["content_type"],
                 user.id, user.role, kind,
             )
@@ -195,6 +201,16 @@ async def submit(
                 size_bytes=meta["size_bytes"],
                 original_size_bytes=item["original_size"],
             ))
+        # Flip to pending only now that every file exists; conditional so
+        # a concurrent state change is never overwritten.
+        flipped = db.execute(
+            update(VerificationRequest)
+            .where(VerificationRequest.id == req.id,
+                   VerificationRequest.status == "uploading")
+            .values(status="pending")
+        )
+        if flipped.rowcount == 0:
+            raise RuntimeError("request state changed during upload")
         user.verification_status = "pending"
         # NOTE: company_name is only updated when an admin APPROVES, so an
         # unapproved name can't impersonate another business.
@@ -219,32 +235,50 @@ async def submit(
     return request_out(req, db)
 
 
+# An 'uploading' request older than this is assumed interrupted (process
+# died mid-submit); the user may cancel it instead of waiting for a restart.
+STALE_UPLOADING_MINUTES = 10
+
+
 @router.post("/cancel", response_model=VerificationStatusOut)
 def cancel(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    stale_before = datetime.utcnow() - timedelta(minutes=STALE_UPLOADING_MINUTES)
     pending = (
         db.query(VerificationRequest)
-        .filter(VerificationRequest.user_id == user.id, VerificationRequest.status == "pending")
+        .filter(VerificationRequest.user_id == user.id,
+                VerificationRequest.status.in_(("pending", "uploading")))
         .first()
     )
     if not pending:
         raise HTTPException(400, "No pending verification request to cancel")
-    # Atomic: only cancel if still pending (an admin may have just approved).
+    if pending.status == "uploading" and (pending.created_at or stale_before) > stale_before:
+        raise HTTPException(
+            400, "Your verification upload is still in progress. "
+                 "Please wait a few minutes and try again.")
+    # Atomic: only cancel if still in the state we read (an admin may have
+    # just approved, or the upload may have just flipped to pending — in
+    # the stale case the created_at guard is re-checked too).
+    conds = [VerificationRequest.id == pending.id,
+             VerificationRequest.status == pending.status]
+    if pending.status == "uploading":
+        conds.append(VerificationRequest.created_at <= stale_before)
     result = db.execute(
-        update(VerificationRequest)
-        .where(VerificationRequest.id == pending.id,
-               VerificationRequest.status == "pending")
-        .values(status="cancelled")
+        update(VerificationRequest).where(*conds).values(status="cancelled")
     )
     if result.rowcount == 0:
         db.rollback()
         raise HTTPException(400, "This request was already reviewed and cannot be cancelled")
-    files = list(pending.files)
-    for vf in files:
-        storage.delete_file(vf.provider, vf.storage_key, vf.resource_type)
+    file_metas = [(vf.provider, vf.storage_key, vf.resource_type)
+                  for vf in list(pending.files)]
+    for vf in list(pending.files):
         db.delete(vf)
-    if user.verification_status == "pending":
+    if user.verification_status in ("pending", None):
         user.verification_status = "unverified"
     db.commit()
+    # Storage cleanup only after the DB commit succeeds (a failed commit
+    # must not leave a pending request whose files are gone).
+    for provider, key, rtype in file_metas:
+        storage.delete_file(provider, key, rtype)
     return my_status(user, db)
 
 
@@ -256,7 +290,7 @@ def get_file(file_id: int, user: User = Depends(get_current_user), db: Session =
         raise HTTPException(404, "File not found")
     req = db.get(VerificationRequest, vf.request_id)
     if not req or (user.role != "admin" and req.user_id != user.id):
-        raise HTTPException(403, "You are not allowed to view this file")
+        raise HTTPException(404, "File not found")  # no existence oracle
     if vf.provider == "cloudinary":
         return RedirectResponse(storage.signed_url(vf.storage_key, vf.resource_type))
     path = storage.local_path(vf.storage_key)

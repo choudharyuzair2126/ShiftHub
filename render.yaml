@@ -7,7 +7,7 @@ services:
     branch: main
     rootDir: .
     buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn backend.main:app --host 0.0.0.0 --port $PORT
+    startCommand: uvicorn backend.main:app --host 0.0.0.0 --port $PORT  # No --forwarded-allow-ips: that trusts the spoofable leftmost X-Forwarded-For entry. backend/ratelimit.py keys IP limits on the rightmost entry Render appends.
     healthCheckPath: /health
     autoDeploy: true
     envVars:

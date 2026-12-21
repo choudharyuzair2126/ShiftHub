@@ -14,7 +14,7 @@ export const jobsVM = {
     return Job.from(data);
   },
   async recommended() {
-    const data = await api.get("/api/jobs/recommended");
+    const data = await api.get("/api/jobs/recommended", { timeoutMs: 90000 }); // up to 12 AI calls server-side
     return data.map(d => ({ job: Job.from(d.job), score: d.score }));
   },
   async create(payload) {
@@ -33,7 +33,7 @@ export const jobsVM = {
   },
   // NEW: AI Job Draft Generation
   async draftJob(payload) {
-    const data = await api.post("/api/jobs/draft", payload);
+    const data = await api.post("/api/jobs/draft", payload, { timeoutMs: 90000 }); // AI generation
     return data;
   }
 };

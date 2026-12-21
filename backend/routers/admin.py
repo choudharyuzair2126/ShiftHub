@@ -62,7 +62,9 @@ def stats(admin: User = Depends(require_role("admin")), db: Session = Depends(ge
 def list_verifications(status: str = "pending",
                        admin: User = Depends(require_role("admin")),
                        db: Session = Depends(get_db)):
-    q = db.query(VerificationRequest)
+    # 'uploading' requests are in-flight submissions whose files may not
+    # exist yet — never show/action them in the admin queue.
+    q = db.query(VerificationRequest).filter(VerificationRequest.status != "uploading")
     if status and status != "all":
         q = q.filter(VerificationRequest.status == status)
     rows = q.order_by(VerificationRequest.created_at.desc()).limit(200).all()
@@ -87,7 +89,10 @@ def _claim_review(request_id: int, admin: User, new_status: str, reason: str,
         if not req:
             raise HTTPException(404, "Verification request not found")
         raise HTTPException(400, f"This request was already {req.status}")
-    db.commit()
+    # NO commit here: caller adds user-status/notification/audit writes and
+    # commits everything as ONE transaction, so a crash can't leave an
+    # approved request with a still-pending user and no audit entry.
+    db.flush()
     return db.get(VerificationRequest, request_id)
 
 
@@ -188,28 +193,61 @@ def override_verification(user_id: int, data: AdminVerificationOverride,
     if not user:
         raise HTTPException(404, "User not found")
     user.verification_status = data.status
+    file_metas = []
+    # Include in-flight 'uploading' requests: if we ignore them, the submit
+    # can flip to pending afterwards and overwrite this override. The
+    # submit flip is conditional on status='uploading', so cancelling the
+    # row here makes the in-flight submit fail cleanly instead.
     pending = (
         db.query(VerificationRequest)
         .filter(VerificationRequest.user_id == user.id,
-                VerificationRequest.status == "pending")
+                VerificationRequest.status.in_(("pending", "uploading")))
         .first()
     )
     if pending:
-        if data.status == "verified":
-            pending.status = "approved"
-            pending.reviewed_by = admin.id
-            pending.reviewed_at = datetime.utcnow()
-            if pending.role == "employer" and pending.organization:
+        # An uploading request has incomplete files, so it can never be
+        # approved — it is cancelled either way; only a real pending
+        # request is approved by a 'verified' override.
+        approve_it = data.status == "verified" and pending.status == "pending"
+        claimed = db.execute(
+            update(VerificationRequest)
+            .where(VerificationRequest.id == pending.id,
+                   VerificationRequest.status == pending.status)
+            .values(status="approved" if approve_it else "cancelled",
+                    reviewed_by=admin.id, reviewed_at=datetime.utcnow())
+        )
+        if claimed.rowcount:
+            if approve_it and pending.role == "employer" and pending.organization:
                 user.company_name = pending.organization
+            if not approve_it:
+                file_metas = [(vf.provider, vf.storage_key, vf.resource_type)
+                              for vf in list(pending.files)]
+                for vf in list(pending.files):
+                    db.delete(vf)
         else:
-            pending.status = "cancelled"
-            for vf in list(pending.files):
-                storage.delete_file(vf.provider, vf.storage_key, vf.resource_type)
-                db.delete(vf)
+            # State changed under us (submit flipped / user cancelled):
+            # re-read and cancel whatever is now pending/uploading so the
+            # override still wins, without approving incomplete files.
+            db.expire(pending)
+            if pending.status in ("pending", "uploading"):
+                claimed = db.execute(
+                    update(VerificationRequest)
+                    .where(VerificationRequest.id == pending.id,
+                           VerificationRequest.status == pending.status)
+                    .values(status="cancelled", reviewed_by=admin.id,
+                            reviewed_at=datetime.utcnow())
+                )
+                if claimed.rowcount:
+                    file_metas = [(vf.provider, vf.storage_key, vf.resource_type)
+                                  for vf in list(pending.files)]
+                    for vf in list(pending.files):
+                        db.delete(vf)
     notify(db, user.id, "Verification updated",
            f"An admin set your verification status to {data.status}.", "verification")
     audit(db, admin, "verification_override", "user", user.id, f"Set to {data.status}")
     db.commit()
+    for provider, key, rtype in file_metas:  # storage cleanup after commit
+        storage.delete_file(provider, key, rtype)
     return {"ok": True, "verification_status": user.verification_status}
 
 
@@ -242,11 +280,22 @@ def toggle_job(job_id: int, admin: User = Depends(require_role("admin")),
     job = db.get(Job, job_id)
     if not job:
         raise HTTPException(404, "Job not found")
-    job.is_active = not job.is_active
-    audit(db, admin, "job_closed" if not job.is_active else "job_reopened",
+    was_active = bool(job.is_active)
+    result = db.execute(
+        update(Job)
+        .where(Job.id == job_id, Job.is_active == was_active)
+        .values(is_active=not was_active)
+    )
+    if result.rowcount == 0:
+        # A parallel toggle already flipped it; report current state
+        # instead of flipping it back.
+        db.rollback()
+        db.refresh(job)
+        return {"ok": True, "is_active": job.is_active}
+    audit(db, admin, "job_closed" if was_active else "job_reopened",
           "job", job.id, job.title)
     db.commit()
-    return {"ok": True, "is_active": job.is_active}
+    return {"ok": True, "is_active": not was_active}
 
 
 @router.delete("/jobs/{job_id}")

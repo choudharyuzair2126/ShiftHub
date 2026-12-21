@@ -20,5 +20,5 @@ def chat(data: ChatRequest, db: Session = Depends(get_db)):
         .all()
     )
     ctx = " | ".join([f"{j.title} in {j.city} ({j.category})" for j in jobs])
-    reply = ai_service.chat(data.message, data.history, ctx)
+    reply = ai_service.chat(data.message, [h.model_dump() for h in (data.history or [])], ctx)
     return {"reply": reply}

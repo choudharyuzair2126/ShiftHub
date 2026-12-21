@@ -1,7 +1,7 @@
 import { chatVM } from "../viewmodels/chat.vm.js";
 
 export function renderChatWidget() {
-  const { open, loading, history } = chatVM;
+  const { open, loading, history, draft } = chatVM;
   return `
     ${open ? `
       <div class="chat-panel">
@@ -22,7 +22,7 @@ export function renderChatWidget() {
           ${loading ? `<div class="chat-bubble chat-bubble--ai">Typing…</div>` : ""}
         </div>
         <form class="chat-panel__input" data-chat-form>
-          <input class="input" placeholder="Ask about jobs…" data-chat-input autocomplete="off" />
+          <input class="input" placeholder="Ask about jobs…" data-chat-input autocomplete="off" maxlength="1000" value="${escapeHtml(draft || "")}" />
           <button class="btn btn--primary" type="submit" ${loading ? "disabled" : ""}>Send</button>
         </form>
       </div>
@@ -37,6 +37,8 @@ function escapeHtml(s) {
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   }[c]));
 }
+
+let wasOpen = false; // focus the input only when the panel opens, not every render
 
 export function bindChatWidget(root) {
   // FAB — open via VM method so refresh fires
@@ -60,8 +62,9 @@ export function bindChatWidget(root) {
   const input = root.querySelector("[data-chat-input]");
   if (input) {
     input.addEventListener("input", e => { chatVM.draft = e.target.value; });
-    input.focus();
+    if (chatVM.open && !wasOpen) input.focus(); // opening only: don't steal focus on re-renders
   }
+  wasOpen = chatVM.open;
 
   // Auto-scroll to newest message
   const body = root.querySelector("#chat-body");

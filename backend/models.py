@@ -124,8 +124,8 @@ class VerificationRequest(Base):
     __table_args__ = (
         Index(
             "uq_verification_one_pending_per_user", "user_id", unique=True,
-            sqlite_where=text("status = 'pending'"),
-            postgresql_where=text("status = 'pending'"),
+            sqlite_where=text("status IN ('pending', 'uploading')"),
+            postgresql_where=text("status IN ('pending', 'uploading')"),
         ),
     )
     id = Column(Integer, primary_key=True)

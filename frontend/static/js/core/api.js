@@ -36,7 +36,27 @@ function handleAuthFailure(status, path, detail) {
   }
 }
 
-async function request(path, { method = "GET", body, formData, auth = true } = {}) {
+// The timer stays armed while readBody(res) consumes the response, so a
+// stalled body/blob download times out too — not just the headers.
+async function fetchWithTimeout(url, options, timeoutMs, readBody) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...options, signal: controller.signal });
+    return await readBody(res);
+  } catch (err) {
+    if (err && err.name === "AbortError") {
+      const timeoutErr = new Error("Request timed out — the server may be waking up. Please try again.");
+      timeoutErr.code = "timeout";
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function request(path, { method = "GET", body, formData, auth = true, timeoutMs } = {}) {
   const headers = {};
   if (!formData) headers["Content-Type"] = "application/json";
   if (auth) {
@@ -47,13 +67,12 @@ async function request(path, { method = "GET", body, formData, auth = true } = {
   // Ensure path always starts with a single slash
   const cleanPath = path.startsWith("/") ? path : `/${path}`;
 
-  const res = await fetch(BASE + cleanPath, {
+  const { res, text } = await fetchWithTimeout(BASE + cleanPath, {
     method,
     headers,
     body: formData ? formData : body ? JSON.stringify(body) : undefined,
-  });
-
-  const text = await res.text();
+  }, timeoutMs ?? (formData ? 120000 : 60000), // 60s default (cold starts); uploads/AI longer
+  async (r) => ({ res: r, text: await r.text() }));
   let data = null;
   try {
     data = text ? JSON.parse(text) : null;
@@ -62,11 +81,12 @@ async function request(path, { method = "GET", body, formData, auth = true } = {
   }
 
   if (!res.ok) {
-    const msg =
-      (data && (data.detail || data.message)) ||
-      `Request failed (${res.status})`;
+    const msg = prettifyDetail(data && (data.detail || data.message))
+      || `Request failed (${res.status})`;
     if (auth) handleAuthFailure(res.status, cleanPath, msg);
-    throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
+    const err = new Error(msg);
+    err.status = res.status; // callers distinguish 401/403 from network/5xx
+    throw err;
   }
 
   return data;
@@ -77,14 +97,41 @@ async function requestBlob(path) {
   const t = tokenStore.get();
   if (t) headers["Authorization"] = `Bearer ${t}`;
   const cleanPath = path.startsWith("/") ? path : `/${path}`;
-  const res = await fetch(BASE + cleanPath, { headers });
+  const { res, blob, detail } = await fetchWithTimeout(BASE + cleanPath, { headers }, 60000,
+    async (r) => {
+      if (!r.ok) {
+        let d = "";
+        try { d = prettifyDetail((await r.json()).detail); } catch {}
+        return { res: r, blob: null, detail: d };
+      }
+      return { res: r, blob: await r.blob(), detail: "" };
+    });
   if (!res.ok) {
-    let detail = "";
-    try { detail = (await res.clone().json()).detail || ""; } catch {}
     handleAuthFailure(res.status, cleanPath, detail);
-    throw new Error(detail || `Request failed (${res.status})`);
+    const err = new Error(detail || `Request failed (${res.status})`);
+    err.status = res.status;
+    throw err;
   }
-  return res.blob();
+  return blob;
+}
+
+// FastAPI 422s arrive as detail: [{loc:["body","password"], msg:"..."}] —
+// turn that into "Password: String should have at least 8 characters"
+// instead of dumping raw JSON into a toast.
+function prettifyDetail(detail) {
+  if (!detail) return "";
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    const parts = detail.map(item => {
+      if (!item || typeof item !== "object") return String(item);
+      const loc = Array.isArray(item.loc) ? item.loc.filter(x => x !== "body") : [];
+      const field = loc.length ? String(loc[loc.length - 1]).replace(/_/g, " ") : "";
+      const msg = String(item.msg || "is invalid").replace(/^Value error,\s*/i, "");
+      return field ? `${field.charAt(0).toUpperCase() + field.slice(1)}: ${msg}` : msg;
+    }).filter(Boolean);
+    return parts.join("; ");
+  }
+  return JSON.stringify(detail);
 }
 
 export const api = {

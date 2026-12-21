@@ -5,7 +5,11 @@ only the public_id is stored in the DB. API responses expose a short-lived
 signed URL generated on read, never a permanent public link.
 """
 import io
+import os
+import re
 import time
+import urllib.parse
+import urllib.request
 import uuid
 
 import cloudinary
@@ -79,11 +83,119 @@ def resume_signed_url(stored: str, expires_in: int = 3600) -> str:
 
 
 def delete_resume(public_id: str) -> None:
-    if not _enabled() or not public_id or public_id.startswith("http"):
+    """Delete a resume asset, including legacy public URLs (parse the
+    public_id/resource_type/delivery type out of the URL) so an old public
+    link actually dies when the student re-uploads."""
+    if not _enabled() or not public_id:
         return
     try:
+        if public_id.startswith(("http://", "https://")):
+            parsed = _parse_cloudinary_url(public_id)
+            if not parsed:
+                return
+            pid, resource_type, delivery = parsed
+            cloudinary.uploader.destroy(
+                pid, resource_type=resource_type, type=delivery, invalidate=True
+            )
+            # Raw assets sometimes need the extension kept/removed both ways.
+            if resource_type == "raw" and "." in pid.rsplit("/", 1)[-1]:
+                cloudinary.uploader.destroy(
+                    pid.rsplit(".", 1)[0], resource_type=resource_type,
+                    type=delivery, invalidate=True,
+                )
+            return
         cloudinary.uploader.destroy(
             public_id, resource_type="raw", type="authenticated", invalidate=True
         )
     except Exception:
         pass
+
+
+def _parse_cloudinary_url(url: str):
+    """https://res.cloudinary.com/<cloud>/<resource_type>/<delivery>/v123/<public_id>.<ext>
+    -> (public_id, resource_type, delivery) or None."""
+    try:
+        parts = [seg for seg in urllib.parse.urlparse(url).path.split("/") if seg]
+        if len(parts) < 4:
+            return None
+        resource_type, delivery = parts[1], parts[2]
+        rest = parts[3:]
+        if rest and re.fullmatch(r"v\d+", rest[0]):
+            rest = rest[1:]
+        if not rest:
+            return None
+        pid = urllib.parse.unquote("/".join(rest))
+        if resource_type != "raw" and "." in pid.rsplit("/", 1)[-1]:
+            pid = pid.rsplit(".", 1)[0]
+        return pid, resource_type, delivery
+    except Exception:
+        return None
+
+
+_ALLOWED_RESUME_HOST = "res.cloudinary.com"
+_LEGACY_LOCAL_DIR = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "..", "uploads", "resumes")
+)
+
+
+class _AllowlistRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects to any host other than Cloudinary's CDN."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        host = urllib.parse.urlparse(newurl).hostname or ""
+        if host != _ALLOWED_RESUME_HOST:
+            raise ValueError(f"Resume redirect to disallowed host: {host}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _legacy_local_bytes(stored: str, max_bytes: int):
+    """Serve a legacy local resume (uploads/resumes/<file>) server-side.
+    Basename only — no traversal — and the dir is no longer web-mounted."""
+    name = os.path.basename(urllib.parse.urlparse(stored).path)
+    if not name or name in (".", ".."):
+        return None, ".pdf"
+    path = os.path.join(_LEGACY_LOCAL_DIR, name)
+    if not os.path.isfile(path):
+        return None, ".pdf"
+    if os.path.getsize(path) > max_bytes:
+        raise ValueError("Resume file is too large")
+    with open(path, "rb") as f:
+        data = f.read(max_bytes + 1)
+    ext = ".docx" if name.lower().endswith(".docx") else ".pdf"
+    return data, ext
+
+
+def fetch_resume_bytes(stored: str, max_bytes: int = 15 * 1024 * 1024):
+    """Download a resume server-side and return (bytes, extension).
+
+    The browser never receives the Cloudinary URL (signed or legacy public),
+    so there is no link to copy or tamper with (e.g. changing a user number).
+    Legacy http(s) values are fetched ONLY from res.cloudinary.com over
+    https (SSRF allowlist, redirects checked); legacy local paths are read
+    from uploads/resumes/ by basename. Callers MUST check the requester is
+    allowed to see this resume first.
+    """
+    if not stored:
+        return None, ".pdf"
+    ext = ".docx" if stored.lower().endswith(".docx") else ".pdf"
+    # Legacy local file: "/uploads/resumes/user_1.pdf" / "uploads/resumes/…"
+    if stored.startswith(("/uploads/", "uploads/")) or (
+        stored.startswith("/") and "/resumes/" in stored
+    ):
+        return _legacy_local_bytes(stored, max_bytes)
+    url = resume_signed_url(stored, expires_in=300)
+    if not url:
+        return None, ".pdf"
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https" or parsed.hostname != _ALLOWED_RESUME_HOST:
+        return None, ".pdf"
+    req = urllib.request.Request(url, headers={"User-Agent": "ShiftHub"})
+    opener = urllib.request.build_opener(_AllowlistRedirectHandler)
+    with opener.open(req, timeout=30) as resp:
+        final_host = urllib.parse.urlparse(resp.geturl()).hostname or ""
+        if final_host != _ALLOWED_RESUME_HOST:
+            raise ValueError("Resume fetch redirected to a disallowed host")
+        data = resp.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError("Resume file is too large")
+    return data, ext

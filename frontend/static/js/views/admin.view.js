@@ -5,6 +5,8 @@ import { adminVM } from "../viewmodels/admin.vm.js";
 import { verificationVM, verificationBadge } from "../viewmodels/verification.vm.js";
 
 let activeTab = "verifications";
+let adminSeq = 0; // bumped per tab/filter/search load; stale responses are dropped
+let userSearch = { q: "", role: "" }; // preserved across suspend/verify reloads
 let thumbnailUrls = [];
 function revokeThumbnails() {
   thumbnailUrls.forEach(u => URL.revokeObjectURL(u));
@@ -65,17 +67,33 @@ async function loadAdmin() {
       loadTab();
     });
   });
+  loadStats();
+  loadTab();
+}
+
+let statsSeq = 0;
+async function loadStats() {
+  const seq = ++statsSeq;
+  const el = document.getElementById("admin-stats");
   try {
     const s = await adminVM.stats();
-    const el = document.getElementById("admin-stats");
-    if (el) el.innerHTML = [
+    if (seq !== statsSeq) return;
+    const target = document.getElementById("admin-stats");
+    if (target) target.innerHTML = [
       ["Pending verifications", s.pending_verifications],
       ["Students", s.students], ["Employers", s.employers],
       ["Verified users", s.verified_users], ["Active jobs", `${s.active_jobs} / ${s.total_jobs}`],
       ["Applications", s.total_applications],
     ].map(([label, value]) => `<div class="stat"><div class="stat__label">${label}</div><div class="stat__value">${value}</div></div>`).join("");
-  } catch (e) { toast.error(e.message); }
-  loadTab();
+  } catch (e) {
+    if (seq !== statsSeq) return;
+    const target = document.getElementById("admin-stats");
+    if (target) {
+      target.innerHTML = `<div class="empty"><p class="text-danger">Could not load stats: ${escape(e.message)}</p>
+        <button class="btn btn--primary btn--sm mt-2" data-stats-retry>Try again</button></div>`;
+      target.querySelector("[data-stats-retry]")?.addEventListener("click", loadStats);
+    }
+  }
 }
 
 function loadTab() {
@@ -91,6 +109,7 @@ function content(html) {
 
 // ---------------------------------------------------------------- verifications
 async function loadVerifications() {
+  adminSeq++; // invalidate any in-flight tab load
   content(`<div class="flex gap-2 mb-4">
       ${["pending", "approved", "rejected", "all"].map(s =>
         `<button class="btn btn--ghost btn--sm" data-vfilter="${s}">${s}</button>`).join("")}
@@ -101,11 +120,13 @@ async function loadVerifications() {
 }
 
 async function renderVerifications(status) {
+  const seq = ++adminSeq;
   const list = document.getElementById("v-list");
   if (!list) return;
   revokeThumbnails();
   try {
     const rows = await adminVM.verifications(status);
+    if (seq !== adminSeq || !list.isConnected) return; // tab/filter changed
     if (!rows.length) { list.innerHTML = `<div class="empty"><p>No ${status} verification requests.</p></div>`; return; }
     list.innerHTML = rows.map(r => `
       <div class="card mb-4">
@@ -145,6 +166,7 @@ async function renderVerifications(status) {
     list.querySelectorAll("[data-private-file]").forEach(async (img) => {
       try {
         const url = await verificationVM.fileObjectUrl(img.dataset.privateFile);
+        if (seq !== adminSeq || !img.isConnected) { URL.revokeObjectURL(url); return; }
         thumbnailUrls.push(url);
         img.src = url;
         img.addEventListener("click", () => openPrivateFile(img.dataset.privateFile));
@@ -169,31 +191,40 @@ async function renderVerifications(status) {
         catch (e) { toast.error(e.message); reenable(); }
       }));
   } catch (e) {
-    list.innerHTML = `<p class="text-danger">${escape(e.message)}</p>`;
+    if (seq === adminSeq && list.isConnected) list.innerHTML = `<p class="text-danger">${escape(e.message)}</p>`;
   }
 }
 
 // ---------------------------------------------------------------- users
 async function loadUsers() {
+  adminSeq++; // invalidate any in-flight tab load
   content(`<div class="flex gap-2 mb-4" style="flex-wrap:wrap">
-      <input class="input" id="user-q" placeholder="Search name, email, company…" style="max-width:320px" />
+      <input class="input" id="user-q" placeholder="Search name, email, company…" style="max-width:320px" value="${escape(userSearch.q)}" />
       <select class="select" id="user-role" style="max-width:180px">
-        <option value="">All roles</option><option>student</option><option>employer</option><option>admin</option>
+        <option value="" ${userSearch.role === "" ? "selected" : ""}>All roles</option>
+        ${["student", "employer", "admin"].map(r => `<option ${userSearch.role === r ? "selected" : ""}>${r}</option>`).join("")}
       </select>
       <button class="btn btn--primary btn--sm" id="user-search">Search</button>
     </div><div id="user-list"><p class="text-muted">Loading users…</p></div>`);
-  const run = () => renderUsers(
-    document.getElementById("user-q").value.trim(),
-    document.getElementById("user-role").value);
+  const run = () => {
+    userSearch = {
+      q: document.getElementById("user-q").value.trim(),
+      role: document.getElementById("user-role").value,
+    };
+    renderUsers(userSearch.q, userSearch.role);
+  };
   document.getElementById("user-search").addEventListener("click", run);
-  renderUsers("", "");
+  document.getElementById("user-q").addEventListener("keydown", (e) => { if (e.key === "Enter") run(); });
+  renderUsers(userSearch.q, userSearch.role);
 }
 
 async function renderUsers(q, role) {
+  const seq = ++adminSeq;
   const list = document.getElementById("user-list");
   if (!list) return;
   try {
     const rows = await adminVM.users(q, role);
+    if (seq !== adminSeq || !list.isConnected) return;
     list.innerHTML = rows.length ? `<div class="table-wrap"><table>
       <thead><tr><th>User</th><th>Role</th><th>Verification</th><th>Jobs / Apps</th><th>Actions</th></tr></thead>
       <tbody>${rows.map(u => `<tr>
@@ -215,7 +246,7 @@ async function renderUsers(q, role) {
         const reason = suspend ? (prompt("Reason for suspension (optional):") || "") : "";
         if (!confirm(suspend ? "Suspend this user? They will not be able to log in." : "Reactivate this user?")) return;
         const reenable = disableRowButtons(btn);
-        try { await adminVM.suspend(Number(btn.dataset.suspend), suspend, reason); toast.success("User updated"); loadUsers(); }
+        try { await adminVM.suspend(Number(btn.dataset.suspend), suspend, reason); toast.success("User updated"); renderUsers(q, role); } // keep search/filter
         catch (e) { toast.error(e.message); reenable(); }
       }));
     list.querySelectorAll("[data-verify-toggle]").forEach(btn =>
@@ -223,28 +254,32 @@ async function renderUsers(q, role) {
         if (btn.disabled) return;
         const next = btn.dataset.state === "verified" ? "unverified" : "verified";
         const reenable = disableRowButtons(btn);
-        try { await adminVM.setVerification(Number(btn.dataset.verifyToggle), next); toast.success("Verification updated"); loadUsers(); }
+        try { await adminVM.setVerification(Number(btn.dataset.verifyToggle), next); toast.success("Verification updated"); renderUsers(q, role); }
         catch (e) { toast.error(e.message); reenable(); }
       }));
-  } catch (e) { list.innerHTML = `<p class="text-danger">${escape(e.message)}</p>`; }
+  } catch (e) { if (seq === adminSeq && list.isConnected) list.innerHTML = `<p class="text-danger">${escape(e.message)}</p>`; }
 }
 
 // ---------------------------------------------------------------- jobs
 async function loadJobs() {
+  adminSeq++; // invalidate any in-flight tab load
   content(`<div class="flex gap-2 mb-4">
       <input class="input" id="job-q" placeholder="Search job title…" style="max-width:320px" />
       <button class="btn btn--primary btn--sm" id="job-search">Search</button>
     </div><div id="job-list"><p class="text-muted">Loading jobs…</p></div>`);
-  document.getElementById("job-search").addEventListener("click", () =>
-    renderJobs(document.getElementById("job-q").value.trim()));
+  const runJobSearch = () => renderJobs(document.getElementById("job-q").value.trim());
+  document.getElementById("job-search").addEventListener("click", runJobSearch);
+  document.getElementById("job-q").addEventListener("keydown", (e) => { if (e.key === "Enter") runJobSearch(); });
   renderJobs("");
 }
 
 async function renderJobs(q) {
+  const seq = ++adminSeq;
   const list = document.getElementById("job-list");
   if (!list) return;
   try {
     const rows = await adminVM.jobs(q);
+    if (seq !== adminSeq || !list.isConnected) return;
     list.innerHTML = rows.length ? `<div class="table-wrap"><table>
       <thead><tr><th>Job</th><th>Employer</th><th>Applicants</th><th>Status</th><th>Actions</th></tr></thead>
       <tbody>${rows.map(j => `<tr>
@@ -273,14 +308,16 @@ async function renderJobs(q) {
         try { await adminVM.deleteJob(Number(btn.dataset.jobDelete)); toast.success("Job deleted"); renderJobs(q); }
         catch (e) { toast.error(e.message); reenable(); }
       }));
-  } catch (e) { list.innerHTML = `<p class="text-danger">${escape(e.message)}</p>`; }
+  } catch (e) { if (seq === adminSeq && list.isConnected) list.innerHTML = `<p class="text-danger">${escape(e.message)}</p>`; }
 }
 
 // ---------------------------------------------------------------- applications + audit
 async function loadApplications() {
+  const seq = ++adminSeq;
   content(`<p class="text-muted">Loading applications…</p>`);
   try {
     const rows = await adminVM.applications();
+    if (seq !== adminSeq) return;
     content(rows.length ? `<div class="table-wrap"><table>
       <thead><tr><th>Job</th><th>Student</th><th>Employer</th><th>Match</th><th>Status</th><th>Date</th></tr></thead>
       <tbody>${rows.map(a => `<tr>
@@ -291,13 +328,15 @@ async function loadApplications() {
         <td><span class="badge badge--slate">${escape(a.status)}</span></td>
         <td>${new Date(a.created_at).toLocaleDateString()}</td></tr>`).join("")}
       </tbody></table></div>` : `<div class="empty"><p>No applications yet.</p></div>`);
-  } catch (e) { content(`<p class="text-danger">${escape(e.message)}</p>`); }
+  } catch (e) { if (seq === adminSeq) content(`<p class="text-danger">${escape(e.message)}</p>`); }
 }
 
 async function loadAudit() {
+  const seq = ++adminSeq;
   content(`<p class="text-muted">Loading audit log…</p>`);
   try {
     const rows = await adminVM.auditLogs();
+    if (seq !== adminSeq) return;
     content(rows.length ? `<div class="table-wrap"><table>
       <thead><tr><th>When</th><th>Admin</th><th>Action</th><th>Target</th><th>Details</th></tr></thead>
       <tbody>${rows.map(r => `<tr>
@@ -307,7 +346,7 @@ async function loadAudit() {
         <td>${escape(r.target_type)} ${r.target_id ?? ""}</td>
         <td>${escape(r.details)}</td></tr>`).join("")}
       </tbody></table></div>` : `<div class="empty"><p>No admin actions recorded yet.</p></div>`);
-  } catch (e) { content(`<p class="text-danger">${escape(e.message)}</p>`); }
+  } catch (e) { if (seq === adminSeq) content(`<p class="text-danger">${escape(e.message)}</p>`); }
 }
 
 function escape(s) {

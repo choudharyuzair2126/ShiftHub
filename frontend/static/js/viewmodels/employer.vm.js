@@ -10,7 +10,7 @@ export const employerVM = {
     await api.patch(`/api/applications/${appId}/status?status=${status}`, {});
   },
   async autoShortlist(jobId) {
-    await api.post(`/api/applications/job/${jobId}/auto-shortlist`, {});
+    return await api.post(`/api/applications/job/${jobId}/auto-shortlist`, {});
   }
 };
 

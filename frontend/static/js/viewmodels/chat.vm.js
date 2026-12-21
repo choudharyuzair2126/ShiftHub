@@ -21,6 +21,18 @@ export const chatVM = {
     _refresh();
   },
 
+  // Logout / session expiry: the next user on this browser must not see
+  // the previous conversation or draft.
+  reset() {
+    this.open = false;
+    this.loading = false;
+    this.draft = "";
+    this.history = [
+      { role: "assistant", content: "Hi! 👋 I'm your ShiftHub assistant. Ask me about jobs, resumes, or applications." },
+    ];
+    _refresh();
+  },
+
   async send() {
     const msg = (this.draft || "").trim();
     if (!msg || this.loading) return;
@@ -33,9 +45,9 @@ export const chatVM = {
     try {
       const history = this.history
         .slice(-9, -1)
-        .map(h => ({ role: h.role === "assistant" ? "model" : "user", content: h.content }));
+        .map(h => ({ role: h.role === "assistant" ? "model" : "user", content: String(h.content || "").slice(0, 1000) })); // backend caps history content at 1000
 
-      const res = await api.post("/api/ai/chat", { message: msg, history });
+      const res = await api.post("/api/ai/chat", { message: msg, history }, { timeoutMs: 90000 }); // AI generation
       this.history = [...this.history, { role: "assistant", content: res.reply || "…" }];
     } catch (e) {
       this.history = [...this.history, { role: "assistant", content: "Sorry, I couldn't respond right now." }];

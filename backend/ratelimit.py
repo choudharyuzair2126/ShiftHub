@@ -1,9 +1,35 @@
 """Tiny in-memory rate limiter (per process; good enough for single-instance deploys)."""
+import ipaddress
 import threading
 import time
 from collections import defaultdict, deque
 
 from fastapi import HTTPException, Request
+
+
+def client_ip(request: Request) -> str:
+    """Real client IP for rate-limit keying.
+
+    Behind Render (the sole ingress), the proxy APPENDS the real client IP
+    to X-Forwarded-For. The rightmost entry is therefore the one Render
+    added and cannot be spoofed by the client, whereas the leftmost entry
+    is whatever the client sent — trusting it (uvicorn
+    --forwarded-allow-ips='*') lets an attacker rotate fake IPs and bypass
+    every IP limit. So: parse the header ourselves and take the rightmost
+    valid IP; fall back to the socket peer when there is no header (local
+    dev / direct connections). NOTE: this assumes deployment behind a
+    trusted proxy that appends XFF (Render does); do not expose the app
+    directly to the internet without such a proxy.
+    """
+    xff = request.headers.get("x-forwarded-for", "")
+    if xff:
+        for part in reversed(xff.split(",")):
+            part = part.strip()
+            try:
+                return str(ipaddress.ip_address(part))
+            except ValueError:
+                continue
+    return request.client.host if request.client else "unknown"
 
 _lock = threading.Lock()
 _hits = defaultdict(deque)
@@ -14,7 +40,7 @@ def rate_limit(key_prefix: str, max_requests: int, window_seconds: int = 3600, p
     (falls back to IP when unauthenticated — resolved lazily from the JWT sub
     without a DB hit)."""
     def _dep(request: Request):
-        ident = request.client.host if request.client else "unknown"
+        ident = client_ip(request)
         if per_user:
             auth = request.headers.get("authorization", "")
             if auth.lower().startswith("bearer "):
@@ -25,6 +51,7 @@ def rate_limit(key_prefix: str, max_requests: int, window_seconds: int = 3600, p
         key = f"{key_prefix}:{ident}"
         now = time.time()
         with _lock:
+            _prune(now)
             bucket = _hits[key]
             while bucket and bucket[0] <= now - window_seconds:
                 bucket.popleft()
@@ -37,3 +64,28 @@ def rate_limit(key_prefix: str, max_requests: int, window_seconds: int = 3600, p
                 )
             bucket.append(now)
     return _dep
+
+
+def _prune(now: float) -> None:
+    """Bound _hits memory: drop buckets idle for over an hour (the longest
+    window in use) once the table grows large. Caller holds _lock."""
+    if len(_hits) <= 5000:
+        return
+    stale = [k for k, b in _hits.items() if not b or b[-1] <= now - 3600]
+    for k in stale:
+        del _hits[k]
+
+
+def cooldown_ok(key: str, seconds: int) -> bool:
+    """True (and records the hit) if `key` was not used within `seconds`.
+    Used e.g. for the per-email forgot-password cooldown."""
+    now = time.time()
+    with _lock:
+        _prune(now)
+        bucket = _hits[f"cooldown:{key}"]
+        while bucket and bucket[0] <= now - seconds:
+            bucket.popleft()
+        if bucket:
+            return False
+        bucket.append(now)
+        return True

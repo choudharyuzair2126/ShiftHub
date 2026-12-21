@@ -30,7 +30,7 @@ function layout() {
           <p class="text-muted">Filter by city, category, or keyword to find your best match.</p>
         </div>
         <div class="card" style="padding:1rem">
-          <form data-filter-form class="grid" style="grid-template-columns:1.5fr 1fr 1fr auto;gap:.75rem;align-items:end">
+          <form data-filter-form class="grid jobs-filter" style="gap:.75rem;align-items:end">
             <div class="field" style="margin:0">
               <label>Search</label>
               <input class="input" name="q" placeholder="Job title…" value="${escape(state.filters.q)}" />
@@ -84,8 +84,11 @@ export function bindJobs() {
     } finally {
       if (seq === searchSeq) {
         state.loading = false; // skeleton never spins forever
+        // Only repaint if still on the jobs page — a late search result
+        // must not overwrite the dashboard (or wherever the user went).
+        const onJobs = window.location.hash.replace(/^#/, "").split("?")[0] === "/jobs";
         const r = document.getElementById("view-root");
-        if (r) { r.innerHTML = layout(); bindJobs(); }
+        if (onJobs && r && r.isConnected && form.isConnected) { r.innerHTML = layout(); bindJobs(); }
       }
     }
   });
@@ -110,7 +113,7 @@ function jobCard(j) {
         </div>
         <span class="badge badge--brand">${escape(j.job_type || "Part-time")}</span>
       </div>
-      <p style="font-size:.9rem;margin:.5rem 0">${truncate(escape(j.description), 110)}</p>
+      <p style="font-size:.9rem;margin:.5rem 0">${escape(truncate(j.description, 110))}</p>
       <div class="card__meta">
         <span>📍 ${escape(j.city)}</span>
         <span>💰 ${escape(j.payLabel)}</span>

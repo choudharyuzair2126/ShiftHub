@@ -23,15 +23,28 @@ export const authVM = {
   },
 
   async loadMe() {
-    if (!tokenStore.get()) return null;
+    const token = tokenStore.get();
+    if (!token) return null;
     try {
       const me = await api.get("/api/users/me");
       session.user = User.from(me);
+      session.token = token;
       return session.user;
-    } catch {
-      tokenStore.clear();
-      session.user = null;
-      return null;
+    } catch (err) {
+      if (err && (err.status === 401 || err.status === 403)) {
+        // Token really is invalid/suspended: drop the session.
+        tokenStore.clear();
+        session.user = null;
+        session.token = "";
+        return null;
+      }
+      // Network failure / timeout / backend 5xx (e.g. Render cold start):
+      // the session may still be valid, so keep the token for next time.
+      session.token = token;
+      if (!session.user) {
+        toast.info("Server is waking up — if you were signed in, wait a moment and refresh.");
+      }
+      return session.user || null;
     }
   },
 

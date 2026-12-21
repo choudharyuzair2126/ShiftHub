@@ -3,6 +3,7 @@
 Never trust the client-supplied content_type or filename extension alone.
 """
 import io
+import zipfile
 
 from fastapi import HTTPException, UploadFile
 
@@ -33,8 +34,19 @@ def sniff_kind(data: bytes) -> str:
     if data.startswith(b"%PDF"):
         return "pdf"
     if data.startswith(b"PK\x03\x04"):
-        # ZIP container: DOCX (also xlsx/jar/...). Caller checks extension too.
-        return "docx"
+        # ZIP container: only a real DOCX (has word/document.xml) counts —
+        # not xlsx/jar/any-zip. Also cap total uncompressed size here so a
+        # zip-bomb never reaches the parser.
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                names = zf.namelist()
+                if "word/document.xml" not in names:
+                    return ""
+                if sum(i.file_size for i in zf.infolist()) > 50 * 1024 * 1024:
+                    return ""
+            return "docx"
+        except Exception:
+            return ""
     try:
         from PIL import Image
         Image.MAX_IMAGE_PIXELS = 40_000_000

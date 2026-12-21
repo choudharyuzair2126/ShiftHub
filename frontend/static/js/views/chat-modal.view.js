@@ -4,6 +4,9 @@ import { toast } from "../core/toast.js";
 
 let pollInterval = null;
 let chatGeneration = 0; // bumped on open/close so stale async work dies
+let fetchSeq = 0; // overlapping polls: only the newest response may render
+let lastRenderedSig = "";
+let lastReadThroughId = 0; // mark-read only when newer unread messages arrive
 
 function stopPolling() {
   if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
@@ -17,6 +20,8 @@ function isChatActive(gen, appId) {
 export async function openChatModal(appId, otherPersonName = null, jobTitle = null) {
   stopPolling(); // never leak the previous chat's interval
   const gen = ++chatGeneration;
+  lastRenderedSig = "";
+  lastReadThroughId = 0;
   const root = document.getElementById("modal-root");
   
   // Show loading state immediately
@@ -57,7 +62,7 @@ export async function openChatModal(appId, otherPersonName = null, jobTitle = nu
         </div>
 
         <form id="chat-form" style="padding:1rem;border-top:1px solid var(--c-border);display:flex;gap:.5rem;background:var(--c-surface)">
-          <input class="input" id="chat-input" placeholder="Type a message…" autocomplete="off" required />
+          <input class="input" id="chat-input" placeholder="Type a message…" autocomplete="off" maxlength="2000" required />
           <button class="btn btn--primary" type="submit" id="chat-send-btn">Send</button>
         </form>
 
@@ -67,27 +72,28 @@ export async function openChatModal(appId, otherPersonName = null, jobTitle = nu
   root.querySelectorAll("[data-close]").forEach(el => el.addEventListener("click", closeChatModal));
   root.querySelector("[data-modal]").addEventListener("click", e => e.stopPropagation());
 
-  fetchMessages(appId, true, gen);
-  if (isChatActive(gen, appId)) markRead(appId, gen);
+  fetchMessages(appId, true, gen); // marks read itself if there are unread messages
 
   stopPolling();
   pollInterval = setInterval(() => {
     if (!isChatActive(gen, appId)) { stopPolling(); return; } // modal gone: never mark read
     fetchMessages(appId, false, gen);
-    markRead(appId, gen);
   }, 3000);
 
   const form = document.getElementById("chat-form");
+  let isSending = false; // Enter during a send must not fire a parallel send
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (isSending) return;
     const input = document.getElementById("chat-input");
     const btn = document.getElementById("chat-send-btn");
     const content = input.value.trim();
     if (!content) return;
 
+    isSending = true;
     input.value = "";
     btn.disabled = true;
-    
+
     try {
       await api.post(`/api/messages/application/${appId}`, { content });
       await fetchMessages(appId, false, gen);
@@ -95,6 +101,7 @@ export async function openChatModal(appId, otherPersonName = null, jobTitle = nu
       toast.error("Failed to send message");
       input.value = content;
     } finally {
+      isSending = false;
       btn.disabled = false;
       if (isChatActive(gen, appId)) input.focus();
     }
@@ -103,24 +110,45 @@ export async function openChatModal(appId, otherPersonName = null, jobTitle = nu
 
 export function closeChatModal() {
   chatGeneration++; // invalidate in-flight fetch/markRead
+  lastRenderedSig = "";
+  lastReadThroughId = 0;
   stopPolling();
   const root = document.getElementById("modal-root");
   if (root) root.innerHTML = "";
 }
 
 async function fetchMessages(appId, isInitial = false, gen = chatGeneration) {
+  const seq = ++fetchSeq;
   try {
     const msgs = await api.get(`/api/messages/application/${appId}`);
+    if (seq !== fetchSeq) return; // a newer fetch already won
     if (!isChatActive(gen, appId)) return;
     const container = document.getElementById("chat-messages");
     if (!container) return;
 
-    if (isInitial && msgs.length === 0) {
+    const last = msgs[msgs.length - 1];
+    const sig = msgs.length ? `${msgs.length}:${last.id}:${(last.content || "").length}` : "empty";
+    if (!isInitial && sig === lastRenderedSig) return; // unchanged: keep scroll/DOM
+
+    // Mark read only when there are actually new unread messages from the
+    // other person — not on every 3s poll.
+    const maxId = msgs.length ? Math.max(...msgs.map(m => m.id)) : 0;
+    if (msgs.some(m => m.sender_id !== session.user.id && m.id > lastReadThroughId)) {
+      lastReadThroughId = maxId;
+      markRead(appId, gen);
+    } else if (maxId > lastReadThroughId) {
+      lastReadThroughId = maxId;
+    }
+
+    if (msgs.length === 0) {
+      lastRenderedSig = sig;
       container.innerHTML = `<div class="text-center text-muted text-sm" style="margin-top:2rem">No messages yet. Say hello!</div>`;
       return;
     }
 
+    const prevScrollTop = container.scrollTop;
     const isAtBottom = container.scrollHeight - container.scrollTop <= container.clientHeight + 50;
+    lastRenderedSig = sig;
 
     container.innerHTML = msgs.map(m => {
       const isMe = m.sender_id === session.user.id;
@@ -137,9 +165,15 @@ async function fetchMessages(appId, isInitial = false, gen = chatGeneration) {
 
     if (isInitial || isAtBottom) {
       container.scrollTop = container.scrollHeight;
+    } else {
+      container.scrollTop = prevScrollTop; // reading history: don't yank scroll
     }
   } catch (err) {
     console.error("Chat fetch error:", err);
+    if (isInitial && seq === fetchSeq && isChatActive(gen, appId)) {
+      const container = document.getElementById("chat-messages");
+      if (container) container.innerHTML = `<div class="text-center text-danger text-sm" style="margin-top:2rem">Could not load messages. Retrying…</div>`;
+    }
   }
 }
 

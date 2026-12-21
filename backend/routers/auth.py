@@ -2,7 +2,7 @@ import math
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func, update
+from sqlalchemy import case, func, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -10,7 +10,7 @@ from ..config import get_settings
 from ..database import get_db
 from ..deps import get_current_user
 from ..models import User
-from ..ratelimit import rate_limit
+from ..ratelimit import cooldown_ok, rate_limit
 from ..schemas import ForgotPassword, ResetPassword, Token, UserLogin, UserRegister
 from ..security import (
     create_token, hash_password, hash_token, new_token,
@@ -23,6 +23,16 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 settings = get_settings()
 
 MAX_FAILED_ATTEMPTS = 5
+_DUMMY_HASH = None
+
+
+def _dummy_verify(password: str) -> None:
+    """Burn the same bcrypt time for unknown emails as for real accounts,
+    so response timing doesn't reveal whether an account exists."""
+    global _DUMMY_HASH
+    if _DUMMY_HASH is None:
+        _DUMMY_HASH = hash_password("shifthub-timing-equalizer")
+    verify_password(password, _DUMMY_HASH)
 LOCKOUT_MINUTES = 15
 VERIFY_TOKEN_HOURS = 24
 
@@ -83,37 +93,66 @@ def register(data: UserRegister, db: Session = Depends(get_db)):
     return _token_response(u)
 
 
-@router.post("/login", response_model=Token)
+@router.post("/login", response_model=Token,
+             dependencies=[Depends(rate_limit("login", 60))])
 def login(data: UserLogin, db: Session = Depends(get_db)):
     u = db.query(User).filter(User.email == data.email.lower()).first()
     if not u:
+        _dummy_verify(data.password)
         raise HTTPException(401, "Invalid email or password")
 
     now = datetime.now(timezone.utc)
-    lockout_until = _aware(u.lockout_until)
-    if lockout_until:
-        if lockout_until > now:
+    # Claim an attempt slot ATOMICALLY before verifying the password.
+    # Checking the lock first and incrementing after a failed verify let
+    # many parallel guesses all pass the check before any increment
+    # landed. Now at most MAX_FAILED_ATTEMPTS attempts are ever verified
+    # per lockout window: the conditional increment only succeeds while
+    # unlocked and under the cap. A successful login resets the counter,
+    # so normal users never notice.
+    # DB datetimes are naive UTC; compare in that frame inside SQL.
+    now_naive = now.replace(tzinfo=None)
+    claimed = db.execute(
+        update(User)
+        .where(
+            User.id == u.id,
+            # Unlocked and under the cap, OR lock expired (fresh window:
+            # counter restarts at 1 for this attempt).
+            ((User.lockout_until.is_(None))
+             & (func.coalesce(User.failed_login_attempts, 0) < MAX_FAILED_ATTEMPTS))
+            | (User.lockout_until <= now_naive),
+        )
+        .values(
+            failed_login_attempts=case(
+                (User.lockout_until <= now_naive, 1),
+                else_=func.coalesce(User.failed_login_attempts, 0) + 1,
+            ),
+            lockout_until=None,
+        )
+    )
+    db.commit()
+    if claimed.rowcount == 0:
+        db.refresh(u)
+        lockout_until = _aware(u.lockout_until)
+        if lockout_until and lockout_until > now:
             minutes_left = math.ceil((lockout_until - now).total_seconds() / 60)
             raise HTTPException(
                 403,
                 f"Account locked due to too many failed attempts. Try again in {minutes_left} minutes.",
             )
-        u.lockout_until = None
-        u.failed_login_attempts = 0
-        db.commit()
+        # Cap reached by parallel attempts but lock not yet stamped.
+        raise HTTPException(
+            403,
+            f"Too many failed attempts. Account locked for {LOCKOUT_MINUTES} minutes.",
+        )
+    db.refresh(u)
+    attempts = u.failed_login_attempts or 0
 
     if not verify_password(data.password, u.password_hash):
-        # Atomic increment so parallel guesses can't slip past the limit,
-        # and NULL legacy values don't crash.
-        db.execute(
-            update(User)
-            .where(User.id == u.id)
-            .values(failed_login_attempts=func.coalesce(User.failed_login_attempts, 0) + 1)
-        )
-        db.commit()
-        db.refresh(u)
-        if (u.failed_login_attempts or 0) >= MAX_FAILED_ATTEMPTS:
-            u.lockout_until = now + timedelta(minutes=LOCKOUT_MINUTES)
+        if attempts >= MAX_FAILED_ATTEMPTS:
+            db.execute(
+                update(User).where(User.id == u.id)
+                .values(lockout_until=now + timedelta(minutes=LOCKOUT_MINUTES))
+            )
             db.commit()
             raise HTTPException(
                 403,
@@ -134,7 +173,7 @@ def login(data: UserLogin, db: Session = Depends(get_db)):
     return _token_response(u)
 
 
-@router.get("/verify")
+@router.get("/verify", dependencies=[Depends(rate_limit("verify-email", 30))])
 def verify(token: str, db: Session = Depends(get_db)):
     if not token or not token.strip():
         raise HTTPException(400, "Invalid or expired verification link")
@@ -164,6 +203,11 @@ def resend_verification(user: User = Depends(get_current_user), db: Session = De
 @router.post("/forgot-password",
              dependencies=[Depends(rate_limit("forgot-password", 5))])
 def forgot(data: ForgotPassword, db: Session = Depends(get_db)):
+    # Per-email cooldown: repeated requests must not invalidate the
+    # victim's previous reset link or email-bomb them. Response stays
+    # generic either way.
+    if not cooldown_ok(f"forgot:{data.email.lower()}", 60):
+        return {"ok": True, "message": "If the email exists, a reset link has been sent."}
     u = db.query(User).filter(User.email == data.email.lower()).first()
     if u:
         token = new_token()
@@ -180,20 +224,31 @@ def forgot(data: ForgotPassword, db: Session = Depends(get_db)):
     return {"ok": True, "message": "If the email exists, a reset link has been sent."}
 
 
-@router.post("/reset-password")
+@router.post("/reset-password", dependencies=[Depends(rate_limit("reset-password", 10))])
 def reset(data: ResetPassword, db: Session = Depends(get_db)):
     if not data.token or not data.token.strip():
         raise HTTPException(400, "Invalid or expired reset token")
-    u = db.query(User).filter(User.reset_token == hash_token(data.token.strip())).first()
+    token_hash = hash_token(data.token.strip())
+    u = db.query(User).filter(User.reset_token == token_hash).first()
     expires = _aware(u.reset_expires) if u else None
     if not u or not expires or expires < datetime.now(timezone.utc):
         raise HTTPException(400, "Invalid or expired reset token")
-    u.password_hash = hash_password(data.new_password)
-    u.reset_token = ""
-    u.reset_expires = None
-    u.failed_login_attempts = 0
-    u.lockout_until = None
-    # Revoke every JWT issued before the reset.
-    u.token_version = (getattr(u, "token_version", 0) or 0) + 1
+    # Single-use claim: only the request that still sees this exact token
+    # wins; a parallel replay updates 0 rows. Also revokes prior JWTs.
+    result = db.execute(
+        update(User)
+        .where(User.id == u.id, User.reset_token == token_hash)
+        .values(
+            password_hash=hash_password(data.new_password),
+            reset_token=None,
+            reset_expires=None,
+            failed_login_attempts=0,
+            lockout_until=None,
+            token_version=func.coalesce(User.token_version, 0) + 1,
+        )
+    )
+    if result.rowcount == 0:
+        db.rollback()
+        raise HTTPException(400, "Invalid or expired reset token")
     db.commit()
     return {"ok": True, "message": "Password reset successful"}

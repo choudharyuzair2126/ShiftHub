@@ -1,4 +1,5 @@
 import { session } from "../core/store.js";
+import { api } from "../core/api.js";
 import { authVM } from "../viewmodels/auth.vm.js";
 import { jobsVM } from "../viewmodels/jobs.vm.js";
 import { studentVM } from "../viewmodels/employer.vm.js";
@@ -7,11 +8,22 @@ import { openChatModal } from "./chat-modal.view.js";
 import { verificationCardHTML, bindVerificationCard } from "./verification.view.js";
 import { verificationBadge } from "../viewmodels/verification.vm.js";
 
+let dashboardSeq = 0;
+let lastCtx = null;
+const onDashboard = () => (window.location.hash.replace(/^#/, "").split("?")[0]) === "/dashboard";
+const isCurrent = (seq) => seq === dashboardSeq && onDashboard();
+
 export async function studentDashboardView(ctx) {
   if (!session.user) return redirectLogin();
+  const seq = ++dashboardSeq;
+  lastCtx = ctx;
 
   // Render the page instantly with loading skeletons
-  setTimeout(() => { loadDashboardData(ctx); bindVerificationCard(); }, 0);
+  setTimeout(() => {
+    if (!isCurrent(seq)) return; // navigated away before bind
+    loadDashboardData(ctx, seq);
+    bindVerificationCard();
+  }, 0);
 
   return `
   <section class="section">
@@ -32,7 +44,7 @@ export async function studentDashboardView(ctx) {
       <div class="grid grid--3 mb-6">
         <div class="stat"><div class="stat__label">Applications</div><div class="stat__value" id="stat-apps">-</div></div>
         <div class="stat"><div class="stat__label">Recommended</div><div class="stat__value" id="stat-recs">-</div></div>
-        <div class="stat"><div class="stat__label">Identity verification</div><div class="stat__value">${({verified:"Verified ✓",pending:"Pending ⏳",rejected:"Rejected"})[session.user.verification_status] || "Not verified"}</div></div>
+        <div class="stat"><div class="stat__label">Identity verification</div><div class="stat__value" id="stat-identity">${({verified:"Verified ✓",pending:"Pending ⏳",rejected:"Rejected"})[session.user.verification_status] || "Not verified"}</div></div>
       </div>
 
       <h2>Your applications</h2>
@@ -63,10 +75,11 @@ export async function studentDashboardView(ctx) {
 // Data Fetching & DOM Updating
 // ---------------------------------------------------------------------------
 
-async function loadDashboardData(ctx) {
+async function loadDashboardData(ctx, seq = dashboardSeq) {
   // 1. Load Applications first (Fast)
   try {
     const apps = await studentVM.myApplications();
+    if (!isCurrent(seq)) return; // stale load must not write into a newer page
     const appContainer = document.getElementById("applications-container");
     const statApps = document.getElementById("stat-apps");
     
@@ -115,8 +128,8 @@ async function loadDashboardData(ctx) {
       bindActions();
     }
 
-    // Auto-open chat if URL has ?chat=xxx
-    if (ctx && ctx.params && ctx.params.chat) {
+    // Auto-open chat if URL has ?chat=xxx (only if still on this dashboard)
+    if (isCurrent(seq) && ctx && ctx.params && ctx.params.chat) {
       const appId = Number(ctx.params.chat);
       const app = apps.find(a => a.id === appId);
       if (app) {
@@ -125,6 +138,7 @@ async function loadDashboardData(ctx) {
       }
     }
   } catch (err) {
+    if (!isCurrent(seq)) return;
     const c = document.getElementById("applications-container");
     if (c) c.innerHTML = `<p class="text-danger">Failed to load applications.</p>`;
   }
@@ -132,6 +146,7 @@ async function loadDashboardData(ctx) {
   // 2. Load AI Recommendations (Slow)
   try {
     const recs = await jobsVM.recommended();
+    if (!isCurrent(seq)) return;
     const recContainer = document.getElementById("recommended-container");
     const statRecs = document.getElementById("stat-recs");
     
@@ -172,6 +187,7 @@ async function loadDashboardData(ctx) {
       }
     }
   } catch (err) {
+    if (!isCurrent(seq)) return;
     const c = document.getElementById("recommended-container");
     if (c) c.innerHTML = `<p class="text-danger" style="grid-column: 1 / -1;">Failed to load AI recommendations.</p>`;
   }
@@ -209,7 +225,7 @@ function bindProfileAction() {
 // Profile Modal
 // ---------------------------------------------------------------------------
 
-function openProfile() {
+function openProfile(preserved = {}) {
   const u = session.user;
   const root = document.getElementById("modal-root");
   root.innerHTML = `
@@ -226,19 +242,19 @@ function openProfile() {
         </div>
 
         <form data-profile-form>
-          <div class="field"><label>Full name</label><input class="input" name="full_name" value="${escape(u.full_name)}" /></div>
-          <div class="field"><label>City</label><input class="input" name="city" value="${escape(u.city || "")}" /></div>
-          <div class="field"><label>Phone</label><input class="input" name="phone" value="${escape(u.phone || "")}" /></div>
-          <div class="field"><label>Latest Education / Degree</label><input class="input" name="education" value="${escape(u.education || "")}" placeholder="e.g. BS Computer Science" /></div>
-          <div class="field"><label>Total Experience</label><input class="input" name="experience" value="${escape(u.experience || "")}" placeholder="e.g. 2 years" /></div>
+          <div class="field"><label>Full name</label><input class="input" name="full_name" maxlength="120" value="${escape(u.full_name)}" /></div>
+          <div class="field"><label>City</label><input class="input" name="city" maxlength="80" value="${escape(u.city || "")}" /></div>
+          <div class="field"><label>Phone</label><input class="input" name="phone" maxlength="30" value="${escape(u.phone || "")}" /></div>
+          <div class="field"><label>Latest Education / Degree</label><input class="input" name="education" maxlength="255" value="${escape(u.education || "")}" placeholder="e.g. BS Computer Science" /></div>
+          <div class="field"><label>Total Experience</label><input class="input" name="experience" maxlength="255" value="${escape(u.experience || "")}" placeholder="e.g. 2 years" /></div>
           <div class="field"><label>Skills (comma-separated)</label><input class="input" name="skills" value="${escape((u.skills || []).join(", "))}" /></div>
-          <div class="field"><label>Bio</label><textarea class="textarea" name="bio">${escape(u.bio || "")}</textarea></div>
+          <div class="field"><label>Bio</label><textarea class="textarea" name="bio" maxlength="2000">${escape(u.bio || "")}</textarea></div>
           
           <div class="field" style="margin-top:1.5rem; padding-top:1.5rem; border-top:1px dashed var(--c-border);">
             <label>Resume / CV</label>
-            <input class="input" type="file" name="resume" accept=".pdf,.doc,.docx" />
+            <input class="input" type="file" name="resume" accept=".pdf,.docx" />
             <div class="text-xs text-muted mt-1" id="cv-status-text">
-              ${u.resume_path ? `Current: <a href="${escape(u.resume_path)}" target="_blank" rel="noopener">View on Cloudinary</a>` : "Select a PDF or Word file to auto-fill your profile."}
+              ${u.has_resume ? `Current resume uploaded. <button type="button" class="btn btn--ghost btn--sm" data-view-resume>📄 View resume</button>` : "Select a PDF or Word file to auto-fill your profile."}
             </div>
           </div>
           
@@ -250,21 +266,73 @@ function openProfile() {
       </div>
     </div>`;
 
+  // Restore fields the user had edited but not saved before a resume upload
+  const profileForm = root.querySelector("[data-profile-form]");
+  for (const [name, value] of Object.entries(preserved)) {
+    const el = profileForm.elements.namedItem(name);
+    if (el) el.value = value;
+  }
+
   let modalClosed = false;
-  root.querySelectorAll("[data-close]").forEach(el => el.addEventListener("click", close));
+  let isUploadingResume = false;
+  let isSavingProfile = false;
+  // Dirty check for backdrop clicks (buttons still close directly).
+  const initialProfile = {};
+  profileForm.querySelectorAll("input:not([type=file]), textarea").forEach(el => {
+    if (el.name) initialProfile[el.name] = el.value;
+  });
+  const profileDirty = () =>
+    [...profileForm.querySelectorAll('input[type="file"]')].some(i => i.files.length > 0)
+    || [...profileForm.querySelectorAll("input:not([type=file]), textarea")]
+      .some(el => el.name && el.value !== (initialProfile[el.name] ?? ""));
+  root.querySelectorAll("button[data-close]").forEach(el => el.addEventListener("click", close));
+  root.querySelector(".modal-backdrop").addEventListener("click", (e) => {
+    if (e.target !== e.currentTarget) return;
+    if (isUploadingResume || isSavingProfile) return; // never close mid-save/upload
+    if (profileDirty() && !confirm("Discard your profile changes?")) return;
+    close();
+  });
   root.querySelector("[data-modal]").addEventListener("click", e => e.stopPropagation());
   function close() { modalClosed = true; root.innerHTML = ""; }
+
+  const viewResumeBtn = root.querySelector("[data-view-resume]");
+  if (viewResumeBtn) {
+    viewResumeBtn.addEventListener("click", async () => {
+      const win = window.open("", "_blank");
+      try {
+        const blob = await api.blob("/api/users/me/resume-file");
+        const url = URL.createObjectURL(blob);
+        if (win) win.location.href = url; else window.open(url, "_blank");
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      } catch (err) {
+        if (win) win.close();
+        toast.error(err.message || "Could not open your resume");
+      }
+    });
+  }
 
   const fileInput = root.querySelector('input[name="resume"]');
   const saveBtn = root.querySelector("#save-profile-btn");
   const statusText = root.querySelector("#cv-status-text");
 
-  let isUploadingResume = false;
   fileInput.addEventListener("change", async (e) => {
     const file = e.target.files[0];
     if (!file || isUploadingResume) return; // ignore second selection while uploading
     isUploadingResume = true;
     fileInput.disabled = true;
+
+    // Capture unsaved edits (fields differing from the saved profile) so the
+    // resume auto-fill reopen does not discard them.
+    const saved = {
+      full_name: u.full_name || "", city: u.city || "", phone: u.phone || "",
+      education: u.education || "", experience: u.experience || "",
+      skills: (u.skills || []).join(", "), bio: u.bio || "",
+    };
+    const preserved = {};
+    for (const [name, savedValue] of Object.entries(saved)) {
+      const el = profileForm.elements.namedItem(name);
+      if (el && el.value !== savedValue) preserved[name] = el.value;
+    }
 
     saveBtn.disabled = true;
     saveBtn.textContent = "Processing CV...";
@@ -276,9 +344,10 @@ function openProfile() {
       await authVM.loadMe();
       if (modalClosed) return; // user closed it during upload: do not reopen
       statusText.innerHTML = `<span style="color:var(--mint-500);font-weight:600">✅ CV processed successfully!</span>`;
-      close();
-      openProfile(); // Reopen to show updated data
-      window.dispatchEvent(new Event("hashchange"));
+      openProfile(preserved); // reopen with extracted data + unsaved edits kept
+      // Refresh dashboard data behind the modal WITHOUT a fake hashchange
+      // (that closed modal-root and instantly killed the reopened profile).
+      if (onDashboard()) loadDashboardData(lastCtx, dashboardSeq);
     } catch (err) {
       toast.error(err.message || "Failed to process CV");
       if (!modalClosed) {
@@ -293,7 +362,6 @@ function openProfile() {
     }
   });
 
-  let isSavingProfile = false;
   root.querySelector("[data-profile-form]").addEventListener("submit", async (e) => {
     e.preventDefault();
     if (isSavingProfile || isUploadingResume) return;

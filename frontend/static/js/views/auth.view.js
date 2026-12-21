@@ -33,17 +33,17 @@ export function registerView() {
         </select>
       </div>
 
-      <div class="field"><label>Full name</label><input class="input" name="full_name" required placeholder="Jane Doe" /></div>
+      <div class="field"><label>Full name</label><input class="input" name="full_name" required maxlength="120" placeholder="Jane Doe" /></div>
       
       <!-- Hidden by default, shows if user selects Employer -->
       <div class="field" id="company-name-field" style="display: none;">
         <label>Company Name</label>
-        <input class="input" name="company_name" placeholder="e.g. Tech Corp" />
+        <input class="input" name="company_name" maxlength="120" placeholder="e.g. Tech Corp" />
       </div>
 
       <div class="field"><label>Email</label><input class="input" type="email" name="email" required placeholder="you@example.com" /></div>
-      <div class="field"><label>City</label><input class="input" name="city" placeholder="Sahiwal" /></div>
-      <div class="field"><label>Password</label><input class="input" type="password" name="password" minlength="6" required placeholder="At least 6 characters" /></div>
+      <div class="field"><label>City</label><input class="input" name="city" maxlength="80" placeholder="Sahiwal" /></div>
+      <div class="field"><label>Password</label><input class="input" type="password" name="password" minlength="8" required placeholder="At least 8 characters" /></div>
       <button class="btn btn--primary w-full mt-2" type="submit">Create account</button>
     </form>
     <div class="text-sm mt-4 text-center">Already have an account? <a href="#/login">Sign in</a></div>
@@ -63,7 +63,7 @@ export function forgotView() {
 export function resetView() {
   return authShell("Reset password", "Choose a new password for your account", `
     <form data-form="reset">
-      <div class="field"><label>New password</label><input class="input" type="password" name="new_password" minlength="6" required /></div>
+      <div class="field"><label>New password</label><input class="input" type="password" name="new_password" minlength="8" required placeholder="At least 8 characters" /></div>
       <button class="btn btn--primary w-full mt-2" type="submit">Update password</button>
     </form>
   `);

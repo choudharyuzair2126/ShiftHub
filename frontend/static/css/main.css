@@ -162,6 +162,7 @@ img { max-width: 100%; display: block; }
 .grid { display: grid; gap: 1.25rem; }
 .grid--3 { grid-template-columns: repeat(3, 1fr); }
 .grid--2 { grid-template-columns: repeat(2, 1fr); }
+.jobs-filter { grid-template-columns: 1.5fr 1fr 1fr auto; }
 
 /* ---- Utilities ---- */
 .flex { display: flex; }
@@ -260,6 +261,10 @@ img { max-width: 100%; display: block; }
   .flex.justify-between { flex-direction: column; align-items: flex-start !important; }
   .flex.justify-between > .flex { width: 100%; flex-direction: column; gap: .5rem; margin-top: .75rem; }
   .flex.justify-between > .flex > * { width: 100%; justify-content: center; }
+}
+
+@media (max-width: 640px) {
+  .jobs-filter { grid-template-columns: 1fr; }
 }
 
 /* Small phones */

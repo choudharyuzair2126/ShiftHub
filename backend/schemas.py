@@ -22,9 +22,23 @@ def _clean_skills(v):
             out.append(item.strip()[:60])
     return out[:30]
 
+def _none_to_str(v):
+    """Legacy DB rows may hold NULL in string columns; Out schemas must
+    coerce None -> '' instead of 500-ing the whole response."""
+    return "" if v is None else v
+
+
+def _none_to_bool(v):
+    return False if v is None else v
+
+
+def _none_to_float(v):
+    return 0.0 if v is None else v
+
+
 class UserRegister(BaseModel):
     email: EmailStr
-    password: str = Field(min_length=6)
+    password: str = Field(min_length=8)
     full_name: str = Field(min_length=1, max_length=120)
     role: str = "student"
     city: Optional[str] = Field(default="", max_length=80)
@@ -51,13 +65,21 @@ class UserOut(BaseModel):
     is_verified: bool
     verification_status: str = "unverified"
     is_suspended: bool = False
-    resume_path: Optional[str] = ""
+    has_resume: bool = False
     created_at: datetime
 
     @field_validator("skills", mode="before")
     @classmethod
     def _skills_tolerant(cls, v):
         return _clean_skills(v) or []
+
+    _str_fields = field_validator(
+        "email", "full_name", "role", "city", "phone", "bio", "education",
+        "experience", "company_name", mode="before",
+    )(_none_to_str)
+    _vstatus = field_validator("verification_status", mode="before")(
+        lambda v: "unverified" if v is None else v)
+    _bool_fields = field_validator("is_verified", "is_suspended", mode="before")(_none_to_bool)
 
     class Config:
         from_attributes = True
@@ -101,8 +123,8 @@ class JobDraftRequest(BaseModel):
     title: str = Field(min_length=1, max_length=150)
     pay: Optional[str] = Field(default="", max_length=60)
     city: Optional[str] = Field(default="", max_length=80)
-    category: Optional[str] = "General"
-    job_type: Optional[str] = "Part-time"
+    category: Optional[str] = Field(default="General", max_length=60)
+    job_type: Optional[str] = Field(default="Part-time", max_length=40)
     shift: Optional[str] = Field(default="", max_length=60)
     address: Optional[str] = Field(default="", max_length=200)
 
@@ -135,7 +157,18 @@ class JobOut(BaseModel):
     company_name: Optional[str] = None
     employer_verification_status: Optional[str] = "unverified"
     match_reason: Optional[str] = None # <--- NEW: Stores the AI reasoning
-    
+
+    @field_validator("required_skills", mode="before")
+    @classmethod
+    def _skills_tolerant(cls, v):
+        return _clean_skills(v) or []
+
+    _str_fields = field_validator(
+        "title", "description", "category", "city", "address", "pay",
+        "job_type", "shift", mode="before",
+    )(_none_to_str)
+    _bool_fields = field_validator("is_active", mode="before")(_none_to_bool)
+
     class Config:
         from_attributes = True
 
@@ -165,14 +198,23 @@ class ApplicationOut(BaseModel):
     student_skills: Optional[List[str]] = None
     student_education: Optional[str] = None
     student_experience: Optional[str] = None
-    student_resume_path: Optional[str] = None
+    student_has_resume: bool = False
     student_verification_status: Optional[str] = "unverified"
+
+    _str_fields = field_validator("cover_note", "status", mode="before")(_none_to_str)
+    _float_fields = field_validator("match_score", mode="before")(_none_to_float)
+
     class Config:
         from_attributes = True
 
+class ChatHistoryItem(BaseModel):
+    role: str = Field(default="user", max_length=20)
+    content: str = Field(default="", max_length=1000)
+
+
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=1000)
-    history: Optional[List[dict]] = Field(default=[], max_length=10)
+    history: Optional[List[ChatHistoryItem]] = Field(default=[], max_length=10)
 
     _check_message = field_validator("message")(_non_empty)
 
@@ -181,7 +223,7 @@ class ForgotPassword(BaseModel):
 
 class ResetPassword(BaseModel):
     token: str
-    new_password: str = Field(min_length=6)
+    new_password: str = Field(min_length=8)
 
 class MessageCreate(BaseModel):
     content: str = Field(min_length=1, max_length=2000)
@@ -196,6 +238,10 @@ class MessageOut(BaseModel):
     is_read: bool
     created_at: datetime
     sender_name: Optional[str] = None
+
+    _str_fields = field_validator("content", mode="before")(_none_to_str)
+    _bool_fields = field_validator("is_read", mode="before")(_none_to_bool)
+
     class Config:
         from_attributes = True
 
@@ -207,6 +253,10 @@ class NotificationOut(BaseModel):
     content: str
     is_read: bool
     created_at: datetime
+
+    _str_fields = field_validator("title", "content", mode="before")(_none_to_str)
+    _bool_fields = field_validator("is_read", mode="before")(_none_to_bool)
+
     class Config:
         from_attributes = True
 
@@ -223,6 +273,10 @@ class VerificationFileOut(BaseModel):
     size_bytes: int
     original_size_bytes: int
     created_at: datetime
+
+    _str_fields = field_validator(
+        "kind", "original_name", "content_type", mode="before")(_none_to_str)
+
     class Config:
         from_attributes = True
 
@@ -247,12 +301,22 @@ class VerificationRequestOut(BaseModel):
     user_email: Optional[str] = None
     user_city: Optional[str] = None
     user_phone: Optional[str] = None
+
+    _str_fields = field_validator(
+        "role", "organization", "business_type", "address",
+        "registration_number", "document_type", "note", "status",
+        "rejection_reason", mode="before",
+    )(_none_to_str)
+
     class Config:
         from_attributes = True
 
 class VerificationStatusOut(BaseModel):
     verification_status: str
     latest_request: Optional[VerificationRequestOut] = None
+
+    _vstatus = field_validator("verification_status", mode="before")(
+        lambda v: "unverified" if v is None else v)
 
 class AdminRejectRequest(BaseModel):
     reason: str = Field(max_length=1000)
@@ -286,6 +350,15 @@ class AdminUserOut(BaseModel):
     created_at: datetime
     jobs_count: int = 0
     applications_count: int = 0
+
+    _str_fields = field_validator(
+        "email", "full_name", "role", "city", "phone", "company_name",
+        mode="before",
+    )(_none_to_str)
+    _vstatus = field_validator("verification_status", mode="before")(
+        lambda v: "unverified" if v is None else v)
+    _bool_fields = field_validator("is_verified", "is_suspended", mode="before")(_none_to_bool)
+
     class Config:
         from_attributes = True
 
@@ -302,6 +375,10 @@ class AdminApplicationOut(BaseModel):
     status: str
     match_score: float
     created_at: datetime
+
+    _str_fields = field_validator("status", mode="before")(_none_to_str)
+    _float_fields = field_validator("match_score", mode="before")(_none_to_float)
+
     class Config:
         from_attributes = True
 
@@ -314,5 +391,9 @@ class AuditLogOut(BaseModel):
     target_id: Optional[int] = None
     details: str
     created_at: datetime
+
+    _str_fields = field_validator(
+        "action", "target_type", "details", mode="before")(_none_to_str)
+
     class Config:
         from_attributes = True

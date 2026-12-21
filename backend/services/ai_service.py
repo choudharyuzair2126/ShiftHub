@@ -53,9 +53,18 @@ def _load_groq():
     if not settings.GROQ_API_KEY or "your-" in settings.GROQ_API_KEY.lower(): return None
     try:
         from groq import Groq
-        _groq_client = Groq(api_key=settings.GROQ_API_KEY)
+        _groq_client = Groq(api_key=settings.GROQ_API_KEY, timeout=10.0, max_retries=0)
         return _groq_client
     except Exception: return None
+
+def _gemini_generate(model, content):
+    """Gemini call with a hard ~10s timeout so a hung provider can't tie
+    up a worker thread indefinitely."""
+    try:
+        return model.generate_content(content, request_options={"timeout": 10})
+    except TypeError:
+        return model.generate_content(content)
+
 
 # ---------------------------------------------------------------------------
 # Public API — Chat
@@ -71,7 +80,7 @@ def chat(message: str, history: List[dict] = None, jobs_context: str = "") -> st
                 convo.append({"role": "user" if h.get("role") == "user" else "model", "parts": [h.get("content", "")]})
             if jobs_context: convo.append({"role": "user", "parts": [f"Job listings: {jobs_context}"]})
             convo.append({"role": "user", "parts": [message]})
-            resp = model.generate_content(convo)
+            resp = _gemini_generate(model, convo)
             if resp.text: return resp.text.strip()
         except Exception: pass
 
@@ -134,7 +143,7 @@ def generate_job_draft(
     model = _load_gemini()
     if model:
         try:
-            response = model.generate_content(prompt)
+            response = _gemini_generate(model, prompt)
             data = _clean_json_response((getattr(response, "text", "") or "").strip())
             if data.get("description"):
                 return _normalize_job_draft(data, job_details)
@@ -400,7 +409,7 @@ def parse_resume_text(resume_text: str) -> dict:
     if model:
         try:
             prompt = f"{RESUME_EXTRACTION_PROMPT}\n\nResume Text:\n{resume_context}"
-            response = model.generate_content(prompt)
+            response = _gemini_generate(model, prompt)
             data = _clean_json_response((getattr(response, "text", "") or "").strip())
             if data: parsed_data = data
         except Exception as e:
@@ -503,7 +512,7 @@ def evaluate_match(student: User, job: Job) -> dict:
     model = _load_gemini()
     if model:
         try:
-            resp = model.generate_content(prompt)
+            resp = _gemini_generate(model, prompt)
             text = (getattr(resp, "text", "") or "").strip()
             return _clean_json_response(text)
         except Exception as e:
@@ -540,4 +549,5 @@ def _clean_json_response(text: str) -> dict:
         return data if isinstance(data, dict) else {}
     except Exception as e:
         print(f"❌ Failed to parse AI JSON: {e}")
+        return {}
         return {}

@@ -8,13 +8,13 @@ export function renderNotificationBell(unreadCount) {
       <button class="btn btn--icon btn--ghost" id="notif-bell" style="position:relative">
         🔔
         ${unreadCount > 0 ? `
-          <span style="position:absolute;top:-2px;right:-2px;background:var(--c-danger);color:#fff;font-size:10px;font-weight:bold;padding:2px 5px;border-radius:10px;line-height:1;">
+          <span data-notif-badge style="position:absolute;top:-2px;right:-2px;background:var(--c-danger);color:#fff;font-size:10px;font-weight:bold;padding:2px 5px;border-radius:10px;line-height:1;">
             ${unreadCount > 9 ? '9+' : unreadCount}
           </span>
         ` : ""}
       </button>
       
-      <div id="notif-panel" class="hidden" style="position:absolute;top:100%;right:0;width:320px;background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);z-index:1000;margin-top:.5rem;overflow:hidden">
+      <div id="notif-panel" class="hidden" style="position:absolute;top:100%;right:0;width:min(320px, calc(100vw - 2rem));max-width:calc(100vw - 2rem);background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);z-index:1000;margin-top:.5rem;overflow:hidden">
         <div style="padding:.75rem 1rem;border-bottom:1px solid var(--c-border);display:flex;justify-content:space-between;align-items:center;background:var(--c-bg-soft)">
           <b style="font-size:.9rem;color:var(--c-text)">Notifications</b>
           <button class="text-xs text-muted" id="mark-read-btn" style="background:none;border:none;cursor:pointer;text-decoration:underline">Mark all read</button>
@@ -25,6 +25,30 @@ export function renderNotificationBell(unreadCount) {
       </div>
     </div>
   `;
+}
+
+export function isNotificationPanelOpen() {
+  const panel = document.getElementById("notif-panel");
+  return !!panel && !panel.classList.contains("hidden");
+}
+
+// Polling while the panel is open: update only the badge, never re-render
+// the bell (that would destroy the open panel and its loaded list).
+export function updateNotificationBadge(unreadCount) {
+  const bell = document.getElementById("notif-bell");
+  if (!bell) return;
+  let badge = bell.querySelector("[data-notif-badge]");
+  if (unreadCount > 0) {
+    if (!badge) {
+      badge = document.createElement("span");
+      badge.setAttribute("data-notif-badge", "");
+      badge.style.cssText = "position:absolute;top:-2px;right:-2px;background:var(--c-danger);color:#fff;font-size:10px;font-weight:bold;padding:2px 5px;border-radius:10px;line-height:1;";
+      bell.appendChild(badge);
+    }
+    badge.textContent = unreadCount > 9 ? "9+" : String(unreadCount);
+  } else if (badge) {
+    badge.remove();
+  }
 }
 
 let documentListenerBound = false;
@@ -41,8 +65,17 @@ export function bindNotificationEvents() {
     const isHidden = panel.classList.contains("hidden");
     
     panel.classList.toggle("hidden");
-    
+
     if (isHidden) {
+      // Keep the panel inside the viewport on small phones (bell is not at
+      // the right edge because Sign out sits beside it).
+      panel.style.right = "0px";
+      const rect = panel.getBoundingClientRect();
+      if (rect.left < 8) panel.style.right = `${Math.round(rect.left - 8)}px`;
+      const rect2 = panel.getBoundingClientRect();
+      if (rect2.right > window.innerWidth - 8) {
+        panel.style.right = `${Math.round(parseFloat(panel.style.right || 0) + (rect2.right - (window.innerWidth - 8)))}px`;
+      }
       try {
         const notifs = await api.get("/api/notifications");
         if (notifs.length === 0) {
@@ -65,16 +98,23 @@ export function bindNotificationEvents() {
               const isRead = el.dataset.isRead === "true";
 
               if (!isRead) {
-                await api.patch(`/api/notifications/${notifId}/read`);
-                window.dispatchEvent(new CustomEvent("refresh-notifications"));
+                try {
+                  await api.patch(`/api/notifications/${notifId}/read`);
+                  window.dispatchEvent(new CustomEvent("refresh-notifications"));
+                } catch {} // mark-read failure must not block navigation
               }
 
               panel.classList.add("hidden");
 
-              if (type === "message" && appId) {
-                window.location.hash = `#/dashboard?chat=${appId}`;
+              const target = (type === "message" && appId)
+                ? `#/dashboard?chat=${appId}`
+                : `#/dashboard`;
+              if (window.location.hash === target) {
+                // Already there: setting the same hash fires no hashchange,
+                // so force a re-render instead of doing nothing.
+                window.dispatchEvent(new Event("hashchange"));
               } else {
-                window.location.hash = `#/dashboard`;
+                window.location.hash = target;
               }
             });
           });

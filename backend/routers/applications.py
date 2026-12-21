@@ -1,14 +1,18 @@
 from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..deps import get_current_user, require_role
 from ..models import Application, Job, Notification, User
+from ..ratelimit import rate_limit
 from ..schemas import ApplicationCreate, ApplicationOut
-from ..services.cloudinary_service import resume_signed_url
+from fastapi.responses import Response
+
+from ..services.cloudinary_service import fetch_resume_bytes
 from ..services.matching_service import match_score
 
 router = APIRouter(prefix="/api/applications", tags=["applications"])
@@ -48,7 +52,7 @@ def _enrich(a: Application, db: Session) -> ApplicationOut:
         out.student_skills = [str(s) for s in skills] if isinstance(skills, list) else []
         out.student_education = student.education
         out.student_experience = student.experience
-        out.student_resume_path = resume_signed_url(student.resume_path or "")
+        out.student_has_resume = bool(student.resume_path)
         out.student_verification_status = getattr(student, "verification_status", "unverified")
 
     if job and student:
@@ -57,7 +61,8 @@ def _enrich(a: Application, db: Session) -> ApplicationOut:
     return out
 
 
-@router.post("/job/{job_id}", response_model=ApplicationOut)
+@router.post("/job/{job_id}", response_model=ApplicationOut,
+             dependencies=[Depends(rate_limit("apply", 60, per_user=True))])
 def apply(job_id: int, data: ApplicationCreate,
           user: User = Depends(require_role("student")),
           db: Session = Depends(get_db)):
@@ -148,7 +153,7 @@ def update_status(app_id: int, status: str,
         raise HTTPException(404, "Not found")
     j = db.get(Job, a.job_id)
     if not j or j.employer_id != user.id:
-        raise HTTPException(403, "Not allowed")
+        raise HTTPException(404, "Not found")  # no existence oracle
     if status not in ALLOWED_TRANSITIONS:
         raise HTTPException(400, "Invalid status")
     if status == a.status:
@@ -158,7 +163,21 @@ def update_status(app_id: int, status: str,
             400, f"Cannot change application status from {a.status} to {status}"
         )
 
-    a.status = status
+    # Conditional claim: a parallel transition wins, this one 400s instead
+    # of overwriting + double-notifying.
+    claimed = db.execute(
+        update(Application)
+        .where(Application.id == a.id, Application.status == a.status)
+        .values(status=status)
+    )
+    if claimed.rowcount == 0:
+        db.rollback()
+        db.refresh(a)
+        if a.status == status:
+            return {"ok": True}
+        raise HTTPException(
+            400, f"Cannot change application status from {a.status} to {status}"
+        )
     db.add(Notification(
         user_id=a.student_id,
         application_id=a.id,
@@ -177,40 +196,60 @@ def auto_shortlist(job_id: int, user: User = Depends(require_role("employer")),
     if not j or j.employer_id != user.id:
         raise HTTPException(404, "Job not found or unauthorized")
 
-    apps = db.query(Application).filter(Application.job_id == job_id).all()
+    # Cap the load: shortlisting only needs the strongest applicants, and
+    # an unbounded .all() on a viral job would load every application.
+    apps = (
+        db.query(Application)
+        .filter(Application.job_id == job_id)
+        .order_by(Application.match_score.desc())
+        .limit(500)
+        .all()
+    )
     if not apps:
         raise HTTPException(400, "No applications to shortlist")
 
     # Recompute fresh scores; rejected/hired are never resurrected or demoted.
+    # Scores are written with targeted UPDATEs (not ORM attribute writes) so
+    # a concurrent status change (e.g. reject) is never overwritten by our
+    # stale in-session copy.
     eligible = []
     for a in apps:
         student = db.get(User, a.student_id)
-        if student:
-            a.match_score = match_score(student, j)
+        score = match_score(student, j) if student else (a.match_score or 0.0)
+        db.execute(
+            update(Application).where(Application.id == a.id)
+            .values(match_score=score)
+        )
         if a.status in ("pending", "shortlisted"):
-            eligible.append(a)
-    eligible.sort(key=lambda a: a.match_score, reverse=True)
+            eligible.append((a.id, a.student_id, a.status, score))
+    eligible.sort(key=lambda t: t[3], reverse=True)
 
-    top_ids = {a.id for a in eligible[:10]}
+    top_ids = {t[0] for t in eligible[:10]}
     newly_shortlisted = []
-    for a in eligible:
-        if a.id in top_ids:
-            if a.status != "shortlisted":
-                a.status = "shortlisted"
-                newly_shortlisted.append(a)
-        elif a.status == "shortlisted":
-            a.status = "pending"
+    for app_id, student_id, status, _score in eligible:
+        # Only promote pending -> shortlisted, conditionally: if the
+        # employer rejected this applicant in parallel, rowcount is 0 and
+        # the reject stands. Never demote shortlisted -> pending.
+        if app_id in top_ids and status == "pending":
+            claimed = db.execute(
+                update(Application)
+                .where(Application.id == app_id, Application.status == "pending")
+                .values(status="shortlisted")
+            )
+            if claimed.rowcount:
+                newly_shortlisted.append((app_id, student_id))
 
-    for a in newly_shortlisted:
+    for app_id, student_id in newly_shortlisted:
         db.add(Notification(
-            user_id=a.student_id,
-            application_id=a.id,
+            user_id=student_id,
+            application_id=app_id,
             type="status",
             title="Application Update",
             content=f"Your application for '{j.title}' is now SHORTLISTED.",
         ))
     db.commit()
-    return {"ok": True, "message": f"Successfully shortlisted top {len(top_ids)} applicants."}
+    return {"ok": True, "shortlisted": len(newly_shortlisted),
+            "message": f"Successfully shortlisted {len(newly_shortlisted)} new applicants."}
 
 
 @router.get("/{app_id}", response_model=ApplicationOut)
@@ -220,6 +259,54 @@ def get_app(app_id: int, user: User = Depends(get_current_user),
     if not a:
         raise HTTPException(404, "Not found")
     j = db.get(Job, a.job_id)
-    if user.id != a.student_id and (not j or user.id != j.employer_id):
-        raise HTTPException(403, "Not authorized")
+    if (user.role != "admin" and user.id != a.student_id
+            and (not j or user.id != j.employer_id)):
+        raise HTTPException(404, "Not found")  # no existence oracle
     return _enrich(a, db)
+
+
+@router.get("/{application_id}/resume")
+def application_resume(
+    application_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Serve an applicant's resume ONLY to people entitled to see it:
+    the student themselves, the employer who owns the job they applied to,
+    or an admin. Changing the application/user number in the URL gains an
+    employer nothing — every request is checked against the database, and
+    the real storage link is never sent to the browser."""
+    a = db.get(Application, application_id)
+    if not a:
+        raise HTTPException(404, "Not found")
+    job = db.get(Job, a.job_id)
+    allowed = (
+        user.role == "admin"
+        or a.student_id == user.id
+        or (user.role == "employer" and job is not None and job.employer_id == user.id)
+    )
+    if not allowed:
+        # 404, not 403: do not confirm the application/resume exists.
+        raise HTTPException(404, "Not found")
+    student = db.get(User, a.student_id)
+    if not student or not student.resume_path:
+        raise HTTPException(404, "No resume uploaded")
+    try:
+        data, ext = fetch_resume_bytes(student.resume_path)
+    except Exception:
+        raise HTTPException(502, "Could not load the resume right now")
+    if not data:
+        raise HTTPException(404, "No resume uploaded")
+    media = (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        if ext == ".docx" else "application/pdf"
+    )
+    return Response(
+        content=data,
+        media_type=media,
+        headers={
+            "Content-Disposition": f'inline; filename="resume{ext}"',
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )

@@ -1,18 +1,18 @@
 import { Router } from "./core/router.js";
-import { tokenStore, api } from "./core/api.js";
+import { api } from "./core/api.js";
 import { session } from "./core/store.js";
 import { toast } from "./core/toast.js";
 import { authVM } from "./viewmodels/auth.vm.js";
-import { setChatRefresh } from "./viewmodels/chat.vm.js";
+import { setChatRefresh, chatVM } from "./viewmodels/chat.vm.js";
 
 import { homeView } from "./views/home.view.js";
 import { loginView, registerView, forgotView, resetView, verifyPendingView } from "./views/auth.view.js";
 import { jobsView, bindJobs } from "./views/jobs.view.js";
 import { jobDetailView } from "./views/job-detail.view.js";
 import { studentDashboardView } from "./views/student-dashboard.view.js";
-import { employerDashboardView } from "./views/employer-dashboard.view.js";
+import { employerDashboardView, clearApplicantsCache } from "./views/employer-dashboard.view.js";
 import { renderChatWidget, bindChatWidget } from "./views/chat-widget.view.js";
-import { renderNotificationBell, bindNotificationEvents } from "./views/notifications.view.js";
+import { renderNotificationBell, bindNotificationEvents, isNotificationPanelOpen, updateNotificationBadge } from "./views/notifications.view.js";
 import { adminDashboardView } from "./views/admin.view.js";
 import { closeChatModal } from "./views/chat-modal.view.js";
 
@@ -69,14 +69,18 @@ async function pollNotifications() {
   if (!session.user) return;
   try {
     const data = await api.get("/api/notifications/unread-count");
-    const unread = Number(data?.count ?? 0);
+    const unread = Number(data?.unread_count ?? 0);
     
     if (unread !== unreadNotifCount) {
       unreadNotifCount = unread;
-      const bellMount = document.getElementById("notif-bell-root");
-      if (bellMount) {
-        bellMount.innerHTML = renderNotificationBell(unreadNotifCount);
-        bindNotificationEvents();
+      if (isNotificationPanelOpen()) {
+        updateNotificationBadge(unreadNotifCount); // panel stays open, list intact
+      } else {
+        const bellMount = document.getElementById("notif-bell-root");
+        if (bellMount) {
+          bellMount.innerHTML = renderNotificationBell(unreadNotifCount);
+          bindNotificationEvents();
+        }
       }
     }
   } catch {}
@@ -96,7 +100,7 @@ function closeModalRoot() {
   const root = document.getElementById("modal-root");
   if (root) root.innerHTML = "";
 }
-window.addEventListener("sh-session-expired", () => { stopNotificationPolling(); closeModalRoot(); });
+window.addEventListener("sh-session-expired", () => { stopNotificationPolling(); closeModalRoot(); clearApplicantsCache(); chatVM.reset(); });
 
 window.addEventListener("refresh-notifications", () => {
   unreadNotifCount = -1; 
@@ -187,7 +191,7 @@ async function render() {
   });
   document.querySelector("[data-retry-render]")?.addEventListener("click", () => render());
 
-  document.querySelector("[data-logout]")?.addEventListener("click", handleLogout);
+  document.querySelectorAll("[data-logout]").forEach(b => b.addEventListener("click", handleLogout)); // nav + verify-pending buttons
 
   const chatMount = document.getElementById("chat-widget-root");
   if (chatMount) bindChatWidget(chatMount);
@@ -201,6 +205,8 @@ async function render() {
 
 function handleLogout() {
   closeModalRoot();
+  clearApplicantsCache(); // applicant PII must not survive logout
+  chatVM.reset(); // AI chat history/draft must not survive logout either
   stopNotificationPolling();
   authVM.logout();
   if (window.location.hash === "#/" || window.location.hash === "") render();
@@ -262,11 +268,19 @@ function toggleTheme() {
   document.querySelectorAll("[data-theme-toggle]").forEach(b => b.textContent = next === "dark" ? "☀️" : "🌙");
 }
 
+let booting = true;
+let navDuringBoot = false;
+window.addEventListener("hashchange", () => {
+  if (booting) { navDuringBoot = true; return; } // handled once boot finishes
+  closeModalRoot();
+  render();
+});
+
 async function boot() {
-  await authVM.loadMe();
-  if (!session.token) tokenStore.clear();
+  await authVM.loadMe(); // clears the token itself only on 401/403
 
   const { path } = router.current();
+  const bootSeq = ++renderSeq;
 
   if (path === "/jobs") {
     const app = document.getElementById("app");
@@ -280,24 +294,31 @@ async function boot() {
       btn.textContent = document.documentElement.getAttribute("data-theme") === "dark" ? "☀️" : "🌙";
       btn.addEventListener("click", toggleTheme);
     });
-    document.querySelector("[data-logout]")?.addEventListener("click", handleLogout);
+    document.querySelectorAll("[data-logout]").forEach(b => b.addEventListener("click", handleLogout)); // nav + verify-pending buttons
     
     const chatMount = document.getElementById("chat-widget-root");
     if (chatMount) bindChatWidget(chatMount);
     
     bindNotificationEvents();
     try { await jobsView(); } catch (err) {
+      if (bootSeq === renderSeq && !navDuringBoot) {
       const root = document.getElementById("view-root");
       if (root) root.innerHTML = `<div class="container section"><div class="empty"><div class="empty__icon">⚠️</div><h3>Could not load jobs</h3><p>${escape(err.message || "Please try again.")}</p><button class="btn btn--primary mt-4" onclick="location.reload()">Try again</button></div></div>`;
+      }
     }
-    bindJobs();
+    if (bootSeq === renderSeq && !navDuringBoot) bindJobs();
   } else {
     await render();
   }
 
   if (session.user) startNotificationPolling();
 
-  window.addEventListener("hashchange", () => { closeModalRoot(); render(); });
+  booting = false;
+  if (navDuringBoot) { // user navigated while booting: show where they went
+    navDuringBoot = false;
+    closeModalRoot();
+    await render();
+  }
 
   const loader = document.getElementById("app-loading");
   if (loader) { loader.classList.add("is-hidden"); setTimeout(() => loader.remove(), 400); }
