@@ -240,6 +240,9 @@ function openPostModal() {
       const categoryEl = form.querySelector('[name="category"]');
       if (draft.category && (overwrite || categoryEl.value === "General")) categoryEl.value = draft.category;
       if (draft.pay && !payload.pay) form.querySelector('[name="pay"]').value = draft.pay;
+      // Backend falls back to the employer's profile city for the draft;
+      // show it in the field so the description never names a hidden city.
+      if (draft.city && !payload.city) form.querySelector('[name="city"]').value = draft.city;
 
       toast.success("AI has drafted the job details! Review and publish.");
     } catch (err) {
