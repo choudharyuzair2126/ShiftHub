@@ -155,7 +155,7 @@ function openPostModal() {
           </div>
           
           <div class="grid grid--2" style="gap:.75rem">
-            <div class="field"><label>City</label><input class="input" name="city" required maxlength="80" /></div>
+            <div class="field"><label>City</label><input class="input" name="city" required maxlength="80" value="${escape(session.user?.city || "")}" /></div>
             <div class="field"><label>Category</label>
               <select class="select" name="category">
                 ${["General","Cafe","Restaurant","Retail","Tutoring","Delivery","Office","Events"].map(c => `<option>${c}</option>`).join("")}
@@ -183,7 +183,8 @@ function openPostModal() {
   let isPosting = false;
   let modalOpen = true; // AI draft arriving after close/submit must do nothing
   const form = root.querySelector("[data-job-form]");
-  const isDirty = () => [...form.querySelectorAll("input, textarea")].some(el => el.value.trim() !== "")
+  const isDirty = () => [...form.querySelectorAll("input, textarea")].some(el =>
+      el.value.trim() !== "" && !(el.name === "city" && el.value.trim() === (session.user?.city || "").trim()))
     || form.querySelector('[name="category"]').value !== "General"
     || form.querySelector('[name="job_type"]').value !== "Part-time";
   root.querySelectorAll("button[data-close]").forEach(el => el.addEventListener("click", () => close()));
@@ -242,7 +243,7 @@ function openPostModal() {
       if (draft.pay && !payload.pay) form.querySelector('[name="pay"]').value = draft.pay;
       // Backend falls back to the employer's profile city for the draft;
       // show it in the field so the description never names a hidden city.
-      if (draft.city && !payload.city) form.querySelector('[name="city"]').value = draft.city;
+      if (draft.city && !(payload.city || "").trim()) form.querySelector('[name="city"]').value = draft.city;
 
       toast.success("AI has drafted the job details! Review and publish.");
     } catch (err) {
