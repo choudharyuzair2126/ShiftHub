@@ -1,5 +1,6 @@
 from functools import lru_cache
 from typing import List
+from pydantic import model_validator
 from pydantic_settings import BaseSettings
 
 
@@ -11,7 +12,7 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440
     DATABASE_URL: str = "sqlite:///./shifthub.db"
 
-    CORS_ORIGINS: str = "*"
+    CORS_ORIGINS: str = "http://localhost:8000,http://127.0.0.1:8000,http://localhost:5173"
 
     # ---- Gemini ----
     GEMINI_API_KEY: str = ""
@@ -40,6 +41,17 @@ class Settings(BaseSettings):
     CLOUDINARY_API_SECRET: str = ""
 
     MAX_UPLOAD_MB: int = 5
+
+    @model_validator(mode="after")
+    def _require_real_secret_in_production(self):
+        if self.APP_ENV.lower() == "production" and (
+            not self.SECRET_KEY or self.SECRET_KEY == "dev-secret-change-me" or len(self.SECRET_KEY) < 16
+        ):
+            raise ValueError(
+                "SECRET_KEY must be set to a strong random value in production "
+                "(refusing to start with the known default, which would let anyone forge admin tokens)"
+            )
+        return self
 
     @property
     def cors_origins_list(self) -> List[str]:

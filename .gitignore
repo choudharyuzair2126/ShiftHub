@@ -31,3 +31,7 @@ Thumbs.db
 
 # Node (if you ever add a build step)
 node_modules/
+
+# Private verification documents/photos (admin-only, never commit)
+private_uploads/
+

@@ -1,5 +1,5 @@
 from typing import List
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from ..database import get_db
@@ -21,9 +21,18 @@ def _verify_access(app_id: int, user: User, db: Session) -> tuple[Application, J
     return app, job
 
 @router.get("/application/{app_id}", response_model=List[MessageOut])
-def get_messages(app_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_messages(app_id: int, limit: int = Query(100, ge=1, le=200),
+                 offset: int = Query(0, ge=0),
+                 user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _verify_access(app_id, user, db)
-    rows = db.query(Message).filter(Message.application_id == app_id).order_by(Message.created_at.asc()).all()
+    rows = (
+        db.query(Message)
+        .filter(Message.application_id == app_id)
+        .order_by(Message.created_at.asc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
     
     out = []
     for m in rows:

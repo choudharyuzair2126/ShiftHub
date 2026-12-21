@@ -1,0 +1,19 @@
+import { api } from "../core/api.js";
+
+export const adminVM = {
+  stats: () => api.get("/api/admin/stats"),
+  verifications: (status = "pending") => api.get(`/api/admin/verifications?status=${status}`),
+  approve: (id) => api.post(`/api/admin/verifications/${id}/approve`, {}),
+  reject: (id, reason) => api.post(`/api/admin/verifications/${id}/reject`, { reason }),
+  users: (q = "", role = "") =>
+    api.get(`/api/admin/users?q=${encodeURIComponent(q)}&role=${encodeURIComponent(role)}`),
+  suspend: (id, suspended, reason = "") =>
+    api.patch(`/api/admin/users/${id}/suspend`, { suspended, reason }),
+  setVerification: (id, status) =>
+    api.patch(`/api/admin/users/${id}/verification`, { status }),
+  jobs: (q = "") => api.get(`/api/admin/jobs?q=${encodeURIComponent(q)}`),
+  toggleJob: (id) => api.patch(`/api/admin/jobs/${id}/toggle`, {}),
+  deleteJob: (id) => api.del(`/api/admin/jobs/${id}`),
+  applications: () => api.get("/api/admin/applications"),
+  auditLogs: () => api.get("/api/admin/audit-logs"),
+};

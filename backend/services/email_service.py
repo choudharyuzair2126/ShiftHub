@@ -9,8 +9,10 @@ Render's free tier — kept for local dev convenience).
 
 If neither is configured, emails are printed to the server console.
 """
+import html as _html
 import smtplib
 import ssl
+import threading
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from email.utils import formataddr
@@ -29,7 +31,7 @@ BREVO_API_URL = "https://api.brevo.com/v3/smtp/email"
 # Public API
 # ---------------------------------------------------------------------------
 
-def send_email(to: str, subject: str, html: str, to_name: str = "") -> bool:
+def _send_email_sync(to: str, subject: str, html: str, to_name: str = "") -> bool:
     """
     Send a transactional email.
 
@@ -50,13 +52,18 @@ def send_email(to: str, subject: str, html: str, to_name: str = "") -> bool:
             return True
         print("⚠️  SMTP also failed — falling back to console output.")
 
-    # -------- 3. Console (dev only) --------
-    print(
-        f"\n📧 [DEV EMAIL — no transport configured]\n"
-        f"To: {to_name or to} <{to}>\n"
-        f"Subject: {subject}\n"
-        f"---\n{html}\n---\n"
-    )
+    # -------- 3. No transport: NEVER log the body (it contains
+    # verify/reset token links). Log recipient + subject only.
+    print(f"📧 [EMAIL NOT SENT — no transport configured] To: <{to}> Subject: {subject}")
+    return False
+
+
+def send_email(to: str, subject: str, html: str, to_name: str = "") -> bool:
+    """Queue the email on a background thread so requests never block on
+    Brevo/SMTP latency. Returns True if queued."""
+    threading.Thread(
+        target=_send_email_sync, args=(to, subject, html, to_name), daemon=True
+    ).start()
     return True
 
 
@@ -141,7 +148,7 @@ def _send_via_smtp(to: str, to_name: str, subject: str, html: str) -> bool:
 def verification_email(name: str, link: str) -> str:
     return f"""
     <div style="font-family:Inter,-apple-system,'Segoe UI',Roboto,sans-serif;max-width:560px;margin:auto;padding:32px;background:#f8fafc;border-radius:14px">
-      <h2 style="color:#4f46e5;margin:0 0 12px">Welcome to ShiftHub, {name} 👋</h2>
+      <h2 style="color:#4f46e5;margin:0 0 12px">Welcome to ShiftHub, {_html.escape(name or "")} 👋</h2>
       <p style="color:#334155;line-height:1.6">Please confirm your email to activate your account.</p>
       <p style="text-align:center;margin:28px 0">
         <a href="{link}" style="background:#4f46e5;color:#fff;padding:14px 26px;border-radius:10px;text-decoration:none;font-weight:600;display:inline-block">Verify Email</a>
@@ -160,7 +167,7 @@ def reset_email(name: str, link: str) -> str:
     return f"""
     <div style="font-family:Inter,-apple-system,'Segoe UI',Roboto,sans-serif;max-width:560px;margin:auto;padding:32px;background:#f8fafc;border-radius:14px">
       <h2 style="color:#4f46e5;margin:0 0 12px">Reset your password</h2>
-      <p style="color:#334155;line-height:1.6">Hi {name}, we received a request to reset your ShiftHub password.</p>
+      <p style="color:#334155;line-height:1.6">Hi {_html.escape(name or "")}, we received a request to reset your ShiftHub password.</p>
       <p style="text-align:center;margin:28px 0">
         <a href="{link}" style="background:#4f46e5;color:#fff;padding:14px 26px;border-radius:10px;text-decoration:none;font-weight:600;display:inline-block">Reset Password</a>
       </p>

@@ -1,92 +1,125 @@
-from typing import Optional, List
-from fastapi import APIRouter, Depends, HTTPException
+from datetime import datetime, timedelta
+from typing import List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+
 from ..database import get_db
-from ..models import Job, User, Application # <-- Import Application
+from ..deps import get_current_user, optional_current_user, require_role
+from ..models import Application, Job, User
+from ..ratelimit import rate_limit
 from ..schemas import JobCreate, JobDraftRequest, JobDraftResponse, JobOut
-from ..deps import get_current_user, require_role
-from ..services.matching_service import rank_jobs, match_score
-from ..services.ai_service import generate_job_draft, evaluate_match
+from ..services.ai_service import evaluate_match, generate_job_draft
+from ..services.matching_service import match_score, rank_jobs
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
+
 
 def _enrich(j: Job) -> JobOut:
     out = JobOut.model_validate(j)
     out.employer_name = j.employer.full_name if j.employer else None
     out.company_name = j.employer.company_name if j.employer else None
+    out.employer_verification_status = (
+        j.employer.verification_status if j.employer else "unverified"
+    )
     return out
+
+
+def _like(value: str) -> str:
+    """Escape LIKE wildcards in user input."""
+    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def _visible_jobs(db: Session):
+    """Active jobs whose employer is not suspended."""
+    return (
+        db.query(Job)
+        .join(User, Job.employer_id == User.id)
+        .filter(Job.is_active == True, User.is_suspended == False)  # noqa: E712
+    )
+
 
 @router.get("", response_model=List[JobOut])
 def list_jobs(
     city: Optional[str] = None,
     category: Optional[str] = None,
     q: Optional[str] = None,
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
 ):
-    query = db.query(Job).filter(Job.is_active == True)
-    if city: query = query.filter(Job.city.ilike(f"%{city}%"))
-    if category: query = query.filter(Job.category == category)
-    if q: query = query.filter(Job.title.ilike(f"%{q}%"))
-    return [_enrich(j) for j in query.order_by(Job.created_at.desc()).all()]
+    query = _visible_jobs(db)
+    if city:
+        query = query.filter(Job.city.ilike(_like(city), escape="\\"))
+    if category:
+        query = query.filter(Job.category == category)
+    if q:
+        query = query.filter(Job.title.ilike(_like(q), escape="\\"))
+    rows = query.order_by(Job.created_at.desc()).offset(offset).limit(limit).all()
+    return [_enrich(j) for j in rows]
 
-@router.get("/recommended")
+
+@router.get("/recommended",
+            dependencies=[Depends(rate_limit("recommended", 30, per_user=True))])
 def recommended(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     if user.role != "student":
         return []
 
-    # 1. Find all jobs the user has ALREADY applied to
-    applied_apps = db.query(Application.job_id).filter(Application.student_id == user.id).all()
-    applied_job_ids = [app[0] for app in applied_apps]
-
-    # 2. Fetch active jobs, EXCLUDING the ones already applied to
-    jobs = db.query(Job).filter(
-        Job.is_active == True,
-        Job.id.notin_(applied_job_ids) # <--- THE FIX
-    ).all()
-    
+    applied_job_ids = [
+        row[0]
+        for row in db.query(Application.job_id)
+        .filter(Application.student_id == user.id)
+        .all()
+    ]
+    jobs = _visible_jobs(db).filter(Job.id.notin_(applied_job_ids)).all()
     if not jobs:
         return []
-    
-    # 3. Fast rule-based pre-filtering
-    ranked = rank_jobs(user, jobs)
-    
-    # 4. Take the Top 12 jobs to ensure we don't miss tech jobs hidden by local menial jobs
-    top_candidates = ranked[:12]
-    
+
+    top_candidates = rank_jobs(user, jobs)[:12]
     final_results = []
-    
-    # 5. AI Evaluation for genuine scoring
     for item in top_candidates:
         job = item["job"]
-        base_score = item["score"]
-        
-        # Ask AI to evaluate
-        ai_result = evaluate_match(user, job)
-        
-        final_score = base_score
+        final_score = item["score"]
         reason = "Matches your skills, education, and location."
-        
-        # If AI responds successfully, use its score and reason
+        ai_result = evaluate_match(user, job)
         if ai_result and "score" in ai_result:
-            final_score = float(ai_result["score"])
-            reason = ai_result.get("reason", reason)
-            
-        # 6. Only keep jobs that hit the 50% threshold
+            try:
+                final_score = float(ai_result["score"])
+            except (TypeError, ValueError):
+                pass
+            if isinstance(ai_result.get("reason"), str):
+                reason = ai_result["reason"]
         if final_score >= 50.0:
             job_data = _enrich(job).model_dump()
-            job_data["match_reason"] = reason 
+            job_data["match_reason"] = reason
             final_results.append({"job": job_data, "score": final_score})
 
-    # Sort by the final AI score descending
     final_results.sort(key=lambda x: x["score"], reverse=True)
-
     return final_results
 
-@router.get("/employer/mine", response_model=List[JobOut])
-def my_jobs(user: User = Depends(require_role("employer")), db: Session = Depends(get_db)):
-    return [_enrich(j) for j in db.query(Job).filter(Job.employer_id == user.id).order_by(Job.created_at.desc()).all()]
 
-@router.post("/draft", response_model=JobDraftResponse)
+@router.get("/employer/mine", response_model=List[JobOut])
+def my_jobs(
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    user: User = Depends(require_role("employer")),
+    db: Session = Depends(get_db),
+):
+    rows = (
+        db.query(Job)
+        .filter(Job.employer_id == user.id)
+        .order_by(Job.created_at.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+    return [_enrich(j) for j in rows]
+
+
+@router.post("/draft", response_model=JobDraftResponse,
+             dependencies=[Depends(rate_limit("job-draft", 20, per_user=True))])
 def create_job_draft(data: JobDraftRequest, user: User = Depends(require_role("employer"))):
     try:
         return generate_job_draft(
@@ -101,152 +134,109 @@ def create_job_draft(data: JobDraftRequest, user: User = Depends(require_role("e
     except RuntimeError as e:
         raise HTTPException(503, str(e))
 
-from typing import Optional, List
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
-from ..database import get_db
-from ..models import Job, User, Application
-from ..schemas import JobCreate, JobDraftRequest, JobDraftResponse, JobOut
-from ..deps import get_current_user, require_role
-from ..services.matching_service import rank_jobs, match_score
-from ..services.ai_service import generate_job_draft, evaluate_match
-
-router = APIRouter(prefix="/api/jobs", tags=["jobs"])
-
-def _enrich(j: Job) -> JobOut:
-    out = JobOut.model_validate(j)
-    out.employer_name = j.employer.full_name if j.employer else None
-    out.company_name = j.employer.company_name if j.employer else None
-    return out
-
-@router.get("", response_model=List[JobOut])
-def list_jobs(
-    city: Optional[str] = None,
-    category: Optional[str] = None,
-    q: Optional[str] = None,
-    db: Session = Depends(get_db),
-):
-    query = db.query(Job).filter(Job.is_active == True)
-    if city: query = query.filter(Job.city.ilike(f"%{city}%"))
-    if category: query = query.filter(Job.category == category)
-    if q: query = query.filter(Job.title.ilike(f"%{q}%"))
-    return [_enrich(j) for j in query.order_by(Job.created_at.desc()).all()]
-
-@router.get("/recommended")
-def recommended(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    if user.role != "student":
-        return []
-
-    applied_apps = db.query(Application.job_id).filter(Application.student_id == user.id).all()
-    applied_job_ids = [app[0] for app in applied_apps]
-
-    jobs = db.query(Job).filter(
-        Job.is_active == True,
-        Job.id.notin_(applied_job_ids)
-    ).all()
-    
-    if not jobs:
-        return []
-    
-    ranked = rank_jobs(user, jobs)
-    top_candidates = ranked[:12]
-    final_results = []
-    
-    for item in top_candidates:
-        job = item["job"]
-        base_score = item["score"]
-        ai_result = evaluate_match(user, job)
-        
-        final_score = base_score
-        reason = "Matches your skills, education, and location."
-        
-        if ai_result and "score" in ai_result:
-            final_score = float(ai_result["score"])
-            reason = ai_result.get("reason", reason)
-            
-        if final_score >= 50.0:
-            job_data = _enrich(job).model_dump()
-            job_data["match_reason"] = reason 
-            final_results.append({"job": job_data, "score": final_score})
-
-    final_results.sort(key=lambda x: x["score"], reverse=True)
-    return final_results
-
-@router.get("/employer/mine", response_model=List[JobOut])
-def my_jobs(user: User = Depends(require_role("employer")), db: Session = Depends(get_db)):
-    return [_enrich(j) for j in db.query(Job).filter(Job.employer_id == user.id).order_by(Job.created_at.desc()).all()]
-
-@router.post("/draft", response_model=JobDraftResponse)
-def create_job_draft(data: JobDraftRequest, user: User = Depends(require_role("employer"))):
-    try:
-        return generate_job_draft(
-            title=data.title,
-            pay=data.pay or "",
-            city=data.city or user.city or "",
-            category=data.category or "General",
-            job_type=data.job_type or "Part-time",
-            shift=data.shift or "",
-            address=data.address or "",
-        )
-    except RuntimeError as e:
-        raise HTTPException(503, str(e))
 
 @router.patch("/{job_id}/toggle")
-def toggle_job_status(job_id: int, user: User = Depends(require_role("employer")), db: Session = Depends(get_db)):
+def toggle_job_status(job_id: int, user: User = Depends(require_role("employer")),
+                      db: Session = Depends(get_db)):
     j = db.get(Job, job_id)
     if not j or j.employer_id != user.id:
         raise HTTPException(404, "Job not found or unauthorized")
-    
     j.is_active = not j.is_active
     db.commit()
     return {"ok": True, "is_active": j.is_active}
 
-@router.get("/{job_id}")
-def get_job(job_id: int, db: Session = Depends(get_db)):
-    j = db.get(Job, job_id)
-    if not j: raise HTTPException(404, "Job not found")
-    return _enrich(j)
-
-@router.get("/{job_id}/match")
-def job_match(job_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    j = db.get(Job, job_id)
-    if not j: raise HTTPException(404, "Job not found")
-    return {"score": match_score(user, j)}
-
-@router.post("", response_model=JobOut)
-def create_job(data: JobCreate, user: User = Depends(require_role("employer")), db: Session = Depends(get_db)):
-    j = Job(employer_id=user.id, **data.model_dump())
-    db.add(j); db.commit(); db.refresh(j)
-    return _enrich(j)
-
-@router.delete("/{job_id}")
-def delete_job(job_id: int, user: User = Depends(require_role("employer")), db: Session = Depends(get_db)):
-    j = db.get(Job, job_id)
-    if not j or j.employer_id != user.id: raise HTTPException(404, "Not found")
-    db.delete(j); db.commit()
-    return {"ok": True}
 
 @router.get("/{job_id}")
-def get_job(job_id: int, db: Session = Depends(get_db)):
+def get_job(job_id: int, viewer: Optional[User] = Depends(optional_current_user),
+            db: Session = Depends(get_db)):
     j = db.get(Job, job_id)
-    if not j: raise HTTPException(404, "Job not found")
+    if not j:
+        raise HTTPException(404, "Job not found")
+    is_owner = viewer is not None and viewer.id == j.employer_id
+    is_admin = viewer is not None and viewer.role == "admin"
+    employer_suspended = bool(j.employer and j.employer.is_suspended)
+    if (not j.is_active or employer_suspended) and not (is_owner or is_admin):
+        raise HTTPException(404, "Job not found")
     return _enrich(j)
+
 
 @router.get("/{job_id}/match")
-def job_match(job_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def job_match(job_id: int, user: User = Depends(require_role("student")),
+              db: Session = Depends(get_db)):
     j = db.get(Job, job_id)
-    if not j: raise HTTPException(404, "Job not found")
+    if not j or not j.is_active or (j.employer and j.employer.is_suspended):
+        raise HTTPException(404, "Job not found")
     return {"score": match_score(user, j)}
 
+
 @router.post("", response_model=JobOut)
-def create_job(data: JobCreate, user: User = Depends(require_role("employer")), db: Session = Depends(get_db)):
-    j = Job(employer_id=user.id, **data.model_dump())
-    db.add(j); db.commit(); db.refresh(j)
+def create_job(data: JobCreate, user: User = Depends(require_role("employer")),
+               db: Session = Depends(get_db)):
+    if not user.is_verified:
+        raise HTTPException(
+            403,
+            "Please verify your email before posting a job. "
+            "Check your inbox for the verification link, or resend it from your dashboard.",
+        )
+
+    payload = data.model_dump()
+    client_request_id = (payload.pop("client_request_id", None) or "").strip() or None
+
+    # Idempotency: same submission retried/double-clicked returns the same job.
+    if client_request_id:
+        existing = (
+            db.query(Job)
+            .filter(Job.employer_id == user.id,
+                    Job.client_request_id == client_request_id)
+            .first()
+        )
+        if existing:
+            return _enrich(existing)
+
+    # Double-click / retry safety: an identical job posted by the same
+    # employer within 15 seconds is treated as the same job, not a copy.
+    recent = (
+        db.query(Job)
+        .filter(
+            Job.employer_id == user.id,
+            Job.title == data.title,
+            Job.description == data.description,
+            Job.city == data.city,
+            Job.created_at >= datetime.utcnow() - timedelta(seconds=15),
+        )
+        .order_by(Job.created_at.desc())
+        .first()
+    )
+    if recent:
+        return _enrich(recent)
+
+    j = Job(employer_id=user.id, client_request_id=client_request_id, **payload)
+    db.add(j)
+    try:
+        db.commit()
+    except IntegrityError:
+        # Lost a race with the same client_request_id: return the winner.
+        db.rollback()
+        if client_request_id:
+            existing = (
+                db.query(Job)
+                .filter(Job.employer_id == user.id,
+                        Job.client_request_id == client_request_id)
+                .first()
+            )
+            if existing:
+                return _enrich(existing)
+        raise HTTPException(409, "This job was already posted")
+    db.refresh(j)
     return _enrich(j)
 
+
 @router.delete("/{job_id}")
-def delete_job(job_id: int, user: User = Depends(require_role("employer")), db: Session = Depends(get_db)):
+def delete_job(job_id: int, user: User = Depends(require_role("employer")),
+               db: Session = Depends(get_db)):
     j = db.get(Job, job_id)
-    if not j or j.employer_id != user.id: raise HTTPException(404, "Not found")
-    db.delete(j); db.commit()
+    if not j or j.employer_id != user.id:
+        raise HTTPException(404, "Not found")
+    db.delete(j)
+    db.commit()
     return {"ok": True}

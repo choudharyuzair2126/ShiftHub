@@ -13,10 +13,13 @@ import { studentDashboardView } from "./views/student-dashboard.view.js";
 import { employerDashboardView } from "./views/employer-dashboard.view.js";
 import { renderChatWidget, bindChatWidget } from "./views/chat-widget.view.js";
 import { renderNotificationBell, bindNotificationEvents } from "./views/notifications.view.js";
+import { adminDashboardView } from "./views/admin.view.js";
+import { closeChatModal } from "./views/chat-modal.view.js";
 
 const router = new Router();
 let unreadNotifCount = 0;
 let notifPollInterval = null;
+let renderSeq = 0;
 
 const PUBLIC_ROUTES = ["/", "/login", "/register", "/forgot", "/reset", "/verify", "/verify-pending"];
 const isPublicPath = (path) => PUBLIC_ROUTES.includes(path) || path.startsWith("/jobs");
@@ -33,9 +36,14 @@ const routes = {
   "/dashboard": async (ctx) => {
     if (!session.user) { window.location.hash = "#/login"; return ""; }
     // PASS ctx TO DASHBOARD VIEWS
-    return session.user.role === "employer" 
-      ? await employerDashboardView(ctx) 
+    if (session.user.role === "admin") return await adminDashboardView(ctx);
+    return session.user.role === "employer"
+      ? await employerDashboardView(ctx)
       : await studentDashboardView(ctx);
+  },
+  "/admin": async (ctx) => {
+    if (!session.user) { window.location.hash = "#/login"; return ""; }
+    return await adminDashboardView(ctx);
   },
   "/verify": async (ctx) => {
     try {
@@ -60,8 +68,8 @@ setChatRefresh(refreshChat);
 async function pollNotifications() {
   if (!session.user) return;
   try {
-    const notifs = await api.get("/api/notifications");
-    const unread = notifs.filter(n => !n.is_read).length;
+    const data = await api.get("/api/notifications/unread-count");
+    const unread = Number(data?.count ?? 0);
     
     if (unread !== unreadNotifCount) {
       unreadNotifCount = unread;
@@ -73,6 +81,22 @@ async function pollNotifications() {
     }
   } catch {}
 }
+
+function startNotificationPolling() {
+  if (!session.user || notifPollInterval) return;
+  pollNotifications();
+  notifPollInterval = setInterval(pollNotifications, 10000);
+}
+function stopNotificationPolling() {
+  if (notifPollInterval) { clearInterval(notifPollInterval); notifPollInterval = null; }
+  unreadNotifCount = 0;
+}
+function closeModalRoot() {
+  closeChatModal(); // stops chat polling + clears modal-root
+  const root = document.getElementById("modal-root");
+  if (root) root.innerHTML = "";
+}
+window.addEventListener("sh-session-expired", () => { stopNotificationPolling(); closeModalRoot(); });
 
 window.addEventListener("refresh-notifications", () => {
   unreadNotifCount = -1; 
@@ -89,6 +113,7 @@ function navHTML() {
       <nav class="nav__links">
         <a class="nav__link ${isActive("/jobs")}" href="#/jobs">Jobs</a>
         ${u ? `<a class="nav__link ${isActive("/dashboard")}" href="#/dashboard">Dashboard</a>` : ""}
+        ${u && u.role === "admin" ? `<a class="nav__link ${isActive("/admin")}" href="#/admin">Admin Panel</a>` : ""}
       </nav>
       <div class="nav__spacer"></div>
       <div class="nav__actions">
@@ -116,7 +141,7 @@ function footerHTML() {
     <div class="container footer__grid">
       <div><div class="brand mb-2"><span class="brand__mark">S</span> ShiftHub</div><p class="text-sm" style="max-width:280px">City-based part-time jobs for students, powered by AI.</p></div>
       <div><div class="footer__title">Product</div><ul class="footer__list"><li><a href="#/jobs">Browse jobs</a></li><li><a href="#/register">Post a job</a></li><li><a href="#/dashboard">Dashboard</a></li></ul></div>
-      <div><div class="footer__title">Company</div><ul class="footer__list"><li><a href="#">About</a></li><li><a href="#">Contact</a></li><li><a href="#">Privacy</a></li></ul></div>
+      <div><div class="footer__title">Company</div><ul class="footer__list"><li><span class="text-sm text-muted">About</span></li><li><span class="text-sm text-muted">Contact</span></li><li><span class="text-sm text-muted">Privacy</span></li></ul></div>
       <div><div class="footer__title">Get in touch</div><ul class="footer__list"><li><a href="mailto:info@baraniinstitute.edu.pk">info@baraniinstitute.edu.pk</a></li><li><span class="text-sm text-muted">Sahiwal, Pakistan</span></li></ul></div>
     </div>
     <div class="container footer__bottom"><span>© ${new Date().getFullYear()} ShiftHub. All rights reserved.</span><span>Built with ♥ for students.</span></div>
@@ -126,7 +151,9 @@ function footerHTML() {
 function escape(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;" }[c])); }
 
 async function render() {
+  const seq = ++renderSeq;
   const { path } = router.current();
+  closeModalRoot();
 
   if (session.user && !session.user.is_verified && !isPublicPath(path) && path !== "/verify-pending") {
     window.location.hash = "#/verify-pending";
@@ -134,7 +161,18 @@ async function render() {
   }
 
   const app = document.getElementById("app");
-  const { html } = await router.resolve();
+  let html;
+  try {
+    ({ html } = await router.resolve());
+  } catch (err) {
+    if (seq !== renderSeq) return; // a newer navigation already won
+    html = `<div class="container section"><div class="empty">
+      <div class="empty__icon">⚠️</div><h3>Something went wrong</h3>
+      <p>${escape(err.message || "Could not load this page. The server may be waking up — please try again.")}</p>
+      <button class="btn btn--primary mt-4" data-retry-render>Try again</button>
+    </div></div>`;
+  }
+  if (seq !== renderSeq) return; // stale async render must not overwrite newer page
 
   app.innerHTML = `
     ${navHTML()}
@@ -147,12 +185,9 @@ async function render() {
     btn.textContent = document.documentElement.getAttribute("data-theme") === "dark" ? "☀️" : "🌙";
     btn.addEventListener("click", toggleTheme);
   });
+  document.querySelector("[data-retry-render]")?.addEventListener("click", () => render());
 
-  document.querySelector("[data-logout]")?.addEventListener("click", () => {
-    authVM.logout();
-    window.location.hash = "#/";
-    render();
-  });
+  document.querySelector("[data-logout]")?.addEventListener("click", handleLogout);
 
   const chatMount = document.getElementById("chat-widget-root");
   if (chatMount) bindChatWidget(chatMount);
@@ -161,20 +196,37 @@ async function render() {
   bindForms();
   bindResendVerification();
   if (path === "/jobs") bindJobs();
+  if (session.user) startNotificationPolling(); else stopNotificationPolling();
+}
+
+function handleLogout() {
+  closeModalRoot();
+  stopNotificationPolling();
+  authVM.logout();
+  if (window.location.hash === "#/" || window.location.hash === "") render();
+  else window.location.hash = "#/"; // hashchange renders
 }
 
 function bindForms() {
+  const loadingText = { login: "Logging in…", register: "Creating account…", forgot: "Sending…", reset: "Resetting…" };
   document.querySelectorAll("[data-form]").forEach(form => {
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
+      if (form.dataset.submitting === "1") return; // double-click / double Enter
+      form.dataset.submitting = "1";
+      const btn = form.querySelector('button[type="submit"]');
+      const originalText = btn?.textContent;
+      if (btn) { btn.disabled = true; btn.textContent = loadingText[form.dataset.form] || "Please wait…"; }
       const fd = new FormData(form);
       const data = Object.fromEntries(fd);
       try {
         if (form.dataset.form === "login") {
           const u = await authVM.login({ email: data.email, password: data.password });
+          startNotificationPolling();
           window.location.hash = u.is_verified ? "#/dashboard" : "#/verify-pending";
         } else if (form.dataset.form === "register") {
           const u = await authVM.register(data);
+          startNotificationPolling();
           window.location.hash = u.is_verified ? "#/dashboard" : "#/verify-pending";
         } else if (form.dataset.form === "forgot") {
           await authVM.forgot(data.email); window.location.hash = "#/login";
@@ -182,7 +234,12 @@ function bindForms() {
           const token = new URLSearchParams(window.location.hash.split("?")[1] || "").get("token");
           await authVM.reset(token, data.new_password); window.location.hash = "#/login";
         }
-      } catch (err) { toast.error(err.message); }
+        // success: stay disabled, page is navigating away
+      } catch (err) {
+        toast.error(err.message);
+        form.dataset.submitting = "";
+        if (btn) { btn.disabled = false; btn.textContent = originalText; }
+      }
     });
   });
 }
@@ -223,24 +280,24 @@ async function boot() {
       btn.textContent = document.documentElement.getAttribute("data-theme") === "dark" ? "☀️" : "🌙";
       btn.addEventListener("click", toggleTheme);
     });
-    document.querySelector("[data-logout]")?.addEventListener("click", () => { authVM.logout(); window.location.hash = "#/"; render(); });
+    document.querySelector("[data-logout]")?.addEventListener("click", handleLogout);
     
     const chatMount = document.getElementById("chat-widget-root");
     if (chatMount) bindChatWidget(chatMount);
     
     bindNotificationEvents();
-    await jobsView();
+    try { await jobsView(); } catch (err) {
+      const root = document.getElementById("view-root");
+      if (root) root.innerHTML = `<div class="container section"><div class="empty"><div class="empty__icon">⚠️</div><h3>Could not load jobs</h3><p>${escape(err.message || "Please try again.")}</p><button class="btn btn--primary mt-4" onclick="location.reload()">Try again</button></div></div>`;
+    }
     bindJobs();
   } else {
     await render();
   }
 
-  if (session.user) {
-    pollNotifications();
-    notifPollInterval = setInterval(pollNotifications, 10000);
-  }
+  if (session.user) startNotificationPolling();
 
-  window.addEventListener("hashchange", render);
+  window.addEventListener("hashchange", () => { closeModalRoot(); render(); });
 
   const loader = document.getElementById("app-loading");
   if (loader) { loader.classList.add("is-hidden"); setTimeout(() => loader.remove(), 400); }

@@ -18,10 +18,15 @@ _connect_args = (
     {"check_same_thread": False} if _db_url.startswith("sqlite") else {}
 )
 
+_pool_kwargs = {}
+if not _db_url.startswith("sqlite"):
+    _pool_kwargs = {"pool_size": 5, "max_overflow": 10, "pool_timeout": 30, "pool_recycle": 1800}
+
 engine = create_engine(
     _db_url,
     connect_args=_connect_args,
     pool_pre_ping=True,   # keeps Neon connections alive
+    **_pool_kwargs,
 )
 
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)

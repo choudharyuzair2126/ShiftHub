@@ -1,3 +1,4 @@
+import { verificationBadge } from "../viewmodels/verification.vm.js";
 import { jobsVM } from "../viewmodels/jobs.vm.js";
 import { studentVM } from "../viewmodels/employer.vm.js";
 import { session } from "../core/store.js";
@@ -60,6 +61,8 @@ export async function jobDetailView(ctx) {
             <div class="badge badge--brand mb-2">${escape(job.job_type)}</div>
             <h1 style="margin:.25rem 0">${escape(job.title)}</h1>
             <div class="text-muted">${escape(job.company_name || job.employer_name || "Employer")} · 📍 ${escape(job.city)}</div>
+            <div class="mt-2">${verificationBadge(job.employer_verification_status)}</div>
+            ${job.employer_verification_status !== "verified" ? `<p class="text-sm" style="color:var(--accent-600)">⚠ This employer is not verified by ShiftHub yet. Apply carefully and do not pay any fee to anyone.</p>` : ""}
           </div>
           ${score != null ? `<div class="match" style="--p:${score};--sz:78px;font-size:1.05rem">${score}</div>` : ""}
         </div>

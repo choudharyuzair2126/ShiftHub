@@ -18,7 +18,9 @@
     Production: replace with your Render backend URL.
   -->
   <script>
-    window.SHIFTHUB_API_BASE = "https://shifthub-s98x.onrender.com/";
+    window.SHIFTHUB_API_BASE = ["localhost", "127.0.0.1"].includes(window.location.hostname)
+      ? "" // local dev: same-origin FastAPI, never the production database
+      : "https://shifthub-s98x.onrender.com/";
   </script>
 
   <script>

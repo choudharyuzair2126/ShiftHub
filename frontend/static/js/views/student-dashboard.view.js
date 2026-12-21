@@ -4,12 +4,14 @@ import { jobsVM } from "../viewmodels/jobs.vm.js";
 import { studentVM } from "../viewmodels/employer.vm.js";
 import { toast } from "../core/toast.js";
 import { openChatModal } from "./chat-modal.view.js";
+import { verificationCardHTML, bindVerificationCard } from "./verification.view.js";
+import { verificationBadge } from "../viewmodels/verification.vm.js";
 
 export async function studentDashboardView(ctx) {
   if (!session.user) return redirectLogin();
 
   // Render the page instantly with loading skeletons
-  setTimeout(() => loadDashboardData(ctx), 0);
+  setTimeout(() => { loadDashboardData(ctx); bindVerificationCard(); }, 0);
 
   return `
   <section class="section">
@@ -26,6 +28,7 @@ export async function studentDashboardView(ctx) {
         </div>
       </div>
 
+      ${verificationCardHTML()}
       <div class="grid grid--3 mb-6">
         <div class="stat"><div class="stat__label">Applications</div><div class="stat__value" id="stat-apps">-</div></div>
         <div class="stat"><div class="stat__label">Recommended</div><div class="stat__value" id="stat-recs">-</div></div>
@@ -122,7 +125,8 @@ async function loadDashboardData(ctx) {
       }
     }
   } catch (err) {
-    document.getElementById("applications-container").innerHTML = `<p class="text-danger">Failed to load applications.</p>`;
+    const c = document.getElementById("applications-container");
+    if (c) c.innerHTML = `<p class="text-danger">Failed to load applications.</p>`;
   }
 
   // 2. Load AI Recommendations (Slow)
@@ -161,13 +165,15 @@ async function loadDashboardData(ctx) {
                 </div>
               ` : ""}
               
+              <div class="mt-2">${verificationBadge(r.job.employer_verification_status)}</div>
               <div class="card__meta mt-2"><span>💰 ${escape(r.job.payLabel)}</span></div>
             </div>
           </a>`).join("");
       }
     }
   } catch (err) {
-    document.getElementById("recommended-container").innerHTML = `<p class="text-danger" style="grid-column: 1 / -1;">Failed to load AI recommendations.</p>`;
+    const c = document.getElementById("recommended-container");
+    if (c) c.innerHTML = `<p class="text-danger" style="grid-column: 1 / -1;">Failed to load AI recommendations.</p>`;
   }
 }
 
@@ -225,14 +231,14 @@ function openProfile() {
           <div class="field"><label>Phone</label><input class="input" name="phone" value="${escape(u.phone || "")}" /></div>
           <div class="field"><label>Latest Education / Degree</label><input class="input" name="education" value="${escape(u.education || "")}" placeholder="e.g. BS Computer Science" /></div>
           <div class="field"><label>Total Experience</label><input class="input" name="experience" value="${escape(u.experience || "")}" placeholder="e.g. 2 years" /></div>
-          <div class="field"><label>Skills (comma-separated)</label><input class="input" name="skills" value="${(u.skills || []).join(", ")}" /></div>
+          <div class="field"><label>Skills (comma-separated)</label><input class="input" name="skills" value="${escape((u.skills || []).join(", "))}" /></div>
           <div class="field"><label>Bio</label><textarea class="textarea" name="bio">${escape(u.bio || "")}</textarea></div>
           
           <div class="field" style="margin-top:1.5rem; padding-top:1.5rem; border-top:1px dashed var(--c-border);">
             <label>Resume / CV</label>
             <input class="input" type="file" name="resume" accept=".pdf,.doc,.docx" />
             <div class="text-xs text-muted mt-1" id="cv-status-text">
-              ${u.resume_path ? `Current: <a href="${u.resume_path}" target="_blank" rel="noopener">View on Cloudinary</a>` : "Select a PDF or Word file to auto-fill your profile."}
+              ${u.resume_path ? `Current: <a href="${escape(u.resume_path)}" target="_blank" rel="noopener">View on Cloudinary</a>` : "Select a PDF or Word file to auto-fill your profile."}
             </div>
           </div>
           
@@ -244,17 +250,21 @@ function openProfile() {
       </div>
     </div>`;
 
+  let modalClosed = false;
   root.querySelectorAll("[data-close]").forEach(el => el.addEventListener("click", close));
   root.querySelector("[data-modal]").addEventListener("click", e => e.stopPropagation());
-  function close() { root.innerHTML = ""; }
+  function close() { modalClosed = true; root.innerHTML = ""; }
 
   const fileInput = root.querySelector('input[name="resume"]');
   const saveBtn = root.querySelector("#save-profile-btn");
   const statusText = root.querySelector("#cv-status-text");
 
+  let isUploadingResume = false;
   fileInput.addEventListener("change", async (e) => {
     const file = e.target.files[0];
-    if (!file) return;
+    if (!file || isUploadingResume) return; // ignore second selection while uploading
+    isUploadingResume = true;
+    fileInput.disabled = true;
 
     saveBtn.disabled = true;
     saveBtn.textContent = "Processing CV...";
@@ -262,26 +272,32 @@ function openProfile() {
 
     try {
       await authVM.uploadResume(file);
-      statusText.innerHTML = `<span style="color:var(--mint-500);font-weight:600">✅ CV processed successfully!</span>`;
       toast.success("CV processed! Profile updated automatically.");
-      
       await authVM.loadMe();
+      if (modalClosed) return; // user closed it during upload: do not reopen
+      statusText.innerHTML = `<span style="color:var(--mint-500);font-weight:600">✅ CV processed successfully!</span>`;
       close();
       openProfile(); // Reopen to show updated data
-      
-      // Trigger dashboard refresh so recommendations update based on new CV
       window.dispatchEvent(new Event("hashchange"));
-      
     } catch (err) {
       toast.error(err.message || "Failed to process CV");
-      statusText.innerHTML = `Current: <span style="color:var(--c-danger)">Failed to process.</span>`;
-      saveBtn.disabled = false;
-      saveBtn.textContent = "Save changes";
+      if (!modalClosed) {
+        statusText.innerHTML = `Current: <span style="color:var(--c-danger)">Failed to process.</span>`;
+        saveBtn.disabled = false;
+        saveBtn.textContent = "Save changes";
+      }
+    } finally {
+      isUploadingResume = false;
+      fileInput.disabled = false;
+      fileInput.value = "";
     }
   });
 
+  let isSavingProfile = false;
   root.querySelector("[data-profile-form]").addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (isSavingProfile || isUploadingResume) return;
+    isSavingProfile = true;
     const fd = new FormData(e.target);
     
     saveBtn.disabled = true;
@@ -301,6 +317,7 @@ function openProfile() {
       window.dispatchEvent(new Event("hashchange"));
     } catch (err) {
       toast.error(err.message);
+      isSavingProfile = false;
       saveBtn.disabled = false;
       saveBtn.textContent = "Save changes";
     }

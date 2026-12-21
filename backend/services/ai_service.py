@@ -428,10 +428,28 @@ def parse_resume_text(resume_text: str) -> dict:
     parsed_data["experience"] = _calculate_total_experience(resume_context)
     print(f"📊 Experience calculated: {parsed_data['experience']}")
 
-    if "skills" in parsed_data and isinstance(parsed_data["skills"], list):
-        parsed_data["skills"] = parsed_data["skills"][:15]
+    return _sanitize_parsed_resume(parsed_data)
 
-    return parsed_data
+
+def _sanitize_parsed_resume(data: dict) -> dict:
+    """AI output is untrusted: keep only known fields with safe types/caps
+    so a malformed response can never 500 or corrupt the account."""
+    if not isinstance(data, dict):
+        return {}
+    caps = {"full_name": 120, "phone": 30, "city": 80,
+            "education": 255, "experience": 255, "bio": 2000}
+    out = {}
+    for field, cap in caps.items():
+        value = data.get(field)
+        if isinstance(value, str) and value.strip():
+            out[field] = value.strip()[:cap]
+    skills = data.get("skills")
+    if isinstance(skills, str):
+        skills = skills.split(",")
+    if isinstance(skills, list):
+        out["skills"] = [s.strip()[:60] for s in skills
+                         if isinstance(s, str) and s.strip()][:30]
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -468,7 +486,7 @@ def evaluate_match(student: User, job: Job) -> dict:
     Student Profile:
     - Education: {student.education or 'None'}
     - Experience: {student.experience or 'None'}
-    - Skills: {', '.join(student.skills or [])}
+    - Skills: {', '.join(str(x) for x in (student.skills if isinstance(student.skills, list) else [student.skills] if student.skills else []))}
     - Bio: {student.bio or 'None'}
     """
     
@@ -476,7 +494,7 @@ def evaluate_match(student: User, job: Job) -> dict:
     Job Details:
     - Title: {job.title}
     - Category: {job.category}
-    - Required Skills: {', '.join(job.required_skills or [])}
+    - Required Skills: {', '.join(str(x) for x in (job.required_skills if isinstance(job.required_skills, list) else []))}
     - Description: {job.description}
     """
 
@@ -509,51 +527,6 @@ def evaluate_match(student: User, job: Job) -> dict:
     return {}
 
 # ... [Keep _clean_json_response the same] ...
-def evaluate_match(student: User, job: Job) -> dict:
-    """Uses AI to evaluate the genuine fit between a student and a job."""
-    student_context = f"""
-    Student Profile:
-    - Education: {student.education or 'None'}
-    - Experience: {student.experience or 'None'}
-    - Skills: {', '.join(student.skills or [])}
-    - Bio: {student.bio or 'None'}
-    """
-    
-    job_context = f"""
-    Job Details:
-    - Title: {job.title}
-    - Category: {job.category}
-    - Required Skills: {', '.join(job.required_skills or [])}
-    - Description: {job.description}
-    """
-
-    prompt = f"{MATCH_EVALUATION_PROMPT}\n\n{student_context}\n\n{job_context}"
-
-    model = _load_gemini()
-    if model:
-        try:
-            resp = model.generate_content(prompt)
-            text = (getattr(resp, "text", "") or "").strip()
-            return _clean_json_response(text)
-        except Exception as e:
-            print(f"⚠️ Gemini match eval failed: {e}")
-
-    client = _load_groq()
-    if client:
-        try:
-            resp = client.chat.completions.create(
-                model=settings.GROQ_MODEL,
-                messages=[{"role": "user", "content": prompt}],
-                temperature=0.1,
-                max_tokens=150,
-                response_format={"type": "json_object"}
-            )
-            text = (resp.choices[0].message.content or "").strip()
-            return _clean_json_response(text)
-        except Exception as e:
-            print(f"⚠️ Groq match eval failed: {e}")
-
-    return {}
 
 
 def _clean_json_response(text: str) -> dict:

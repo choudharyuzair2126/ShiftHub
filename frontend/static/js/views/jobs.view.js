@@ -1,12 +1,20 @@
+import { verificationBadge } from "../viewmodels/verification.vm.js";
 import { jobsVM } from "../viewmodels/jobs.vm.js";
 
-const state = { filters: { city: "", category: "", q: "" }, jobs: [], loading: true };
+const state = { filters: { city: "", category: "", q: "" }, jobs: [], loading: true, error: "" };
+let searchSeq = 0;
 
 export async function jobsView() {
   state.loading = true;
+  state.error = "";
   const root = document.getElementById("view-root");
   if (root) root.innerHTML = layout();
-  state.jobs = await jobsVM.list(state.filters);
+  try {
+    state.jobs = await jobsVM.list(state.filters);
+  } catch (err) {
+    state.jobs = [];
+    state.error = err.message || "Could not load jobs. Please try again.";
+  }
   state.loading = false;
   return layout();
 }
@@ -25,11 +33,11 @@ function layout() {
           <form data-filter-form class="grid" style="grid-template-columns:1.5fr 1fr 1fr auto;gap:.75rem;align-items:end">
             <div class="field" style="margin:0">
               <label>Search</label>
-              <input class="input" name="q" placeholder="Job title…" value="${state.filters.q}" />
+              <input class="input" name="q" placeholder="Job title…" value="${escape(state.filters.q)}" />
             </div>
             <div class="field" style="margin:0">
               <label>City</label>
-              <input class="input" name="city" placeholder="Sahiwal" value="${state.filters.city}" />
+              <input class="input" name="city" placeholder="Sahiwal" value="${escape(state.filters.city)}" />
             </div>
             <div class="field" style="margin:0">
               <label>Category</label>
@@ -46,7 +54,7 @@ function layout() {
 
     <section class="section">
       <div class="container">
-        ${state.loading ? renderSkeletons() : renderList(jobs)}
+        ${state.loading ? renderSkeletons() : state.error ? `<div class="empty"><div class="empty__icon">⚠️</div><h3>Could not load jobs</h3><p>${escape(state.error)}</p></div>` : renderList(jobs)}
       </div>
     </section>
   `;
@@ -54,17 +62,32 @@ function layout() {
 
 export function bindJobs() {
   const form = document.querySelector("[data-filter-form]");
-  if (!form) return;
+  if (!form || form.dataset.bound === "1") return;
+  form.dataset.bound = "1";
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
+    const seq = ++searchSeq;
     const fd = new FormData(form);
     state.filters = { q: fd.get("q") || "", city: fd.get("city") || "", category: fd.get("category") || "" };
     state.loading = true;
+    state.error = "";
     const root = document.getElementById("view-root");
     if (root) root.innerHTML = layout();
-    state.jobs = await jobsVM.list(state.filters);
-    state.loading = false;
-    if (root) { root.innerHTML = layout(); bindJobs(); }
+    try {
+      const jobs = await jobsVM.list(state.filters);
+      if (seq !== searchSeq) return;
+      state.jobs = jobs;
+    } catch (err) {
+      if (seq !== searchSeq) return;
+      state.jobs = [];
+      state.error = err.message || "Search failed. Please try again.";
+    } finally {
+      if (seq === searchSeq) {
+        state.loading = false; // skeleton never spins forever
+        const r = document.getElementById("view-root");
+        if (r) { r.innerHTML = layout(); bindJobs(); }
+      }
+    }
   });
 }
 
@@ -83,6 +106,7 @@ function jobCard(j) {
         <div>
           <div class="card__title">${escape(j.title)}</div>
           <div class="text-muted text-sm">${escape(j.company_name || j.employer_name || "Employer")}</div>
+          <div class="mt-2">${verificationBadge(j.employer_verification_status)}</div>
         </div>
         <span class="badge badge--brand">${escape(j.job_type || "Part-time")}</span>
       </div>

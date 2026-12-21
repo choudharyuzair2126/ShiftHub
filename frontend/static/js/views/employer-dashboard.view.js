@@ -3,6 +3,8 @@ import { jobsVM } from "../viewmodels/jobs.vm.js";
 import { employerVM } from "../viewmodels/employer.vm.js";
 import { toast } from "../core/toast.js";
 import { openChatModal } from "./chat-modal.view.js";
+import { verificationCardHTML, bindVerificationCard } from "./verification.view.js";
+import { verificationBadge } from "../viewmodels/verification.vm.js";
 
 export async function employerDashboardView(ctx) {
   if (!session.user) return redirectLogin();
@@ -10,6 +12,7 @@ export async function employerDashboardView(ctx) {
 
   setTimeout(() => {
     bind(jobs);
+    bindVerificationCard();
     if (ctx && ctx.params && ctx.params.chat) {
       const appId = Number(ctx.params.chat);
       openChatModal(appId); 
@@ -29,6 +32,7 @@ export async function employerDashboardView(ctx) {
         <button class="btn btn--primary" data-new-job>+ Post a job</button>
       </div>
 
+      ${verificationCardHTML()}
       ${jobs.length ? `
         <div class="grid grid--2">
           ${jobs.map(j => `
@@ -61,24 +65,45 @@ function bind(jobs) {
   document.querySelector("[data-new-job]")?.addEventListener("click", openPostModal);
   
   document.querySelectorAll("[data-del-job]").forEach(b => b.addEventListener("click", async () => {
+    if (b.disabled) return;
     if (!confirm("Delete this job? This cannot be undone.")) return;
+    const rowBtns = b.closest(".flex")?.querySelectorAll("button") || [b];
+    rowBtns.forEach(x => { x.disabled = true; });
+    const original = b.textContent; b.textContent = "Deleting…";
     try {
       await jobsVM.remove(Number(b.dataset.delJob));
       toast.success("Job deleted");
       window.dispatchEvent(new Event("hashchange"));
-    } catch (e) { toast.error(e.message); }
+    } catch (e) {
+      toast.error(e.message);
+      rowBtns.forEach(x => { x.disabled = false; });
+      b.textContent = original;
+    }
   }));
 
   document.querySelectorAll("[data-toggle-job]").forEach(b => b.addEventListener("click", async () => {
+    if (b.disabled) return; // double-click would toggle twice and cancel itself
+    const rowBtns = b.closest(".flex")?.querySelectorAll("button") || [b];
+    rowBtns.forEach(x => { x.disabled = true; });
+    const original = b.textContent; b.textContent = "Updating…";
     try {
       await jobsVM.toggleStatus(Number(b.dataset.toggleJob));
       toast.success("Job status updated");
-      window.dispatchEvent(new Event("hashchange")); 
-    } catch (e) { toast.error(e.message); }
+      window.dispatchEvent(new Event("hashchange"));
+    } catch (e) {
+      toast.error(e.message);
+      rowBtns.forEach(x => { x.disabled = false; });
+      b.textContent = original;
+    }
   }));
 
   document.querySelectorAll("[data-view-apps]").forEach(b =>
-    b.addEventListener("click", () => openApplicants(Number(b.dataset.viewApps), jobs))
+    b.addEventListener("click", async () => {
+      if (b.disabled) return;
+      b.disabled = true;
+      try { await openApplicants(Number(b.dataset.viewApps), jobs); }
+      finally { b.disabled = false; }
+    })
   );
 }
 
@@ -87,6 +112,8 @@ function bind(jobs) {
 // ---------------------------------------------------------------------------
 
 function openPostModal() {
+  const clientRequestId = (crypto.randomUUID ? crypto.randomUUID()
+    : `req-${Date.now()}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`);
   const root = document.getElementById("modal-root");
   root.innerHTML = `
     <div class="modal-backdrop" data-close>
@@ -128,15 +155,19 @@ function openPostModal() {
           
           <div class="flex gap-2" style="justify-content:flex-end">
             <button type="button" class="btn btn--ghost" data-close>Cancel</button>
-            <button type="submit" class="btn btn--primary">Publish job</button>
+            <button type="submit" class="btn btn--primary" data-post-job-btn>Post job</button>
           </div>
         </form>
       </div>
     </div>`;
 
-  root.querySelectorAll("[data-close]").forEach(el => el.addEventListener("click", close));
+  let isPosting = false;
+  root.querySelectorAll("[data-close]").forEach(el => el.addEventListener("click", () => close()));
   root.querySelector("[data-modal]").addEventListener("click", e => e.stopPropagation());
-  function close() { root.innerHTML = ""; }
+  function close(force = false) {
+    if (isPosting && !force) return; // ✕ / backdrop / Cancel blocked while posting
+    root.innerHTML = "";
+  }
 
   const form = root.querySelector("[data-job-form]");
   const aiBtn = root.querySelector("#ai-draft-btn");
@@ -179,31 +210,42 @@ function openPostModal() {
     } catch (err) {
       toast.error(err.message || "Failed to generate AI draft.");
     } finally {
-      aiBtn.disabled = false;
+      if (!isPosting) aiBtn.disabled = false;
       aiBtn.textContent = originalText;
     }
   });
 
-  // --- SAVE JOB ---
+  // --- SAVE JOB (double-click safe: one click = one job) ---
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (isPosting) return;          // ignore double click / double Enter
+    isPosting = true;
+
+    const submitBtn = form.querySelector("[data-post-job-btn]");
+    const closeBtns = root.querySelectorAll("button[data-close]");
+    submitBtn.disabled = true;
+    submitBtn.textContent = "Posting…";
+    closeBtns.forEach(x => { x.disabled = true; });
+    if (aiBtn) aiBtn.disabled = true;
+
     const fd = new FormData(e.target);
     const payload = Object.fromEntries(fd);
     payload.required_skills = (payload.required_skills || "").split(",").map(s => s.trim()).filter(Boolean);
-    
-    const submitBtn = form.querySelector('button[type="submit"]');
-    submitBtn.disabled = true;
-    submitBtn.textContent = "Publishing...";
+    payload.client_request_id = clientRequestId; // same id on retry of this modal
 
     try {
       await jobsVM.create(payload);
       toast.success("Job posted successfully!");
-      close();
+      isPosting = false;
+      close(true);
       window.dispatchEvent(new Event("hashchange"));
-    } catch (err) { 
-      toast.error(err.message); 
+    } catch (err) {
+      toast.error(err.message);
+      isPosting = false;            // allow retry only after a real failure
       submitBtn.disabled = false;
-      submitBtn.textContent = "Publish job";
+      submitBtn.textContent = "Post job";
+      closeBtns.forEach(x => { x.disabled = false; });
+      if (aiBtn) aiBtn.disabled = false;
     }
   });
 }
@@ -214,7 +256,13 @@ function openPostModal() {
 
 async function openApplicants(jobId, jobs) {
   const job = jobs.find(j => j.id === jobId);
-  const apps = await employerVM.applicants(jobId);
+  let apps;
+  try {
+    apps = await employerVM.applicants(jobId);
+  } catch (e) {
+    toast.error(e.message || "Could not load applicants");
+    return;
+  }
   const root = document.getElementById("modal-root");
 
   window.__sh_apps = apps;
@@ -248,7 +296,7 @@ async function openApplicants(jobId, jobs) {
                 ${apps.map(a => `
                   <tr>
                     <td>
-                      <div style="font-weight:600;color:var(--c-text)">${escape(a.student_name || `Student #${a.student_id}`)}</div>
+                      <div style="font-weight:600;color:var(--c-text)">${escape(a.student_name || `Student #${a.student_id}`)} ${verificationBadge(a.student_verification_status, "student")}</div>
                       <div class="text-xs text-muted" style="margin-top:.15rem">
                         ${a.student_city ? `📍 ${escape(a.student_city)}` : ""}
                         ${a.student_experience ? ` · ⏰ ${escape(a.student_experience)}` : ""}
@@ -296,11 +344,20 @@ async function openApplicants(jobId, jobs) {
   });
 
   root.querySelectorAll("[data-status]").forEach(sel => {
+    sel.dataset.prevValue = sel.value;
     sel.addEventListener("change", async () => {
+      if (sel.disabled) return;
+      const prev = sel.dataset.prevValue;
+      const next = sel.value;
+      sel.disabled = true;
       try {
-        await employerVM.setStatus(Number(sel.dataset.status), sel.value);
+        await employerVM.setStatus(Number(sel.dataset.status), next);
+        sel.dataset.prevValue = next;
         toast.success("Status updated");
-      } catch (e) { toast.error(e.message); }
+      } catch (e) {
+        sel.value = prev; // UI must not lie about the saved status
+        toast.error(e.message);
+      } finally { sel.disabled = false; }
     });
   });
 

@@ -1,0 +1,317 @@
+import { session } from "../core/store.js";
+import { toast } from "../core/toast.js";
+import { formatBytes } from "../core/image-compress.js";
+import { adminVM } from "../viewmodels/admin.vm.js";
+import { verificationVM, verificationBadge } from "../viewmodels/verification.vm.js";
+
+let activeTab = "verifications";
+let thumbnailUrls = [];
+function revokeThumbnails() {
+  thumbnailUrls.forEach(u => URL.revokeObjectURL(u));
+  thumbnailUrls = [];
+}
+function disableRowButtons(btn) {
+  const row = btn.closest(".card, tr") || btn.parentElement;
+  const btns = row ? [...row.querySelectorAll("button")] : [btn];
+  btns.forEach(x => { x.disabled = true; });
+  return () => btns.forEach(x => { x.disabled = false; });
+}
+async function openPrivateFile(fileId) {
+  const win = window.open("", "_blank"); // synchronously: popup-blocker safe
+  if (win) { try { win.document.write("<p style='font-family:sans-serif'>Loading…</p>"); } catch {} }
+  try {
+    const url = await verificationVM.fileObjectUrl(fileId);
+    if (win) {
+      win.location.href = url;
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } else {
+      URL.revokeObjectURL(url);
+      toast.error("Popup blocked — please allow popups for this site");
+    }
+  } catch (e) {
+    if (win) win.close();
+    toast.error(e.message);
+  }
+}
+
+export async function adminDashboardView() {
+  if (!session.user) { setTimeout(() => { window.location.hash = "#/login"; }, 0); return `<div class="container section"><p>Redirecting…</p></div>`; }
+  if (session.user.role !== "admin") {
+    return `<div class="container section"><div class="empty"><div class="empty__icon">🔒</div><h3>Admin only</h3><p>This panel is only for ShiftHub admins.</p></div></div>`;
+  }
+  setTimeout(loadAdmin, 0);
+  return `
+  <section class="section"><div class="container">
+    <div class="badge badge--brand">Admin panel</div>
+    <h1 class="mt-2">ShiftHub Admin</h1>
+    <p class="text-muted">Review verification requests, manage users and jobs. Every action is recorded in the audit log.</p>
+    <div id="admin-stats" class="grid grid--3 mb-6"><p class="text-muted">Loading stats…</p></div>
+    <div class="flex gap-2 mb-6" style="flex-wrap:wrap" id="admin-tabs">
+      ${[["verifications", "Verification queue"], ["users", "Users"], ["jobs", "Jobs"], ["applications", "Applications"], ["audit", "Audit log"]]
+        .map(([key, label]) => `<button class="btn btn--sm ${key === activeTab ? "btn--primary" : "btn--ghost"}" data-admin-tab="${key}">${label}</button>`).join("")}
+    </div>
+    <div id="admin-content"><p class="text-muted">Loading…</p></div>
+  </div></section>`;
+}
+
+async function loadAdmin() {
+  document.querySelectorAll("[data-admin-tab]").forEach(btn => {
+    if (btn.dataset.bound === "1") return; // loadAdmin refresh must not stack listeners
+    btn.dataset.bound = "1";
+    btn.addEventListener("click", () => {
+      activeTab = btn.dataset.adminTab;
+      document.querySelectorAll("[data-admin-tab]").forEach(b =>
+        b.className = `btn btn--sm ${b.dataset.adminTab === activeTab ? "btn--primary" : "btn--ghost"}`);
+      loadTab();
+    });
+  });
+  try {
+    const s = await adminVM.stats();
+    const el = document.getElementById("admin-stats");
+    if (el) el.innerHTML = [
+      ["Pending verifications", s.pending_verifications],
+      ["Students", s.students], ["Employers", s.employers],
+      ["Verified users", s.verified_users], ["Active jobs", `${s.active_jobs} / ${s.total_jobs}`],
+      ["Applications", s.total_applications],
+    ].map(([label, value]) => `<div class="stat"><div class="stat__label">${label}</div><div class="stat__value">${value}</div></div>`).join("");
+  } catch (e) { toast.error(e.message); }
+  loadTab();
+}
+
+function loadTab() {
+  ({ verifications: loadVerifications, users: loadUsers, jobs: loadJobs,
+     applications: loadApplications, audit: loadAudit }[activeTab] || loadVerifications)();
+}
+
+function content(html) {
+  const el = document.getElementById("admin-content");
+  if (el) el.innerHTML = html;
+  return el;
+}
+
+// ---------------------------------------------------------------- verifications
+async function loadVerifications() {
+  content(`<div class="flex gap-2 mb-4">
+      ${["pending", "approved", "rejected", "all"].map(s =>
+        `<button class="btn btn--ghost btn--sm" data-vfilter="${s}">${s}</button>`).join("")}
+    </div><div id="v-list"><p class="text-muted">Loading requests…</p></div>`);
+  document.querySelectorAll("[data-vfilter]").forEach(b =>
+    b.addEventListener("click", () => renderVerifications(b.dataset.vfilter)));
+  renderVerifications("pending");
+}
+
+async function renderVerifications(status) {
+  const list = document.getElementById("v-list");
+  if (!list) return;
+  revokeThumbnails();
+  try {
+    const rows = await adminVM.verifications(status);
+    if (!rows.length) { list.innerHTML = `<div class="empty"><p>No ${status} verification requests.</p></div>`; return; }
+    list.innerHTML = rows.map(r => `
+      <div class="card mb-4">
+        <div class="card__head">
+          <div>
+            <div class="card__title">${escape(r.organization || "—")} ${verificationBadge(r.status === "approved" ? "verified" : r.status, r.role)}</div>
+            <div class="text-muted text-sm">${escape(r.user_name || "")} · ${escape(r.role)} · ${escape(r.user_email || "")}${r.user_phone ? ` · ${escape(r.user_phone)}` : ""}${r.user_city ? ` · 📍 ${escape(r.user_city)}` : ""}</div>
+          </div>
+          <span class="badge badge--slate">${escape(r.status)}</span>
+        </div>
+        <div class="text-sm">
+          ${r.business_type ? `<div><b>Business type:</b> ${escape(r.business_type)}</div>` : ""}
+          ${r.address ? `<div><b>Address:</b> ${escape(r.address)}</div>` : ""}
+          <div><b>Registration number:</b> ${r.registration_number ? escape(r.registration_number) : "<span class='text-muted'>not provided (optional)</span>"}</div>
+          ${r.document_type ? `<div><b>Document type:</b> ${escape(r.document_type)}</div>` : ""}
+          ${r.note ? `<div><b>Note:</b> ${escape(r.note)}</div>` : ""}
+          ${r.rejection_reason ? `<div class="text-danger"><b>Rejection reason:</b> ${escape(r.rejection_reason)}</div>` : ""}
+          <div class="text-muted text-xs mt-2">Submitted ${new Date(r.created_at).toLocaleString()}</div>
+        </div>
+        <div class="flex gap-2 mt-4" style="flex-wrap:wrap" data-gallery="${r.id}">
+          ${r.files.map(f => `
+            <figure style="margin:0;text-align:center">
+              ${f.content_type.startsWith("image/")
+                ? `<img data-private-file="${f.id}" alt="${escape(f.kind)}" style="width:150px;height:110px;object-fit:cover;border-radius:10px;border:1px solid var(--c-border);cursor:pointer" />`
+                : `<button class="btn btn--soft btn--sm" data-open-file="${f.id}">📄 Open document</button>`}
+              <figcaption class="text-xs text-muted">${f.kind === "business_photo" ? "Business photo" : "Document"} · ${formatBytes(f.size_bytes)}${f.original_size_bytes > f.size_bytes ? ` (was ${formatBytes(f.original_size_bytes)})` : ""}</figcaption>
+            </figure>`).join("")}
+        </div>
+        ${r.status === "pending" ? `
+        <div class="flex gap-2 mt-4">
+          <button class="btn btn--primary btn--sm" data-approve="${r.id}">✓ Approve</button>
+          <button class="btn btn--danger btn--sm" data-reject="${r.id}">✕ Reject</button>
+        </div>` : ""}
+      </div>`).join("");
+
+    // Load private photos through the authenticated endpoint (admin only).
+    list.querySelectorAll("[data-private-file]").forEach(async (img) => {
+      try {
+        const url = await verificationVM.fileObjectUrl(img.dataset.privateFile);
+        thumbnailUrls.push(url);
+        img.src = url;
+        img.addEventListener("click", () => openPrivateFile(img.dataset.privateFile));
+      } catch { img.alt = "Could not load photo"; }
+    });
+    list.querySelectorAll("[data-open-file]").forEach(btn =>
+      btn.addEventListener("click", () => openPrivateFile(btn.dataset.openFile)));
+    list.querySelectorAll("[data-approve]").forEach(btn =>
+      btn.addEventListener("click", async () => {
+        if (btn.disabled) return;
+        const reenable = disableRowButtons(btn); // approve AND reject
+        try { await adminVM.approve(Number(btn.dataset.approve)); toast.success("Verification approved"); loadAdmin(); }
+        catch (e) { toast.error(e.message); reenable(); }
+      }));
+    list.querySelectorAll("[data-reject]").forEach(btn =>
+      btn.addEventListener("click", async () => {
+        if (btn.disabled) return;
+        const reason = prompt("Reason for rejection (the user will see this):");
+        if (!reason || reason.trim().length < 3) return;
+        const reenable = disableRowButtons(btn);
+        try { await adminVM.reject(Number(btn.dataset.reject), reason.trim()); toast.success("Verification rejected"); loadAdmin(); }
+        catch (e) { toast.error(e.message); reenable(); }
+      }));
+  } catch (e) {
+    list.innerHTML = `<p class="text-danger">${escape(e.message)}</p>`;
+  }
+}
+
+// ---------------------------------------------------------------- users
+async function loadUsers() {
+  content(`<div class="flex gap-2 mb-4" style="flex-wrap:wrap">
+      <input class="input" id="user-q" placeholder="Search name, email, company…" style="max-width:320px" />
+      <select class="select" id="user-role" style="max-width:180px">
+        <option value="">All roles</option><option>student</option><option>employer</option><option>admin</option>
+      </select>
+      <button class="btn btn--primary btn--sm" id="user-search">Search</button>
+    </div><div id="user-list"><p class="text-muted">Loading users…</p></div>`);
+  const run = () => renderUsers(
+    document.getElementById("user-q").value.trim(),
+    document.getElementById("user-role").value);
+  document.getElementById("user-search").addEventListener("click", run);
+  renderUsers("", "");
+}
+
+async function renderUsers(q, role) {
+  const list = document.getElementById("user-list");
+  if (!list) return;
+  try {
+    const rows = await adminVM.users(q, role);
+    list.innerHTML = rows.length ? `<div class="table-wrap"><table>
+      <thead><tr><th>User</th><th>Role</th><th>Verification</th><th>Jobs / Apps</th><th>Actions</th></tr></thead>
+      <tbody>${rows.map(u => `<tr>
+        <td><b>${escape(u.full_name)}</b><div class="text-xs text-muted">${escape(u.email)}${u.company_name ? ` · ${escape(u.company_name)}` : ""}${u.is_suspended ? ` · <span class="text-danger">SUSPENDED</span>` : ""}</div></td>
+        <td>${escape(u.role)}</td>
+        <td>${verificationBadge(u.verification_status, u.role === "student" ? "student" : "employer")}</td>
+        <td>${u.jobs_count} / ${u.applications_count}</td>
+        <td><div class="flex gap-2" style="flex-wrap:wrap">
+          ${u.role !== "admin" ? `
+            <button class="btn btn--ghost btn--sm" data-suspend="${u.id}" data-state="${u.is_suspended}">${u.is_suspended ? "Reactivate" : "Suspend"}</button>
+            <button class="btn btn--soft btn--sm" data-verify-toggle="${u.id}" data-state="${u.verification_status}">${u.verification_status === "verified" ? "Unverify" : "Verify"}</button>` : ""}
+        </div></td></tr>`).join("")}
+      </tbody></table></div>` : `<div class="empty"><p>No users found.</p></div>`;
+
+    list.querySelectorAll("[data-suspend]").forEach(btn =>
+      btn.addEventListener("click", async () => {
+        if (btn.disabled) return;
+        const suspend = btn.dataset.state !== "true";
+        const reason = suspend ? (prompt("Reason for suspension (optional):") || "") : "";
+        if (!confirm(suspend ? "Suspend this user? They will not be able to log in." : "Reactivate this user?")) return;
+        const reenable = disableRowButtons(btn);
+        try { await adminVM.suspend(Number(btn.dataset.suspend), suspend, reason); toast.success("User updated"); loadUsers(); }
+        catch (e) { toast.error(e.message); reenable(); }
+      }));
+    list.querySelectorAll("[data-verify-toggle]").forEach(btn =>
+      btn.addEventListener("click", async () => {
+        if (btn.disabled) return;
+        const next = btn.dataset.state === "verified" ? "unverified" : "verified";
+        const reenable = disableRowButtons(btn);
+        try { await adminVM.setVerification(Number(btn.dataset.verifyToggle), next); toast.success("Verification updated"); loadUsers(); }
+        catch (e) { toast.error(e.message); reenable(); }
+      }));
+  } catch (e) { list.innerHTML = `<p class="text-danger">${escape(e.message)}</p>`; }
+}
+
+// ---------------------------------------------------------------- jobs
+async function loadJobs() {
+  content(`<div class="flex gap-2 mb-4">
+      <input class="input" id="job-q" placeholder="Search job title…" style="max-width:320px" />
+      <button class="btn btn--primary btn--sm" id="job-search">Search</button>
+    </div><div id="job-list"><p class="text-muted">Loading jobs…</p></div>`);
+  document.getElementById("job-search").addEventListener("click", () =>
+    renderJobs(document.getElementById("job-q").value.trim()));
+  renderJobs("");
+}
+
+async function renderJobs(q) {
+  const list = document.getElementById("job-list");
+  if (!list) return;
+  try {
+    const rows = await adminVM.jobs(q);
+    list.innerHTML = rows.length ? `<div class="table-wrap"><table>
+      <thead><tr><th>Job</th><th>Employer</th><th>Applicants</th><th>Status</th><th>Actions</th></tr></thead>
+      <tbody>${rows.map(j => `<tr>
+        <td><a href="#/jobs/${j.id}"><b>${escape(j.title)}</b></a><div class="text-xs text-muted">📍 ${escape(j.city)} · ${escape(j.pay || "Negotiable")}</div></td>
+        <td>${escape(j.company_name || j.employer_name || "—")}<div>${verificationBadge(j.employer_verification_status)}</div></td>
+        <td>${j.applicant_count}</td>
+        <td><span class="badge ${j.is_active ? "badge--mint" : "badge--slate"}">${j.is_active ? "Active" : "Closed"}</span></td>
+        <td><div class="flex gap-2">
+          <button class="btn btn--ghost btn--sm" data-job-toggle="${j.id}">${j.is_active ? "Close" : "Reopen"}</button>
+          <button class="btn btn--danger btn--sm" data-job-delete="${j.id}">Delete</button>
+        </div></td></tr>`).join("")}
+      </tbody></table></div>` : `<div class="empty"><p>No jobs found.</p></div>`;
+
+    list.querySelectorAll("[data-job-toggle]").forEach(btn =>
+      btn.addEventListener("click", async () => {
+        if (btn.disabled) return;
+        const reenable = disableRowButtons(btn);
+        try { await adminVM.toggleJob(Number(btn.dataset.jobToggle)); toast.success("Job updated"); renderJobs(q); }
+        catch (e) { toast.error(e.message); reenable(); }
+      }));
+    list.querySelectorAll("[data-job-delete]").forEach(btn =>
+      btn.addEventListener("click", async () => {
+        if (btn.disabled) return;
+        if (!confirm("Delete this job permanently?")) return;
+        const reenable = disableRowButtons(btn);
+        try { await adminVM.deleteJob(Number(btn.dataset.jobDelete)); toast.success("Job deleted"); renderJobs(q); }
+        catch (e) { toast.error(e.message); reenable(); }
+      }));
+  } catch (e) { list.innerHTML = `<p class="text-danger">${escape(e.message)}</p>`; }
+}
+
+// ---------------------------------------------------------------- applications + audit
+async function loadApplications() {
+  content(`<p class="text-muted">Loading applications…</p>`);
+  try {
+    const rows = await adminVM.applications();
+    content(rows.length ? `<div class="table-wrap"><table>
+      <thead><tr><th>Job</th><th>Student</th><th>Employer</th><th>Match</th><th>Status</th><th>Date</th></tr></thead>
+      <tbody>${rows.map(a => `<tr>
+        <td><b>${escape(a.job_title || `#${a.job_id}`)}</b></td>
+        <td>${escape(a.student_name || "—")}</td>
+        <td>${escape(a.employer_name || "—")}</td>
+        <td>${a.match_score}%</td>
+        <td><span class="badge badge--slate">${escape(a.status)}</span></td>
+        <td>${new Date(a.created_at).toLocaleDateString()}</td></tr>`).join("")}
+      </tbody></table></div>` : `<div class="empty"><p>No applications yet.</p></div>`);
+  } catch (e) { content(`<p class="text-danger">${escape(e.message)}</p>`); }
+}
+
+async function loadAudit() {
+  content(`<p class="text-muted">Loading audit log…</p>`);
+  try {
+    const rows = await adminVM.auditLogs();
+    content(rows.length ? `<div class="table-wrap"><table>
+      <thead><tr><th>When</th><th>Admin</th><th>Action</th><th>Target</th><th>Details</th></tr></thead>
+      <tbody>${rows.map(r => `<tr>
+        <td>${new Date(r.created_at).toLocaleString()}</td>
+        <td>${escape(r.admin_name || `#${r.admin_id}`)}</td>
+        <td><span class="badge badge--brand">${escape(r.action)}</span></td>
+        <td>${escape(r.target_type)} ${r.target_id ?? ""}</td>
+        <td>${escape(r.details)}</td></tr>`).join("")}
+      </tbody></table></div>` : `<div class="empty"><p>No admin actions recorded yet.</p></div>`);
+  } catch (e) { content(`<p class="text-danger">${escape(e.message)}</p>`); }
+}
+
+function escape(s) {
+  return String(s ?? "").replace(/[&<>"]/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;",
+  }[c]));
+}

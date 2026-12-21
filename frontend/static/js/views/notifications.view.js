@@ -27,6 +27,7 @@ export function renderNotificationBell(unreadCount) {
   `;
 }
 
+let documentListenerBound = false;
 export function bindNotificationEvents() {
   const bell = document.getElementById("notif-bell");
   const panel = document.getElementById("notif-panel");
@@ -84,18 +85,26 @@ export function bindNotificationEvents() {
     }
   });
 
-  markReadBtn.addEventListener("click", async (e) => {
+  markReadBtn?.addEventListener("click", async (e) => {
     e.stopPropagation();
-    await api.post("/api/notifications/read");
-    window.dispatchEvent(new CustomEvent("refresh-notifications"));
-    panel.classList.add("hidden");
+    if (markReadBtn.disabled) return;
+    markReadBtn.disabled = true;
+    try {
+      await api.post("/api/notifications/read");
+      window.dispatchEvent(new CustomEvent("refresh-notifications"));
+      panel.classList.add("hidden");
+    } catch {} finally { markReadBtn.disabled = false; }
   });
 
-  document.addEventListener("click", (e) => {
-    if (!panel.contains(e.target) && !e.target.closest('#notif-bell')) {
-      panel.classList.add("hidden");
-    }
-  });
+  if (!documentListenerBound) { // bind once for the whole session
+    documentListenerBound = true;
+    document.addEventListener("click", (e) => {
+      const currentPanel = document.getElementById("notif-panel");
+      if (currentPanel && !currentPanel.contains(e.target) && !e.target.closest('#notif-bell')) {
+        currentPanel.classList.add("hidden");
+      }
+    });
+  }
 }
 
 function escape(s) {

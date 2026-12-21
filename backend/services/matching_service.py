@@ -1,11 +1,18 @@
+import re
 from typing import List
 from ..models import Job, User
 
-def _tokenize(items: List[str]) -> set:
+def _tokenize(items) -> set:
+    # Tolerate skills stored as a single string or with non-string items.
+    if isinstance(items, str):
+        items = items.split(",")
     out = set()
     for i in items or []:
-        for t in str(i).lower().replace(",", " ").split():
-            if t: out.add(t.strip())
+        if not isinstance(i, str):
+            continue
+        for t in re.split(r"[^a-z0-9+#.]+", i.lower()):
+            if t:
+                out.add(t.strip())
     return out
 
 def match_score(student: User, job: Job) -> float:
@@ -36,9 +43,9 @@ def match_score(student: User, job: Job) -> float:
         
     # 4. Education Match (Max 10 points)
     if student.education:
-        edu_tokens = _tokenize([student.education])
-        job_text = f"{job.title} {job.category} {job.description}".lower()
-        if any(token in job_text for token in edu_tokens):
+        edu_tokens = {t for t in _tokenize([student.education]) if len(t) >= 3}
+        job_tokens = _tokenize([f"{job.title} {job.category} {job.description}"])
+        if edu_tokens & job_tokens:
             score += 10
         else:
             score += 5 

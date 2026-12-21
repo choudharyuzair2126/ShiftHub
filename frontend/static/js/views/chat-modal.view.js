@@ -3,8 +3,20 @@ import { session } from "../core/store.js";
 import { toast } from "../core/toast.js";
 
 let pollInterval = null;
+let chatGeneration = 0; // bumped on open/close so stale async work dies
+
+function stopPolling() {
+  if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
+}
+function isChatActive(gen, appId) {
+  const modal = document.querySelector("[data-chat-app-id]");
+  return gen === chatGeneration && modal && Number(modal.dataset.chatAppId) === Number(appId)
+    && document.getElementById("chat-messages");
+}
 
 export async function openChatModal(appId, otherPersonName = null, jobTitle = null) {
+  stopPolling(); // never leak the previous chat's interval
+  const gen = ++chatGeneration;
   const root = document.getElementById("modal-root");
   
   // Show loading state immediately
@@ -25,11 +37,12 @@ export async function openChatModal(appId, otherPersonName = null, jobTitle = nu
         otherPersonName = "Chat";
         jobTitle = "Job Application";
      }
+     if (gen !== chatGeneration) return; // closed/replaced while loading
   }
 
   root.innerHTML = `
     <div class="modal-backdrop" data-close>
-      <div class="modal" data-modal style="width:min(100%,560px);height:600px;display:flex;flex-direction:column;padding:0;overflow:hidden;text-align:left;">
+      <div class="modal" data-modal data-chat-app-id="${appId}" style="width:min(100%,560px);height:600px;display:flex;flex-direction:column;padding:0;overflow:hidden;text-align:left;">
         
         <div style="padding:1rem;border-bottom:1px solid var(--c-border);display:flex;justify-content:space-between;align-items:center;background:var(--c-surface)">
           <div>
@@ -54,12 +67,14 @@ export async function openChatModal(appId, otherPersonName = null, jobTitle = nu
   root.querySelectorAll("[data-close]").forEach(el => el.addEventListener("click", closeChatModal));
   root.querySelector("[data-modal]").addEventListener("click", e => e.stopPropagation());
 
-  fetchMessages(appId, true);
-  markRead(appId);
+  fetchMessages(appId, true, gen);
+  if (isChatActive(gen, appId)) markRead(appId, gen);
 
+  stopPolling();
   pollInterval = setInterval(() => {
-    fetchMessages(appId, false);
-    markRead(appId);
+    if (!isChatActive(gen, appId)) { stopPolling(); return; } // modal gone: never mark read
+    fetchMessages(appId, false, gen);
+    markRead(appId, gen);
   }, 3000);
 
   const form = document.getElementById("chat-form");
@@ -75,28 +90,28 @@ export async function openChatModal(appId, otherPersonName = null, jobTitle = nu
     
     try {
       await api.post(`/api/messages/application/${appId}`, { content });
-      await fetchMessages(appId, false);
+      await fetchMessages(appId, false, gen);
     } catch (err) {
       toast.error("Failed to send message");
       input.value = content;
     } finally {
       btn.disabled = false;
-      input.focus();
+      if (isChatActive(gen, appId)) input.focus();
     }
   });
 }
 
-function closeChatModal() {
-  if (pollInterval) {
-    clearInterval(pollInterval);
-    pollInterval = null;
-  }
-  document.getElementById("modal-root").innerHTML = "";
+export function closeChatModal() {
+  chatGeneration++; // invalidate in-flight fetch/markRead
+  stopPolling();
+  const root = document.getElementById("modal-root");
+  if (root) root.innerHTML = "";
 }
 
-async function fetchMessages(appId, isInitial = false) {
+async function fetchMessages(appId, isInitial = false, gen = chatGeneration) {
   try {
     const msgs = await api.get(`/api/messages/application/${appId}`);
+    if (!isChatActive(gen, appId)) return;
     const container = document.getElementById("chat-messages");
     if (!container) return;
 
@@ -128,7 +143,8 @@ async function fetchMessages(appId, isInitial = false) {
   }
 }
 
-async function markRead(appId) {
+async function markRead(appId, gen = chatGeneration) {
+  if (!isChatActive(gen, appId)) return;
   try { await api.post(`/api/messages/application/${appId}/read`); } catch {}
 }
 
