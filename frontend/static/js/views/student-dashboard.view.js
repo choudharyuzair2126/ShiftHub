@@ -32,7 +32,7 @@ export async function studentDashboardView(ctx) {
       <div class="grid grid--3 mb-6">
         <div class="stat"><div class="stat__label">Applications</div><div class="stat__value" id="stat-apps">-</div></div>
         <div class="stat"><div class="stat__label">Recommended</div><div class="stat__value" id="stat-recs">-</div></div>
-        <div class="stat"><div class="stat__label">Verified</div><div class="stat__value">${session.user.is_verified ? "Yes ✓" : "No"}</div></div>
+        <div class="stat"><div class="stat__label">Identity verification</div><div class="stat__value">${({verified:"Verified ✓",pending:"Pending ⏳",rejected:"Rejected"})[session.user.verification_status] || "Not verified"}</div></div>
       </div>
 
       <h2>Your applications</h2>
