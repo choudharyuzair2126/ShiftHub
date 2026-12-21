@@ -161,8 +161,17 @@ def _legacy_local_bytes(stored: str, max_bytes: int):
         raise ValueError("Resume file is too large")
     with open(path, "rb") as f:
         data = f.read(max_bytes + 1)
-    ext = ".docx" if name.lower().endswith(".docx") else ".pdf"
-    return data, ext
+    return data, _sniff_resume_ext(data)
+
+
+def _sniff_resume_ext(data: bytes) -> str:
+    """Real type from magic bytes. Serving a DOCX as application/pdf (or a
+    Cloudinary error page as a resume) makes the browser PDF viewer fail."""
+    if data[:5] == b"%PDF-":
+        return ".pdf"
+    if data[:4] == b"PK\x03\x04":
+        return ".docx"
+    raise ValueError("Stored resume file is not a valid PDF/DOCX")
 
 
 def fetch_resume_bytes(stored: str, max_bytes: int = 15 * 1024 * 1024):
@@ -198,4 +207,4 @@ def fetch_resume_bytes(stored: str, max_bytes: int = 15 * 1024 * 1024):
         data = resp.read(max_bytes + 1)
     if len(data) > max_bytes:
         raise ValueError("Resume file is too large")
-    return data, ext
+    return data, _sniff_resume_ext(data)

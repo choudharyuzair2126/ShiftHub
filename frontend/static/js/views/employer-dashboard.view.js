@@ -478,7 +478,10 @@ function openProfileModal(a) {
 
         <h4 class="mt-6 mb-2" style="font-size:.95rem">Resume / CV</h4>
         ${a.student_has_resume
-          ? `<button type="button" class="btn btn--primary" data-open-resume="${a.id}" style="display:inline-flex">📄 Open Resume</button>`
+          ? `<div class="flex gap-2" style="flex-wrap:wrap">
+               <button type="button" class="btn btn--primary" data-open-resume="${a.id}" style="display:inline-flex">📄 Open Resume</button>
+               <button type="button" class="btn btn--ghost" data-download-resume="${a.id}" style="display:inline-flex">⬇ Download CV</button>
+             </div>`
           : `<div class="empty" style="padding:1.25rem"><p style="margin:0;font-size:.9rem">This applicant hasn't uploaded a resume yet.</p></div>`}
 
         <div class="flex gap-2 mt-6" style="justify-content:flex-end">
@@ -493,21 +496,57 @@ function openProfileModal(a) {
 
   // Resume opens through the guarded backend endpoint (employer must own
   // the job this student applied to). No storage link is ever shown.
+  async function fetchResume(btn) {
+    btn.disabled = true;
+    try {
+      return await api.blob(`/api/applications/${btn.dataset.openResume || btn.dataset.downloadResume}/resume`);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+  function downloadBlob(blob) {
+    const isDocx = (blob.type || "").includes("wordprocessingml");
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = isDocx ? "resume.docx" : "resume.pdf";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
   const resumeBtn = root.querySelector("[data-open-resume]");
   if (resumeBtn) {
     resumeBtn.addEventListener("click", async () => {
       const win = window.open("", "_blank");
-      resumeBtn.disabled = true;
       try {
-        const blob = await api.blob(`/api/applications/${resumeBtn.dataset.openResume}/resume`);
-        const url = URL.createObjectURL(blob);
+        const blob = await fetchResume(resumeBtn);
+        if ((blob.type || "").includes("wordprocessingml")) {
+          // Browsers cannot preview DOCX — download it instead of feeding
+          // it to the PDF viewer (which fails to load).
+          if (win) win.close();
+          downloadBlob(blob);
+          toast.success("CV is a Word file — downloaded instead");
+          return;
+        }
+        const pdfBlob = blob.type === "application/pdf"
+          ? blob : new Blob([blob], { type: "application/pdf" });
+        const url = URL.createObjectURL(pdfBlob);
         if (win) win.location.href = url; else window.open(url, "_blank");
         setTimeout(() => URL.revokeObjectURL(url), 60000);
       } catch (err) {
         if (win) win.close();
         toast.error(err.message || "Could not open the resume");
-      } finally {
-        resumeBtn.disabled = false;
+      }
+    });
+  }
+  const downloadBtn = root.querySelector("[data-download-resume]");
+  if (downloadBtn) {
+    downloadBtn.addEventListener("click", async () => {
+      try {
+        downloadBlob(await fetchResume(downloadBtn));
+      } catch (err) {
+        toast.error(err.message || "Could not download the resume");
       }
     });
   }

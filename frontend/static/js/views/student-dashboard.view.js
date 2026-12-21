@@ -301,7 +301,19 @@ function openProfile(preserved = {}) {
       const win = window.open("", "_blank");
       try {
         const blob = await api.blob("/api/users/me/resume-file");
-        const url = URL.createObjectURL(blob);
+        if ((blob.type || "").includes("wordprocessingml")) {
+          if (win) win.close();
+          const dl = URL.createObjectURL(blob);
+          const link = document.createElement("a");
+          link.href = dl; link.download = "resume.docx";
+          document.body.appendChild(link); link.click(); link.remove();
+          setTimeout(() => URL.revokeObjectURL(dl), 60000);
+          toast.success("CV is a Word file — downloaded instead");
+          return;
+        }
+        const pdfBlob = blob.type === "application/pdf"
+          ? blob : new Blob([blob], { type: "application/pdf" });
+        const url = URL.createObjectURL(pdfBlob);
         if (win) win.location.href = url; else window.open(url, "_blank");
         setTimeout(() => URL.revokeObjectURL(url), 60000);
       } catch (err) {
