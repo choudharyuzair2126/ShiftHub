@@ -106,15 +106,22 @@ Return only a valid JSON object with these keys:
 {
   "title": "Job title",
   "description": "A concise description with responsibilities and qualifications",
-  "category": "One of General, Cafe, Restaurant, Retail, Tutoring, Delivery, Office, Events",
+  "category": "Infer from the job title: one of General, Cafe, Restaurant, Retail, Tutoring, Delivery, Office, Events",
   "city": "City",
   "address": "Address or empty string",
-  "pay": "Pay as provided",
+  "pay": "If pay was provided keep it exactly; if empty, suggest realistic part-time student pay in Pakistan for this role, city and job type, formatted like Rs 300/hr",
   "job_type": "One of Part-time, Full-time, Internship, Gig",
   "required_skills": ["skill"],
   "shift": "Shift or empty string"
 }
-Use the provided title, pay, city, job type, category, address, and shift as authoritative.
+Use the provided title, city, job type, address, and shift as authoritative.
+Category: choose it from the job title (e.g. Barista -> Cafe, Waiter/Chef -> Restaurant,
+Math Tutor -> Tutoring, Rider -> Delivery, Cashier/Sales -> Retail, Data Entry -> Office,
+Event Helper -> Events). Only keep a provided category if it is not "General".
+Pay: if the employer provided pay, return it unchanged. If pay is empty, estimate a
+fair hourly rate in PKR for a student doing this job part-time in that city
+(typical range Rs 250-600/hr depending on skill; tutoring and skilled/technical
+roles higher, basic helper roles lower) and format it exactly like "Rs 350/hr".
 Do not invent an exact location, benefits, employer policies, or requirements not reasonably
 implied by the role. Leave unavailable optional details empty. Keep the description suitable
 for an employer to review and edit before publishing.
@@ -173,20 +180,70 @@ def generate_job_draft(
     raise RuntimeError("AI job draft generation is unavailable. Check the AI provider configuration and try again.")
 
 
+_CATEGORY_KEYWORDS = [
+    ("Cafe", ("barista", "coffee", "cafe", "café")),
+    ("Restaurant", ("waiter", "waitress", "chef", "cook", "kitchen", "restaurant", "dishwasher", "food server")),
+    ("Tutoring", ("tutor", "teacher", "teaching", "academy", "home tuition")),
+    ("Delivery", ("rider", "delivery", "courier", "dispatch")),
+    ("Retail", ("cashier", "sales", "shop", "store", "retail", "counter staff")),
+    ("Office", ("data entry", "receptionist", "office", "clerk", "admin assistant", "accountant")),
+    ("Events", ("event", "usher", "promoter", "exhibition")),
+]
+
+# Typical part-time student hourly pay in PKR by category (fallback when the
+# AI returns no usable pay suggestion).
+_CATEGORY_PAY = {
+    "Cafe": 300, "Restaurant": 300, "Retail": 300, "Delivery": 350,
+    "Office": 350, "Events": 400, "Tutoring": 500, "General": 300,
+}
+
+
+def _infer_category(title: str) -> str:
+    t = f" {title.lower()} "
+    for category, keywords in _CATEGORY_KEYWORDS:
+        if any(k in t for k in keywords):
+            return category
+    return "General"
+
+
+def _suggest_pay(ai_pay, category: str, title: str) -> str:
+    """Employer-provided pay wins (handled by caller). Otherwise accept a
+    sane AI suggestion like 'Rs 350/hr'; fall back to a category rate."""
+    text = str(ai_pay or "").strip()
+    m = re.search(r"(\d{2,5})", text.replace(",", ""))
+    if m and ("rs" in text.lower() or "pkr" in text.lower() or "/hr" in text.lower() or "hour" in text.lower()):
+        amount = int(m.group(1))
+        if 100 <= amount <= 2000:
+            return f"Rs {amount}/hr"
+    amount = _CATEGORY_PAY.get(category, 300)
+    if any(k in title.lower() for k in ("senior", "lead", "manager", "developer", "designer", "engineer")):
+        amount += 150
+    return f"Rs {amount}/hr"
+
+
 def _normalize_job_draft(data: dict, provided: dict) -> dict:
     allowed_categories = {"General", "Cafe", "Restaurant", "Retail", "Tutoring", "Delivery", "Office", "Events"}
     allowed_job_types = {"Part-time", "Full-time", "Internship", "Gig"}
-    category = data.get("category")
     job_type = data.get("job_type")
     skills = data.get("required_skills")
+    # Category from the title: an explicit employer choice (not the General
+    # default) is respected; otherwise AI's pick, then keyword inference.
+    if provided["category"] in allowed_categories and provided["category"] != "General":
+        category = provided["category"]
+    elif data.get("category") in allowed_categories and data.get("category") != "General":
+        category = data["category"]
+    else:
+        category = _infer_category(provided["title"])
+    # Pay: employer's own value wins; empty pay gets an AI/rule suggestion.
+    pay = provided["pay"] or _suggest_pay(data.get("pay"), category, provided["title"])
     return {
         **provided,
         "title": provided["title"],
         "description": str(data["description"]).strip(),
-        "category": category if category in allowed_categories else provided["category"],
+        "category": category,
         "city": provided["city"],
         "address": provided["address"],
-        "pay": provided["pay"],
+        "pay": pay,
         "job_type": job_type if job_type in allowed_job_types else provided["job_type"],
         "required_skills": [str(skill).strip() for skill in skills if str(skill).strip()]
         if isinstance(skills, list) else [],

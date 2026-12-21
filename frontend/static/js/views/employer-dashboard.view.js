@@ -237,7 +237,8 @@ function openPostModal() {
       if (overwrite || !descEl.value.trim()) descEl.value = draft.description || "";
       if (overwrite || !skillsEl.value.trim()) skillsEl.value = (draft.required_skills || []).join(", ");
 
-      if (draft.category && overwrite) form.querySelector('[name="category"]').value = draft.category;
+      const categoryEl = form.querySelector('[name="category"]');
+      if (draft.category && (overwrite || categoryEl.value === "General")) categoryEl.value = draft.category;
       if (draft.pay && !payload.pay) form.querySelector('[name="pay"]').value = draft.pay;
 
       toast.success("AI has drafted the job details! Review and publish.");
