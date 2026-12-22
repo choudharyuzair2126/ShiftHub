@@ -110,9 +110,11 @@ export function bindNotificationEvents() {
 
               panel.classList.add("hidden");
 
-              const target = (type === "message" && appId)
-                ? `#/dashboard?chat=${appId}`
-                : `#/dashboard`;
+              const target = session.user?.role === "admin"
+                ? `#/admin`
+                : (type === "message" && appId)
+                  ? `#/dashboard?chat=${appId}`
+                  : `#/dashboard`;
               if (window.location.hash === target) {
                 // Already there: setting the same hash fires no hashchange,
                 // so force a re-render instead of doing nothing.

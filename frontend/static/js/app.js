@@ -21,6 +21,10 @@ let unreadNotifCount = 0;
 let notifPollInterval = null;
 let renderSeq = 0;
 
+const isAdmin = () => session.user?.role === "admin";
+// Admin only uses the Admin Panel: Jobs/Dashboard bounce there.
+const adminBlockedPath = (path) => isAdmin() && (path === "/dashboard" || path === "/jobs" || path.startsWith("/jobs/"));
+
 const PUBLIC_ROUTES = ["/", "/login", "/register", "/forgot", "/reset", "/verify", "/verify-pending"];
 const isPublicPath = (path) => PUBLIC_ROUTES.includes(path) || path.startsWith("/jobs");
 
@@ -35,8 +39,8 @@ const routes = {
   "/jobs/:id": jobDetailView,
   "/dashboard": async (ctx) => {
     if (!session.user) { window.location.hash = "#/login"; return ""; }
+    if (session.user.role === "admin") { window.location.hash = "#/admin"; return ""; }
     // PASS ctx TO DASHBOARD VIEWS
-    if (session.user.role === "admin") return await adminDashboardView(ctx);
     return session.user.role === "employer"
       ? await employerDashboardView(ctx)
       : await studentDashboardView(ctx);
@@ -48,7 +52,7 @@ const routes = {
   "/verify": async (ctx) => {
     try {
       await authVM.verify(ctx.params.token);
-      if (session.user && session.user.is_verified) window.location.hash = "#/dashboard";
+      if (session.user && session.user.is_verified) window.location.hash = isAdmin() ? "#/admin" : "#/dashboard";
       else window.location.hash = "#/login";
     } catch (e) { toast.error(e.message); window.location.hash = "#/login"; }
     return `<div class="container section"><p>Verifying…</p></div>`;
@@ -115,9 +119,9 @@ function navHTML() {
     <div class="container nav__inner">
       <a href="#/" class="brand"><span class="brand__mark">S</span> ShiftHub</a>
       <nav class="nav__links">
+        ${u && u.role === "admin" ? `<a class="nav__link ${isActive("/admin")}" href="#/admin">Admin Panel</a>` : `
         <a class="nav__link ${isActive("/jobs")}" href="#/jobs">Jobs</a>
-        ${u ? `<a class="nav__link ${isActive("/dashboard")}" href="#/dashboard">Dashboard</a>` : ""}
-        ${u && u.role === "admin" ? `<a class="nav__link ${isActive("/admin")}" href="#/admin">Admin Panel</a>` : ""}
+        ${u ? `<a class="nav__link ${isActive("/dashboard")}" href="#/dashboard">Dashboard</a>` : ""}`}
       </nav>
       <div class="nav__spacer"></div>
       <div class="nav__actions">
@@ -140,11 +144,14 @@ function navHTML() {
 }
 
 function footerHTML() {
+  const productLinks = isAdmin()
+    ? `<li><a href="#/admin">Admin Panel</a></li>`
+    : `<li><a href="#/jobs">Browse jobs</a></li><li><a href="#/register">Post a job</a></li><li><a href="#/dashboard">Dashboard</a></li>`;
   return `
   <footer class="footer">
     <div class="container footer__grid">
       <div><div class="brand mb-2"><span class="brand__mark">S</span> ShiftHub</div><p class="text-sm" style="max-width:280px">City-based part-time jobs for students, powered by AI.</p></div>
-      <div><div class="footer__title">Product</div><ul class="footer__list"><li><a href="#/jobs">Browse jobs</a></li><li><a href="#/register">Post a job</a></li><li><a href="#/dashboard">Dashboard</a></li></ul></div>
+      <div><div class="footer__title">Product</div><ul class="footer__list">${productLinks}</ul></div>
       <div><div class="footer__title">Company</div><ul class="footer__list"><li><span class="text-sm text-muted">About</span></li><li><span class="text-sm text-muted">Contact</span></li><li><span class="text-sm text-muted">Privacy</span></li></ul></div>
       <div><div class="footer__title">Get in touch</div><ul class="footer__list"><li><a href="mailto:info@baraniinstitute.edu.pk">info@baraniinstitute.edu.pk</a></li><li><span class="text-sm text-muted">Sahiwal, Pakistan</span></li></ul></div>
     </div>
@@ -158,6 +165,8 @@ async function render() {
   const seq = ++renderSeq;
   const { path } = router.current();
   closeModalRoot();
+
+  if (adminBlockedPath(path)) { window.location.hash = "#/admin"; return; }
 
   if (session.user && !session.user.is_verified && !isPublicPath(path) && path !== "/verify-pending") {
     window.location.hash = "#/verify-pending";
@@ -239,11 +248,11 @@ function bindForms() {
         if (form.dataset.form === "login") {
           const u = await authVM.login({ email: data.email, password: data.password });
           startNotificationPolling();
-          window.location.hash = u.is_verified ? "#/dashboard" : "#/verify-pending";
+          window.location.hash = u.role === "admin" ? "#/admin" : (u.is_verified ? "#/dashboard" : "#/verify-pending");
         } else if (form.dataset.form === "register") {
           const u = await authVM.register(data);
           startNotificationPolling();
-          window.location.hash = u.is_verified ? "#/dashboard" : "#/verify-pending";
+          window.location.hash = u.role === "admin" ? "#/admin" : (u.is_verified ? "#/dashboard" : "#/verify-pending");
         } else if (form.dataset.form === "forgot") {
           await authVM.forgot(data.email); window.location.hash = "#/login";
         } else if (form.dataset.form === "reset") {
@@ -292,7 +301,7 @@ async function boot() {
   const { path } = router.current();
   const bootSeq = ++renderSeq;
 
-  if (path === "/jobs") {
+  if (path === "/jobs" && !isAdmin()) {
     const app = document.getElementById("app");
     app.innerHTML = `
       ${navHTML()}
