@@ -95,21 +95,29 @@ function step(n, title, desc) {
 async function loadRealJobs() {
   const jobsEl = document.getElementById("home-jobs");
   const statsEl = document.getElementById("home-stats");
-  if (!jobsEl) return;
-  try {
-    const [jobs, stats] = await Promise.all([
-      api.get("/api/jobs?limit=3"),
-      api.get("/api/jobs/public-stats").catch(() => null),
-    ]);
-    if (!jobsEl.isConnected) return;
-    if (stats && statsEl) {
+  if (!jobsEl && !statsEl) return;
+  // Stats and jobs fail independently: one broken endpoint must not
+  // blank the other, and failed stats hide the row instead of "—" forever.
+  const [jobsRes, statsRes] = await Promise.allSettled([
+    api.get("/api/jobs?limit=3"),
+    api.get("/api/jobs/public-stats"),
+  ]);
+  if (statsEl?.isConnected) {
+    if (statsRes.status === "fulfilled" && statsRes.value) {
+      const stats = statsRes.value;
       statsEl.innerHTML = `
-        <div class="hero__stat"><b>${stats.students}</b><span>Students ready to work</span></div>
-        <div class="hero__stat"><b>${stats.employers}</b><span>Local employers</span></div>
-        <div class="hero__stat"><b>${stats.active_jobs}</b><span>Live jobs</span></div>`;
+        <div class="hero__stat"><b>${escapeHtml(stats.students)}</b><span>Students ready to work</span></div>
+        <div class="hero__stat"><b>${escapeHtml(stats.employers)}</b><span>Local employers</span></div>
+        <div class="hero__stat"><b>${escapeHtml(stats.active_jobs)}</b><span>Live jobs</span></div>`;
+    } else {
+      statsEl.style.display = "none";
     }
+  }
+  if (!jobsEl?.isConnected) return;
+  if (jobsRes.status === "fulfilled") {
+    const jobs = jobsRes.value;
     jobsEl.innerHTML = jobs.length ? jobs.map(j => `
-      <a class="mock-card" href="#/jobs/${j.id}" style="display:block;text-decoration:none;color:inherit">
+      <a class="mock-card" href="#/jobs/${escapeHtml(j.id)}" style="display:block;text-decoration:none;color:inherit">
         <div class="mock-row">
           <div>
             <div style="font-weight:700;font-family:var(--font-display)">${escapeHtml(j.title)}</div>
@@ -124,10 +132,8 @@ async function loadRealJobs() {
            <div class="text-muted text-sm mt-1">Employers: post the first job and students will see it here after admin approval.</div>
            <a href="#/register" class="btn btn--primary btn--sm mt-3">Post a job</a>
          </div>`;
-  } catch (e) {
-    if (jobsEl.isConnected) {
-      jobsEl.innerHTML = `<div class="mock-card"><div class="text-muted text-sm">Could not load jobs right now. <a href="#/jobs">Browse jobs →</a></div></div>`;
-    }
+  } else {
+    jobsEl.innerHTML = `<div class="mock-card"><div class="text-muted text-sm">Could not load jobs right now. <a href="#/jobs">Browse jobs →</a></div></div>`;
   }
 }
 

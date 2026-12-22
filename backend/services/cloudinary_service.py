@@ -167,10 +167,22 @@ def _legacy_local_bytes(stored: str, max_bytes: int):
 def _sniff_resume_ext(data: bytes) -> str:
     """Real type from magic bytes. Serving a DOCX as application/pdf (or a
     Cloudinary error page as a resume) makes the browser PDF viewer fail."""
-    if data[:5] == b"%PDF-":
-        return ".pdf"
+    # ZIP/DOCX first: a DOCX whose stored entry names contain "%PDF-"
+    # must not be misread as a PDF.
     if data[:4] == b"PK\x03\x04":
-        return ".docx"
+        # Any ZIP (xlsx/jar) starts PK — a real DOCX contains this entry.
+        try:
+            import io
+            import zipfile
+            with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                if "word/document.xml" in zf.namelist():
+                    return ".docx"
+        except Exception:
+            pass
+        raise ValueError("Stored resume file is not a valid PDF/DOCX")
+    # Spec-legal PDFs may carry leading bytes before the header.
+    if b"%PDF-" in data[:1024]:
+        return ".pdf"
     raise ValueError("Stored resume file is not a valid PDF/DOCX")
 
 

@@ -69,9 +69,15 @@ def apply(job_id: int, data: ApplicationCreate,
     if not user.is_verified:
         raise HTTPException(403, "Please verify your email before applying to jobs")
 
-    j = db.get(Job, job_id)
+    # Lock the job row for this transaction (Postgres; SQLite serializes
+    # writers anyway): an admin reject either commits before we lock —
+    # and we then see "rejected" — or waits until our application commit
+    # lands. It can no longer slip between check and commit.
+    j = (db.query(Job).filter(Job.id == job_id)
+         .with_for_update().first())
     if (not j or not j.is_active or (j.employer and j.employer.is_suspended)
             or (j.moderation_status or "approved") != "approved"):
+        db.rollback()
         raise HTTPException(404, "Job not available")
 
     exists = (
@@ -88,6 +94,13 @@ def apply(job_id: int, data: ApplicationCreate,
     )
     db.add(a)
     try:
+        db.flush()
+        # L7: an admin reject may have landed after our first check —
+        # re-read the job inside this transaction and roll back if so.
+        db.expire(j)
+        if (j.moderation_status or "approved") != "approved" or not j.is_active:
+            db.rollback()
+            raise HTTPException(404, "Job not available")
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -155,6 +168,10 @@ def update_status(app_id: int, status: str,
     j = db.get(Job, a.job_id)
     if not j or j.employer_id != user.id:
         raise HTTPException(404, "Not found")  # no existence oracle
+    if (j.moderation_status or "approved") == "rejected":
+        raise HTTPException(
+            400, "This job was rejected by admin, so its applications "
+                 "can no longer be updated")
     if status not in ALLOWED_TRANSITIONS:
         raise HTTPException(400, "Invalid status")
     if status == a.status:
@@ -196,6 +213,10 @@ def auto_shortlist(job_id: int, user: User = Depends(require_role("employer")),
     j = db.get(Job, job_id)
     if not j or j.employer_id != user.id:
         raise HTTPException(404, "Job not found or unauthorized")
+    if (j.moderation_status or "approved") == "rejected":
+        raise HTTPException(
+            400, "This job was rejected by admin, so applicants "
+                 "can no longer be shortlisted")
 
     # Cap the load: shortlisting only needs the strongest applicants, and
     # an unbounded .all() on a viral job would load every application.
@@ -281,10 +302,12 @@ def application_resume(
     if not a:
         raise HTTPException(404, "Not found")
     job = db.get(Job, a.job_id)
+    job_rejected = job is not None and (job.moderation_status or "approved") == "rejected"
     allowed = (
         user.role == "admin"
         or a.student_id == user.id
-        or (user.role == "employer" and job is not None and job.employer_id == user.id)
+        or (user.role == "employer" and job is not None
+            and job.employer_id == user.id and not job_rejected)
     )
     if not allowed:
         # 404, not 403: do not confirm the application/resume exists.

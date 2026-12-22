@@ -6,6 +6,7 @@ from sqlalchemy import case, func, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ..cities import validate_city
 from ..config import get_settings
 from ..database import get_db
 from ..deps import get_current_user
@@ -67,6 +68,12 @@ def _token_response(user: User) -> Token:
 @router.post("/register", response_model=Token,
              dependencies=[Depends(rate_limit("register", 10))])
 def register(data: UserRegister, db: Session = Depends(get_db)):
+    # Full AI-backed city check here (sync endpoint = threadpool), not in
+    # the schema validator on the event loop.
+    try:
+        data.city = validate_city(data.city)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
     if db.query(User).filter(User.email == data.email.lower()).first():
         raise HTTPException(400, "Email already registered")
 

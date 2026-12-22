@@ -54,7 +54,9 @@ def stats(admin: User = Depends(require_role("admin")), db: Session = Depends(ge
         "suspended_users": count(User, User.is_suspended == True),  # noqa: E712
         "total_jobs": count(Job),
         "pending_jobs": count(Job, Job.moderation_status == "pending"),
-        "active_jobs": count(Job, Job.is_active == True),  # noqa: E712
+        "active_jobs": count(Job, Job.is_active == True,  # noqa: E712
+                             or_(Job.moderation_status == "approved",
+                                 Job.moderation_status.is_(None))),
         "total_applications": count(Application),
     }
 
@@ -278,20 +280,66 @@ def list_jobs(q: Optional[str] = None,
     return out
 
 
-@router.post("/jobs/{job_id}/approve")
-def approve_job(job_id: int, admin: User = Depends(require_role("admin")),
-                db: Session = Depends(get_db)):
+def _claim_moderation(job_id: int, new_status: str, reason: str,
+                      db: Session) -> Job:
+    """Atomically move a job to approved/rejected (M1), mirroring the
+    verification-review claim: the UPDATE only lands if the status is
+    still the one we read, so concurrent approve+reject has exactly one
+    winner and the loser gets a clean 409 (404 if deleted meanwhile)."""
     job = db.get(Job, job_id)
     if not job:
         raise HTTPException(404, "Job not found")
-    if (job.moderation_status or "approved") == "approved":
-        return {"ok": True, "moderation_status": "approved"}
-    job.moderation_status = "approved"
-    job.rejection_reason = ""
-    notify(db, job.employer_id, "Job published",
-           f"Your job '{job.title}' was approved and is now live for students.", "job")
-    audit(db, admin, "job_approved", "job", job.id, job.title)
-    db.commit()
+    current = job.moderation_status  # may be None for legacy rows
+    if (current or "approved") == new_status:
+        return job, False  # idempotent: already there, no re-notify
+    cond = (Job.moderation_status.is_(None) if current is None
+            else Job.moderation_status == current)
+    result = db.execute(
+        update(Job).where(Job.id == job_id, cond)
+        .values(moderation_status=new_status, rejection_reason=reason)
+    )
+    if result.rowcount == 0:
+        db.rollback()
+        fresh = db.get(Job, job_id)
+        if not fresh:
+            raise HTTPException(404, "Job not found")
+        if (fresh.moderation_status or "approved") == new_status:
+            # Simultaneous same action: the other admin won, this call is
+            # an idempotent success — but only the winner notified/audited.
+            return fresh, False
+        raise HTTPException(
+            409, f"This job was already {fresh.moderation_status or 'approved'} "
+                 f"by another admin action")
+    db.flush()
+    return db.get(Job, job_id), True
+
+
+@router.post("/jobs/{job_id}/approve")
+def approve_job(job_id: int, admin: User = Depends(require_role("admin")),
+                db: Session = Depends(get_db)):
+    before = db.get(Job, job_id)
+    if not before:
+        raise HTTPException(404, "Job not found")
+    job, claimed = _claim_moderation(job_id, "approved", "", db)
+    if claimed:
+        employer = db.get(User, job.employer_id)
+        if job.is_active and not (employer and employer.is_suspended):
+            content = f"Your job '{job.title}' was approved and is now live for students."
+        elif not job.is_active:
+            content = (f"Your job '{job.title}' was approved. It is currently "
+                       f"closed, so students will see it once you reopen it.")
+        else:
+            content = (f"Your job '{job.title}' was approved. It will become "
+                       f"visible to students once your account is reactivated.")
+        notify(db, job.employer_id, "Job published", content, "job")
+        audit(db, admin, "job_approved", "job", job.id, job.title)
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
+            if not db.get(Job, job_id):
+                raise HTTPException(404, "Job not found")
+            raise
     return {"ok": True, "moderation_status": "approved"}
 
 
@@ -299,15 +347,22 @@ def approve_job(job_id: int, admin: User = Depends(require_role("admin")),
 def reject_job(job_id: int, data: AdminJobRejectRequest,
                admin: User = Depends(require_role("admin")),
                db: Session = Depends(get_db)):
-    job = db.get(Job, job_id)
-    if not job:
+    before = db.get(Job, job_id)
+    if not before:
         raise HTTPException(404, "Job not found")
-    job.moderation_status = "rejected"
-    job.rejection_reason = data.reason.strip()
-    notify(db, job.employer_id, "Job not approved",
-           f"Your job '{job.title}' was not approved. Reason: {job.rejection_reason}", "job")
-    audit(db, admin, "job_rejected", "job", job.id, f"{job.title} — {job.rejection_reason}")
-    db.commit()
+    reason = data.reason.strip()
+    job, claimed = _claim_moderation(job_id, "rejected", reason, db)
+    if claimed:
+        notify(db, job.employer_id, "Job not approved",
+               f"Your job '{job.title}' was not approved. Reason: {reason}", "job")
+        audit(db, admin, "job_rejected", "job", job.id, f"{job.title} — {reason}")
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
+            if not db.get(Job, job_id):
+                raise HTTPException(404, "Job not found")
+            raise
     return {"ok": True, "moderation_status": "rejected"}
 
 

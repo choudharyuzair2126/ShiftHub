@@ -22,6 +22,7 @@ from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ..cities import validate_address
 from ..config import get_settings
 from ..database import get_db
 from ..deps import get_current_user
@@ -146,6 +147,10 @@ async def submit(
             raise HTTPException(400, "Business type is required")
         if not address.strip():
             raise HTTPException(400, "Business address is required")
+        try:
+            address = validate_address(address)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
         if len(photos) < MIN_BUSINESS_PHOTOS:
             raise HTTPException(400, f"Please upload at least {MIN_BUSINESS_PHOTOS} photos of your business (shop front, inside, counter/menu)")
         if len(photos) > MAX_BUSINESS_PHOTOS:

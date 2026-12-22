@@ -7,6 +7,7 @@ case-insensitive and returns the canonical spelling; a close miss gets a
 """
 import difflib
 import re
+from datetime import datetime, timedelta
 
 CITIES = [
     "Karachi", "Lahore", "Faisalabad", "Rawalpindi", "Gujranwala", "Peshawar",
@@ -45,6 +46,45 @@ CITIES = [
     "Donga Bonga", "Sillanwali", "Shahpur", "Bhera", "Kot Momin",
     "Malakwal", "Phalia", "Pind Dadan Khan", "Talagang", "Lawa", "Kallar Kahar",
     "Choa Saidan Shah", "Jand", "Pindi Gheb", "Hasan Abdal", "Fatehjang",
+    "Khushab", "Shorkot", "Farooqabad", "Kala Shah Kaku", "Joharabad",
+    "Dijkot", "Lalian", "Bhowana", "Dera Allah Yar", "Usta Muhammad",
+    "Taunsa Sharif", "Quaidabad", "Noorpur Thal", "Kotli Loharan",
+    "Warburton", "Safdarabad", "Sangla", "Mandi Warburton", "Chak Jhumra",
+    "Khurrianwala", "Satiana", "Mamu Kanjan", "Garh Maharaja", "Ahmadpur Sial",
+    "Kot Sultan", "Fatehpur", "Karor Lal Esan", "Chowk Azam", "Dunyapur",
+    "Kehror Pakka", "Mailsi", "Jalla Araeen", "Vehari", "Burewala",
+    "Gaggo Mandi", "Arifwala", "Qaboola", "Pakpattan", "Malka Hans",
+    "Noor Shah", "Kassowal", "Harappa", "Chichawatni", "Ghaziabad",
+    "Mian Channu", "Tulamba", "Khanewal", "Kabirwala", "Abdul Hakim",
+    "Shorkot Cantt", "Toba Tek Singh", "Pir Mahal", "Kamalia", "Rajana",
+    "Samundri", "Tandlianwala", "Jaranwala", "Khurrianwala", "Dijkot",
+    "Sargodha", "Bhalwal", "Kot Momin", "Sillanwali", "Shahpur Saddar",
+    "Sahiwal Sargodha", "Farooqa", "Jhawarian", "Mid Ranjha", "Bhera",
+    "Malakwal", "Phalia", "Mandi Bahauddin", "Kuthiala Sheikhan",
+    "Chakwal", "Talagang", "Choa Saidan Shah", "Kallar Kahar", "Buchal Kalan",
+    "Attock", "Hasan Abdal", "Fateh Jang", "Jand", "Pindi Gheb", "Hazro",
+    "Kamra", "Basala", "Gondal", "Taxila", "Wah", "Havelian", "Haripur",
+    "Mansehra", "Balakot", "Oghi", "Shinkiari", "Battagram", "Allai",
+    "Swabi", "Topi", "Zaida", "Charsadda", "Tangi", "Shabqadar", "Nowshera",
+    "Pabbi", "Risalpur", "Mardan", "Takht Bhai", "Katlang", "Rustam",
+    "Bannu", "Domel", "Kakki", "Lakki Marwat", "Serai Naurang", "Tank",
+    "Dera Ismail Khan", "Paharpur", "Kulachi", "Paroa", "Hangu", "Thall",
+    "Kohat", "Lachi", "Karak", "Banda Daud Shah", "Takht-e-Nasrati",
+    "Kandhkot", "Kashmore", "Tangwani", "Thul", "Garhi Khairo", "Ratodero",
+    "Dokri", "Bakrani", "Warah", "Qambar", "Shahdadkot", "Miro Khan",
+    "Dadu", "Mehar", "Khairpur Nathan Shah", "Johi", "Sehwan Sharif",
+    "Bhan Syedabad", "Kotri", "Jamshoro", "Hala", "Matiari", "Saeedabad",
+    "Tando Adam", "Shahdadpur", "Sanghar", "Khipro", "Tando Allahyar",
+    "Chamber", "Mirpur Khas", "Digri", "Jhuddo", "Naukot", "Umerkot",
+    "Kunri", "Samaro", "Badin", "Matli", "Talhar", "Tando Bago", "Golarchi",
+    "Thatta", "Makli", "Sujawal", "Mirpur Bathoro", "Jati", "Keti Bandar",
+    "Gharo", "Dhabeji", "Bin Qasim", "Malir", "Korangi", "Landhi",
+    "Hub Chowki", "Windar", "Uthal", "Bela", "Ormara", "Pasni", "Jiwani",
+    "Turbat", "Tump", "Mand", "Panjgur", "Washuk", "Kharan", "Nushki",
+    "Dalbandin", "Chagai", "Nokundi", "Quetta", "Pishin", "Killa Abdullah",
+    "Chaman", "Killa Saifullah", "Zhob", "Sherani", "Loralai", "Duki",
+    "Barkhan", "Musakhel", "Sibi", "Harnai", "Ziarat", "Mastung", "Kalat",
+    "Surab", "Khuzdar", "Wadh", "Awaran", "Lasbela", "Sonmiani",
 ]
 # de-duplicate, keep order
 CITIES = list(dict.fromkeys(CITIES))
@@ -57,17 +97,169 @@ _LOOKUP.update({
 })
 
 
-def validate_city(value: str) -> str:
-    """Return canonical city name or raise ValueError."""
-    v = " ".join((value or "").strip().split())
-    if not v:
-        raise ValueError("City is required")
+_CITY_SUFFIXES = {"cantt", "cantonment", "district", "city", "south", "north",
+                  "east", "west", "sadar", "tehsil"}
+_CANONICAL_CITY_RE = re.compile(r"^[A-Za-z][A-Za-z '\-]*$")
+
+
+def _normalize_city(value: str) -> str:
+    return " ".join((value or "").strip().split())
+
+
+def _strip_city_suffixes(value: str) -> str:
+    parts = _normalize_city(value).lower().split()
+    while len(parts) > 1 and parts[-1] in _CITY_SUFFIXES:
+        parts.pop()
+    return " ".join(parts)
+
+
+def _listed_city(value: str):
+    """Manual-list lookup, including trailing qualifier variants."""
+    v = _normalize_city(value)
     hit = _LOOKUP.get(v.lower())
     if hit:
         return hit
-    close = difflib.get_close_matches(v.lower(), list(_LOOKUP), n=1, cutoff=0.75)
+    parts = v.lower().split()
+    while len(parts) > 1 and parts[-1] in _CITY_SUFFIXES:
+        parts.pop()
+        hit = _LOOKUP.get(" ".join(parts))
+        if hit:
+            return hit
+    return None
+
+
+def _city_error(value: str, verified: bool = False) -> ValueError:
+    close = difflib.get_close_matches(value.lower(), list(_LOOKUP), n=1, cutoff=0.75)
     hint = f" Did you mean {_LOOKUP[close[0]]}?" if close else ""
-    raise ValueError(f"'{v}' is not a recognized city in Pakistan.{hint} Please enter a real city name.")
+    if verified:
+        return ValueError(
+            f"'{value}' could not be verified as a city in Pakistan.{hint} "
+            "Please check the spelling or enter a nearby well-known city.")
+    return ValueError(
+        f"'{value}' is not a recognized city in Pakistan.{hint} "
+        "Please enter a real city name.")
+
+
+def validate_city_fast(value: str) -> str:
+    """Fast, event-loop-safe city validation for Pydantic schemas.
+
+    Listed cities are canonicalized and obvious gibberish is rejected.
+    A plausible city missing from the manual list passes through in
+    normalized form; the endpoint MUST then call validate_city() (the
+    full AI-backed check) from a sync endpoint/threadpool before storing
+    it. This function itself never calls AI or touches the database.
+    """
+    v = _normalize_city(value)
+    if not v:
+        raise ValueError("City is required")
+    hit = _listed_city(v)
+    if hit:
+        return hit
+    if _looks_like_gibberish(v):
+        raise _city_error(v)
+    return v
+
+
+def validate_city(value: str) -> str:
+    """Full city validation, including the potentially slow AI fallback.
+
+    Call only from sync endpoints (FastAPI threadpool) or explicitly via
+    run_in_threadpool from async endpoints — never from a schema
+    validator, which runs on the event loop.
+    """
+    v = validate_city_fast(value)
+    hit = _listed_city(v)
+    if hit:
+        return hit
+    canonical = _ai_verified_city(v)
+    if canonical:
+        return canonical
+    raise _city_error(v, verified=True)
+
+
+def _looks_like_gibberish(v: str) -> bool:
+    letters = "".join(re.findall(r"[A-Za-z]", v)).lower()
+    if len(letters) < 3:
+        return True
+    if any(m in letters for m in _KEYBOARD_MASH):
+        return True
+    if re.search(r"(.)\1{3,}", letters):
+        return True
+    if not any(c in _VOWELS for c in letters):
+        return True
+    if re.search(r"[^aeiou]{7,}", letters):
+        return True
+    return False
+
+
+def _ai_verified_city(v: str):
+    """AI fallback for cities missing from the manual list.
+
+    Cached in city_checks: negative verdicts are re-checked after
+    30 days and positive verdicts after 180 days, so one AI mistake is
+    not permanent. Returns canonical spelling or None.
+    """
+    key = _strip_city_suffixes(v)
+    stale = None
+    try:
+        from .database import SessionLocal
+        from .models import CityCheck
+        db = SessionLocal()
+        try:
+            row = db.query(CityCheck).filter(CityCheck.name_lower == key).first()
+            if row is not None:
+                ttl = timedelta(days=180 if row.is_real else 30)
+                created = row.created_at or datetime.min
+                if datetime.utcnow() - created < ttl:
+                    return row.canonical if row.is_real and row.canonical else None
+                stale = (bool(row.is_real), row.canonical or "")
+        finally:
+            db.close()
+    except Exception:
+        pass  # cache is an optimization, never a blocker
+
+    try:
+        from .services.ai_service import check_city_with_ai
+        result = check_city_with_ai(v)
+    except Exception:
+        result = None
+    if result is None:
+        # AI unavailable: do not cache. A stale positive verdict is safer
+        # for availability than locking a real town out during an outage;
+        # stale negatives / no cache still fail closed.
+        return stale[1] if stale and stale[0] and stale[1] else None
+
+    is_real, canonical = result
+    canonical = _normalize_city(canonical or "")[:80]
+    if is_real and canonical and _CANONICAL_CITY_RE.fullmatch(canonical):
+        ratio = difflib.SequenceMatcher(None, key, canonical.lower()).ratio()
+        if ratio < 0.55:
+            is_real, canonical = False, ""
+    else:
+        is_real, canonical = False, ""
+
+    try:
+        from .database import SessionLocal
+        from .models import CityCheck
+        db = SessionLocal()
+        try:
+            row = db.query(CityCheck).filter(CityCheck.name_lower == key).first()
+            if row is None:
+                db.add(CityCheck(name_lower=key, is_real=is_real,
+                                 canonical=canonical,
+                                 created_at=datetime.utcnow()))
+            else:
+                row.is_real = is_real
+                row.canonical = canonical
+                row.created_at = datetime.utcnow()
+            db.commit()
+        except Exception:
+            db.rollback()  # concurrent insert won; its verdict stands
+        finally:
+            db.close()
+    except Exception:
+        pass
+    return canonical if is_real else None
 
 
 _KEYBOARD_MASH = ("qwerty", "asdf", "zxcv", "qwer", "asdfgh", "zxcvbn", "poiuy", "lkjhg", "mnbvc")
@@ -75,21 +267,65 @@ _VOWELS = set("aeiou")
 _OK_SHORT = {"st", "rd", "blk", "no", "nr", "opp", "main", "gt", "nh", "fc", "dc"}
 
 
+def looks_gibberish(text: str) -> bool:
+    """Light random-alphabet check shared by address/title validation."""
+    words = re.findall(r"[A-Za-z]+", text or "")
+    letters = "".join(words).lower()
+    if not letters:
+        return True
+    if any(m in letters for m in _KEYBOARD_MASH):
+        return True
+    if re.search(r"(.)\1{3,}", letters):
+        return True
+    if any(w in ("lorem", "ipsum", "dolor") for w in (x.lower() for x in words)):
+        return True
+    # Punctuation mash: a.s.d.f.g.h -> run of single-letter words.
+    run = 0
+    for w in words:
+        run = run + 1 if len(w) == 1 else 0
+        if run >= 3:
+            return True
+    # Repeated same word: "banana banana street".
+    lowered = [w.lower() for w in words]
+    for a, b in zip(lowered, lowered[1:]):
+        if a == b and len(a) >= 3:
+            return True
+    return False
+
+
+def validate_title(value: str) -> str:
+    """Light gibberish check for job titles (M4)."""
+    v = " ".join((value or "").strip().split())
+    if not v:
+        raise ValueError("Title is required")
+    words = re.findall(r"[A-Za-z]+", v)
+    if looks_gibberish(v):
+        raise ValueError("Please enter a real job title — random letters are not accepted.")
+    for w in words:
+        wl = w.lower()
+        if len(wl) >= 5 and not any(c in _VOWELS for c in wl):
+            raise ValueError("Please enter a real job title — random letters are not accepted.")
+    return v
+
+
 def validate_address(value: str) -> str:
     """Reject random-alphabet addresses. Empty stays empty (optional field)."""
     v = " ".join((value or "").strip().split())
     if not v:
         return ""
-    words = re.findall(r"[A-Za-z]+", v)
-    letters = "".join(words).lower()
     def bad():
         raise ValueError("Please enter a real address (e.g. 'Main Bazaar Road, near Jamia Masjid') — random letters are not accepted.")
-    if len(v) < 8 or len(words) < 2 or len(letters) < 6:
+    # Rural chak addresses: "Chak 45/10-R", "Chak 12, near school".
+    if re.match(r"(?i)chak\s+\d+(\s*/\s*\d+)?(\s*-\s*[a-z])?\b", v):
+        rest = re.sub(r"(?i)^chak\s+\d+(\s*/\s*\d+)?(\s*-\s*[a-z])?", "", v).strip(" ,-")
+        if not rest or not looks_gibberish(rest):
+            return v
         bad()
-    low = v.lower()
-    if any(m in low.replace(" ", "") for m in _KEYBOARD_MASH):
+    words = re.findall(r"[A-Za-z]+", v)
+    letters = "".join(words).lower()
+    if len(words) < 2 or len(letters) < 5:
         bad()
-    if re.search(r"(.)\1{3,}", letters):
+    if looks_gibberish(v):
         bad()
     vowel_ratio = sum(1 for c in letters if c in _VOWELS) / max(len(letters), 1)
     if vowel_ratio < 0.18:

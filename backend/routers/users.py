@@ -9,6 +9,7 @@ from ..config import get_settings
 from ..database import get_db
 from ..deps import get_current_user
 from ..models import Application, Job, Notification, User
+from ..cities import validate_city
 from ..ratelimit import rate_limit
 from ..schemas import UserOut, UserUpdate
 from ..serializers import user_out
@@ -54,9 +55,15 @@ def my_resume_file(u: User = Depends(get_current_user)):
     )
 
 
-@router.patch("/me", response_model=UserOut)
+@router.patch("/me", response_model=UserOut,
+              dependencies=[Depends(rate_limit("profile-update", 30, per_user=True))])
 def update(data: UserUpdate, u: User = Depends(get_current_user), db: Session = Depends(get_db)):
     changes = data.model_dump(exclude_none=True)
+    if changes.get("city") and str(changes["city"]).strip():
+        try:
+            changes["city"] = validate_city(str(changes["city"]))
+        except ValueError as e:
+            raise HTTPException(422, str(e))
     # H1: the verified badge belongs to the identity the admin approved.
     # Renaming yourself/your company after verification drops the badge
     # (re-verification required); pending requests are unaffected because
@@ -134,6 +141,14 @@ async def upload_resume_endpoint(
             text = extract_text_from_file(file_bytes, file.filename)
             return parse_resume_text(text) if text else {}
         extracted = await run_in_threadpool(_extract_and_parse)
+        if extracted and extracted.get("city"):
+            # Full AI-backed check off the event loop; invalid extracted
+            # city is dropped rather than written.
+            try:
+                extracted["city"] = await run_in_threadpool(
+                    validate_city, str(extracted["city"]))
+            except ValueError:
+                extracted.pop("city", None)
         if extracted:
             old_full_name = u.full_name
             for field in ("full_name", "phone", "city", "education",

@@ -225,6 +225,16 @@ function bindForms() {
       if (btn) { btn.disabled = true; btn.textContent = loadingText[form.dataset.form] || "Please wait…"; }
       const fd = new FormData(form);
       const data = Object.fromEntries(fd);
+      if (form.dataset.form === "register") {
+        data.city = (data.city || "").trim();
+        if (!data.city) {
+          toast.error("Please enter your city.");
+          form.dataset.submitting = "";
+          if (btn) { btn.disabled = false; btn.textContent = originalText; }
+          form.querySelector('[name="city"]')?.focus();
+          return;
+        }
+      }
       try {
         if (form.dataset.form === "login") {
           const u = await authVM.login({ email: data.email, password: data.password });

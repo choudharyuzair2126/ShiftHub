@@ -3,13 +3,14 @@ from datetime import datetime, timedelta
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import update
+from sqlalchemy import func, or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ..cities import validate_city
 from ..database import get_db
 from ..deps import get_current_user, optional_current_user, require_role
-from ..models import Application, Job, User
+from ..models import Application, Job, Notification, User
 from ..ratelimit import rate_limit
 from ..schemas import JobCreate, JobDraftRequest, JobDraftResponse, JobOut
 from ..services.ai_service import evaluate_match, generate_job_draft
@@ -34,6 +35,13 @@ def _like(value: str) -> str:
     return f"%{escaped}%"
 
 
+def published_condition():
+    """ONE definition of published (L6): approved, with legacy NULL rows
+    (pre-moderation) treated as approved everywhere."""
+    return or_(Job.moderation_status == "approved",
+               Job.moderation_status.is_(None))
+
+
 def _visible_jobs(db: Session):
     """Published jobs: active, admin-approved, employer not suspended.
     Pending/rejected jobs are visible only to their employer and admins."""
@@ -41,24 +49,34 @@ def _visible_jobs(db: Session):
         db.query(Job)
         .join(User, Job.employer_id == User.id)
         .filter(Job.is_active == True, User.is_suspended == False,  # noqa: E712
-                Job.moderation_status == "approved")
+                published_condition())
     )
 
 
-@router.get("/public-stats")
+@router.get("/public-stats",
+            dependencies=[Depends(rate_limit("public-stats", 120))])
 def public_stats(db: Session = Depends(get_db)):
-    """Real counts for the home page (no dummy numbers)."""
-    from sqlalchemy import func
+    """Real counts for the home page (no dummy numbers). Counts match what
+    visitors can actually see: email-verified users, and published jobs of
+    non-suspended employers."""
     def count(model, *conds):
         q = db.query(func.count(model.id))
         for c in conds:
             q = q.filter(c)
         return q.scalar() or 0
+    live_jobs = (
+        db.query(func.count(Job.id))
+        .join(User, Job.employer_id == User.id)
+        .filter(Job.is_active == True, User.is_suspended == False,  # noqa: E712
+                published_condition())
+        .scalar() or 0
+    )
     return {
-        "students": count(User, User.role == "student", User.is_suspended == False),  # noqa: E712
-        "employers": count(User, User.role == "employer", User.is_suspended == False),  # noqa: E712
-        "active_jobs": count(Job, Job.is_active == True,  # noqa: E712
-                             Job.moderation_status == "approved"),
+        "students": count(User, User.role == "student",
+                          User.is_suspended == False, User.is_verified == True),  # noqa: E712
+        "employers": count(User, User.role == "employer",
+                           User.is_suspended == False, User.is_verified == True),  # noqa: E712
+        "active_jobs": live_jobs,
     }
 
 
@@ -144,11 +162,17 @@ def my_jobs(
 @router.post("/draft", response_model=JobDraftResponse,
              dependencies=[Depends(rate_limit("job-draft", 20, per_user=True))])
 def create_job_draft(data: JobDraftRequest, user: User = Depends(require_role("employer"))):
+    city = data.city or user.city or ""
+    if city.strip():
+        try:
+            city = validate_city(city)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
     try:
         return generate_job_draft(
             title=data.title,
             pay=data.pay or "",
-            city=data.city or user.city or "",
+            city=city,
             category=data.category or "General",
             job_type=data.job_type or "Part-time",
             shift=data.shift or "",
@@ -208,6 +232,10 @@ def job_match(job_id: int, user: User = Depends(require_role("student")),
              dependencies=[Depends(rate_limit("job-create", 30, per_user=True))])
 def create_job(data: JobCreate, user: User = Depends(require_role("employer")),
                db: Session = Depends(get_db)):
+    try:
+        data.city = validate_city(data.city)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
     if not user.is_verified:
         raise HTTPException(
             403,
@@ -217,8 +245,13 @@ def create_job(data: JobCreate, user: User = Depends(require_role("employer")),
 
     payload = data.model_dump()
     client_request_id = (payload.pop("client_request_id", None) or "").strip() or None
+    not_rejected = or_(Job.moderation_status.is_(None),
+                       Job.moderation_status != "rejected")
 
-    # Idempotency: same submission retried/double-clicked returns the same job.
+    # Idempotency: same submission retried/double-clicked returns the same
+    # job — but never a REJECTED one as if it succeeded (M5). A rejected
+    # job's idempotency key is released so the repost creates a fresh
+    # pending job instead of colliding with the unique constraint.
     if client_request_id:
         existing = (
             db.query(Job)
@@ -226,16 +259,22 @@ def create_job(data: JobCreate, user: User = Depends(require_role("employer")),
                     Job.client_request_id == client_request_id)
             .first()
         )
-        if existing:
+        if existing and (existing.moderation_status or "approved") != "rejected":
             return _enrich(existing)
+        if existing:  # rejected: free the key, fall through to fresh create
+            db.execute(update(Job).where(Job.id == existing.id)
+                       .values(client_request_id=None))
+            db.commit()
 
     # Double-click / retry safety: an identical job posted by the same
     # employer within 15 seconds is treated as the same job, not a copy.
+    # Rejected jobs are excluded so a repost after rejection is fresh.
     recent = (
         db.query(Job)
         .filter(
             Job.employer_id == user.id,
             Job.is_active == True,  # noqa: E712 — a closed job must not swallow a repost
+            not_rejected,
             Job.title == data.title,
             Job.description == data.description,
             Job.city == data.city,
@@ -254,7 +293,9 @@ def create_job(data: JobCreate, user: User = Depends(require_role("employer")),
     try:
         db.commit()
     except IntegrityError:
-        # Lost a race with the same client_request_id: return the winner.
+        # Lost a race with the same client_request_id: return the winner
+        # unless it was rejected, in which case release its key and retry
+        # the create once so the employer gets a fresh pending job.
         db.rollback()
         if client_request_id:
             existing = (
@@ -263,9 +304,50 @@ def create_job(data: JobCreate, user: User = Depends(require_role("employer")),
                         Job.client_request_id == client_request_id)
                 .first()
             )
-            if existing:
+            if existing and (existing.moderation_status or "approved") != "rejected":
                 return _enrich(existing)
+            if existing:
+                db.execute(update(Job).where(Job.id == existing.id)
+                           .values(client_request_id=None))
+                db.commit()
+                j = Job(employer_id=user.id, client_request_id=client_request_id,
+                        moderation_status="pending", rejection_reason="", **payload)
+                db.add(j)
+                db.commit()
+                db.refresh(j)
+                return _enrich(j)
         raise HTTPException(409, "This job was already posted")
+    db.refresh(j)
+    return _enrich(j)
+
+
+@router.post("/{job_id}/resubmit", response_model=JobOut,
+             dependencies=[Depends(rate_limit("job-resubmit", 5, per_user=True))])
+def resubmit_job(job_id: int, user: User = Depends(require_role("employer")),
+                 db: Session = Depends(get_db)):
+    """Send a rejected job back to the admin queue (M5)."""
+    j = db.get(Job, job_id)
+    if not j or j.employer_id != user.id:
+        raise HTTPException(404, "Job not found or unauthorized")
+    claimed = db.execute(
+        update(Job)
+        .where(Job.id == job_id, Job.employer_id == user.id,
+               Job.moderation_status == "rejected")
+        # Keep is_active as-is: resubmitting must not reopen a job the
+        # employer had closed.
+        .values(moderation_status="pending", rejection_reason="")
+    )
+    if claimed.rowcount == 0:
+        db.rollback()
+        db.refresh(j)
+        raise HTTPException(
+            400, f"Only a rejected job can be resubmitted "
+                 f"(this job is {j.moderation_status or 'approved'})")
+    db.add(Notification(
+        user_id=user.id, type="job", title="Job resubmitted",
+        content=f"Your job '{j.title}' was resubmitted and is waiting "
+                f"for admin approval."))
+    db.commit()
     db.refresh(j)
     return _enrich(j)
 

@@ -1,3 +1,4 @@
+import { cityDatalist } from "../core/cities.js";
 import { verificationBadge } from "../viewmodels/verification.vm.js";
 import { jobsVM } from "../viewmodels/jobs.vm.js";
 
@@ -37,7 +38,7 @@ function layout() {
             </div>
             <div class="field" style="margin:0">
               <label>City</label>
-              <input class="input" name="city" placeholder="Sahiwal" value="${escape(state.filters.city)}" />
+              <input class="input" name="city" placeholder="Sahiwal" value="${escape(state.filters.city)}" list="city-suggestions" />${cityDatalist()}
             </div>
             <div class="field" style="margin:0">
               <label>Category</label>
@@ -67,12 +68,13 @@ export function bindJobs() {
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const seq = ++searchSeq;
+    const focusName = document.activeElement?.name || "q"; // restore after re-render
     const fd = new FormData(form);
     state.filters = { q: fd.get("q") || "", city: fd.get("city") || "", category: fd.get("category") || "" };
     state.loading = true;
     state.error = "";
     const root = document.getElementById("view-root");
-    if (root) root.innerHTML = layout();
+    if (root) { root.innerHTML = layout(); bindJobs(); restoreJobsFocus(focusName); }
     try {
       const jobs = await jobsVM.list(state.filters);
       if (seq !== searchSeq) return;
@@ -88,7 +90,9 @@ export function bindJobs() {
         // must not overwrite the dashboard (or wherever the user went).
         const onJobs = window.location.hash.replace(/^#/, "").split("?")[0] === "/jobs";
         const r = document.getElementById("view-root");
-        if (onJobs && r && r.isConnected && form.isConnected) { r.innerHTML = layout(); bindJobs(); }
+        // form was replaced by the skeleton render, so check the new form
+        const currentForm = document.querySelector("[data-filter-form]");
+        if (onJobs && r && r.isConnected && currentForm) { r.innerHTML = layout(); bindJobs(); restoreJobsFocus(focusName); }
       }
     }
   });
@@ -103,7 +107,7 @@ function renderList(jobs) {
 
 function jobCard(j) {
   return `
-  <a href="#/jobs/${j.id}" style="text-decoration:none;color:inherit">
+  <a href="#/jobs/${escape(j.id)}" style="text-decoration:none;color:inherit">
     <div class="card card--hover">
       <div class="card__head">
         <div>
@@ -136,3 +140,8 @@ function renderSkeletons() {
 
 function escape(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;" }[c])); }
 function truncate(s, n) { return s.length > n ? s.slice(0, n) + "…" : s; }
+function restoreJobsFocus(name) {
+  const el = document.querySelector(`[data-filter-form] [name="${name}"]`)
+    || document.querySelector('[data-filter-form] [name="q"]');
+  if (el) { el.focus(); const v = el.value; try { el.setSelectionRange(v.length, v.length); } catch {} }
+}

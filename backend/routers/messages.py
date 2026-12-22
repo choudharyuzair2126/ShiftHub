@@ -47,7 +47,10 @@ def get_messages(app_id: int, limit: int = Query(100, ge=1, le=200),
              dependencies=[Depends(rate_limit("messages", 120, per_user=True))])
 def send_message(app_id: int, data: MessageCreate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     app, job = _verify_access(app_id, user, db)
-    
+    if (job.moderation_status or "approved") == "rejected":
+        raise HTTPException(
+            400, "This job was rejected by admin, so messaging for it is closed")
+
     m = Message(
         application_id=app_id,
         sender_id=user.id,

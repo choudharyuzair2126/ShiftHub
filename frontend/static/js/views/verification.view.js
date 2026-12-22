@@ -17,11 +17,14 @@ export function updateIdentityStat(status) {
   if (el) el.textContent = IDENTITY_LABELS[status] || "Not verified";
 }
 
+let verificationSeq = 0; // stale status responses must not overwrite newer ones
 export async function bindVerificationCard() {
   const mount = document.getElementById("verification-card");
   if (!mount || !session.user) return;
+  const seq = ++verificationSeq;
   try {
     const data = await verificationVM.status();
+    if (seq !== verificationSeq || !mount.isConnected) return; // superseded / navigated away
     session.user.verification_status = data.verification_status;
     updateIdentityStat(data.verification_status);
     mount.innerHTML = cardHTML(data);
@@ -43,7 +46,9 @@ export async function bindVerificationCard() {
       }
     });
   } catch (e) {
-    mount.innerHTML = `<p class="text-danger">Could not load verification status.</p>`;
+    if (seq === verificationSeq && mount.isConnected) {
+      mount.innerHTML = `<p class="text-danger">Could not load verification status.</p>`;
+    }
   }
 }
 
@@ -237,7 +242,7 @@ function studentFields(u) {
 }
 
 function escape(s) {
-  return String(s ?? "").replace(/[&<>"]/g, c => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;",
+  return String(s ?? "").replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   }[c]));
 }

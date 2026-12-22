@@ -18,6 +18,13 @@ export async function jobDetailView(ctx) {
     return `<div class="container section"><div class="empty"><div class="empty__icon">🔍</div><h3>Job not found</h3><p>${escape(e.message)}</p></div></div>`;
   }
 
+  const isOwner = !!(session.user && Number(job.employer_id) === Number(session.user.id));
+  const isAdmin = !!(session.user && session.user.role === "admin");
+  const moderationBanner = (isOwner || isAdmin) && job.moderation_status === "pending"
+    ? `<p class="text-sm mt-2" style="color:var(--accent-600)">⏳ This job is pending admin approval — students cannot see it yet.</p>`
+    : (isOwner || isAdmin) && job.moderation_status === "rejected"
+      ? `<p class="text-sm mt-2" style="color:var(--c-danger)">❌ This job was not approved${job.rejection_reason ? `: ${escape(job.rejection_reason)}` : ""}. Students cannot see it.</p>`
+      : "";
   const loggedIn = !!session.user;
   const verified = !!(session.user && session.user.is_verified);
   const canApply = loggedIn && verified && session.user.role === "student";
@@ -53,9 +60,10 @@ export async function jobDetailView(ctx) {
             <h1 style="margin:.25rem 0">${escape(job.title)}</h1>
             <div class="text-muted">${escape(job.company_name || job.employer_name || "Employer")} · 📍 ${escape(job.city)}</div>
             <div class="mt-2">${verificationBadge(job.employer_verification_status)}</div>
+            ${moderationBanner}
             ${job.employer_verification_status !== "verified" ? `<p class="text-sm" style="color:var(--accent-600)">⚠ This employer is not verified by ShiftHub yet. Apply carefully and do not pay any fee to anyone.</p>` : ""}
           </div>
-          ${score != null ? `<div class="match" style="--p:${score};--sz:78px;font-size:1.05rem">${score}</div>` : ""}
+          ${score != null ? `<div class="match" style="--p:${escape(score)};--sz:78px;font-size:1.05rem">${escape(score)}</div>` : ""}
         </div>
 
         <div class="grid grid--3 mt-6" style="gap:.75rem">

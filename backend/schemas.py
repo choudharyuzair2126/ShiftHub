@@ -1,23 +1,83 @@
+import re
 from datetime import datetime
 from typing import List, Optional
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
-from .cities import validate_address, validate_city
+from .cities import validate_address, validate_city_fast, validate_title
 
 
 def _city_optional(v):
-    """Empty city is allowed on profile forms; a filled one must be real."""
+    """Fast schema check only: listed/gibberish handled here; a plausible
+    unknown city passes through and the endpoint runs the full AI-backed
+    validate_city() in a threadpool (never block the event loop)."""
     if v is None or (isinstance(v, str) and not v.strip()):
         return v
-    return validate_city(v)
+    return validate_city_fast(v)
 
 
 def _city_required(v):
-    return validate_city(v)
+    return validate_city_fast(v)
 
 
 def _address_checked(v):
     return validate_address(v or "")
+
+
+JOB_CATEGORIES = ["General", "Cafe", "Restaurant", "Retail", "Tutoring",
+                  "Delivery", "Office", "Events"]
+JOB_TYPES = ["Part-time", "Full-time", "Internship", "Gig"]
+
+
+def _category_checked(v):
+    if v is None or (isinstance(v, str) and not v.strip()):
+        return "General"
+    for c in JOB_CATEGORIES:
+        if c.lower() == str(v).strip().lower():
+            return c
+    raise ValueError(f"Category must be one of: {', '.join(JOB_CATEGORIES)}")
+
+
+def _job_type_checked(v):
+    if v is None or (isinstance(v, str) and not v.strip()):
+        return "Part-time"
+    for t in JOB_TYPES:
+        if t.lower() == str(v).strip().lower():
+            return t
+    raise ValueError(f"Job type must be one of: {', '.join(JOB_TYPES)}")
+
+
+_PAY_RE = re.compile(
+    r"^(negotiable|"
+    r"(rs\.?|pkr)?\s*\d[\d,]*\s*(-\s*(rs\.?|pkr)?\s*\d[\d,]*)?\s*"
+    r"(/\s*(hr|hour|day|week|month)|per\s+(hour|day|week|month))?)$",
+    re.IGNORECASE,
+)
+
+
+def _pay_checked(v):
+    if v is None or (isinstance(v, str) and not v.strip()):
+        return ""
+    v = " ".join(str(v).strip().split())
+    if not _PAY_RE.match(v):
+        raise ValueError("Pay must look like 'Rs 300/hr', 'Rs 1500/day', "
+                         "'Rs 40000/month' or 'Negotiable'")
+    if v.lower() != "negotiable":
+        amounts = [int(a.replace(",", "")) for a in re.findall(r"\d[\d,]*", v)]
+        low = v.lower()
+        if "/hr" in low or "per hour" in low or "hour" in low:
+            maximum = 10000
+        elif "/day" in low or "per day" in low:
+            maximum = 50000
+        elif "/week" in low or "per week" in low:
+            maximum = 100000
+        else:  # /month or unitless
+            maximum = 200000
+        if (not amounts or any(a < 50 or a > maximum for a in amounts)
+                or (len(amounts) == 2 and amounts[0] > amounts[1])):
+            raise ValueError(
+                "Pay amount looks unrealistic — enter a real amount like "
+                "'Rs 300/hr' or 'Rs 40000/month'")
+    return v
 
 
 def _non_empty(v):
@@ -58,11 +118,11 @@ class UserRegister(BaseModel):
     password: str = Field(min_length=8)
     full_name: str = Field(min_length=1, max_length=120)
     role: str = "student"
-    city: Optional[str] = Field(default="", max_length=80)
+    city: str = Field(min_length=1, max_length=80)
     company_name: Optional[str] = Field(default="", max_length=120)
 
     _check_name = field_validator("full_name")(_non_empty)
-    _check_city = field_validator("city")(_city_optional)
+    _check_city = field_validator("city")(_city_required)
 
 class UserLogin(BaseModel):
     email: EmailStr
@@ -135,9 +195,13 @@ class JobCreate(BaseModel):
     # same submission returns the same job instead of creating a copy.
     client_request_id: Optional[str] = Field(default=None, max_length=64)
 
-    _check_required = field_validator("title", "description")(_non_empty)
+    _check_required = field_validator("description")(_non_empty)
+    _check_title = field_validator("title")(validate_title)
     _check_city = field_validator("city")(_city_required)
     _check_address = field_validator("address")(_address_checked)
+    _check_category = field_validator("category")(_category_checked)
+    _check_job_type = field_validator("job_type")(_job_type_checked)
+    _check_pay = field_validator("pay")(_pay_checked)
     _check_skills = field_validator("required_skills")(_clean_skills)
 
 class JobDraftRequest(BaseModel):
@@ -148,6 +212,13 @@ class JobDraftRequest(BaseModel):
     job_type: Optional[str] = Field(default="Part-time", max_length=40)
     shift: Optional[str] = Field(default="", max_length=60)
     address: Optional[str] = Field(default="", max_length=200)
+
+    _check_title = field_validator("title")(validate_title)
+    _check_city = field_validator("city")(_city_optional)
+    _check_address = field_validator("address")(_address_checked)
+    _check_category = field_validator("category")(_category_checked)
+    _check_job_type = field_validator("job_type")(_job_type_checked)
+    _check_pay = field_validator("pay")(_pay_checked)
 
 class JobDraftResponse(BaseModel):
     title: str

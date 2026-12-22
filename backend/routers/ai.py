@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from ..database import get_db
+from sqlalchemy import or_
 from ..models import Job, User
 from ..ratelimit import rate_limit
 from ..schemas import ChatRequest
@@ -15,7 +16,11 @@ def chat(data: ChatRequest, db: Session = Depends(get_db)):
     jobs = (
         db.query(Job)
         .join(User, Job.employer_id == User.id)
-        .filter(Job.is_active == True, User.is_suspended == False)  # noqa: E712
+        .filter(Job.is_active == True, User.is_suspended == False,  # noqa: E712
+                # Moderation: never leak pending/rejected jobs (H1);
+                # legacy NULL counts as approved (one published definition).
+                or_(Job.moderation_status == "approved",
+                    Job.moderation_status.is_(None)))
         .limit(15)
         .all()
     )

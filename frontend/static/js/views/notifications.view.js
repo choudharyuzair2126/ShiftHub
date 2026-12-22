@@ -52,6 +52,7 @@ export function updateNotificationBadge(unreadCount) {
 }
 
 let documentListenerBound = false;
+let notifSeq = 0;
 export function bindNotificationEvents() {
   const bell = document.getElementById("notif-bell");
   const panel = document.getElementById("notif-panel");
@@ -65,8 +66,10 @@ export function bindNotificationEvents() {
     const isHidden = panel.classList.contains("hidden");
     
     panel.classList.toggle("hidden");
+    const seq = ++notifSeq; // stale fetch must not repaint a reopened panel
 
     if (isHidden) {
+      list.innerHTML = `<div class="text-center text-muted text-sm" style="padding:1rem">Loading…</div>`;
       // Keep the panel inside the viewport on small phones (bell is not at
       // the right edge because Sign out sits beside it).
       panel.style.right = "0px";
@@ -78,11 +81,12 @@ export function bindNotificationEvents() {
       }
       try {
         const notifs = await api.get("/api/notifications");
+        if (seq !== notifSeq || panel.classList.contains("hidden")) return;
         if (notifs.length === 0) {
           list.innerHTML = `<div class="text-center text-muted text-sm" style="padding:1rem">No notifications yet.</div>`;
         } else {
           list.innerHTML = notifs.map(n => `
-            <div data-notif-id="${n.id}" data-app-id="${n.application_id || ''}" data-type="${n.type || 'info'}" data-is-read="${n.is_read}" 
+            <div data-notif-id="${escape(n.id)}" data-app-id="${escape(n.application_id || '')}" data-type="${escape(n.type || 'info')}" data-is-read="${escape(n.is_read)}" 
                  style="padding:.75rem;border-bottom:1px solid var(--c-border);font-size:.85rem;background:${n.is_read ? 'transparent' : 'rgba(99, 102, 241, 0.15)'}; border-radius:6px; margin-bottom:4px; cursor:pointer;">
               <div style="font-weight:600;color:var(--c-text)">${escape(n.title)}</div>
               <div style="color:var(--c-text-soft);margin-top:.2rem">${escape(n.content)}</div>
@@ -120,7 +124,9 @@ export function bindNotificationEvents() {
           });
         }
       } catch (err) {
-        list.innerHTML = `<div class="text-center text-danger text-sm" style="padding:1rem">Failed to load.</div>`;
+        if (seq === notifSeq && !panel.classList.contains("hidden")) {
+          list.innerHTML = `<div class="text-center text-danger text-sm" style="padding:1rem">Failed to load.</div>`;
+        }
       }
     }
   });

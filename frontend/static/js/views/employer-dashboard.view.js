@@ -69,11 +69,15 @@ export async function employerDashboardView(ctx) {
                 ${j.shift ? `<span>⏰ ${escape(j.shift)}</span>` : ""}
               </div>
               <div class="flex gap-2 mt-4" style="flex-wrap: wrap;">
-                <button class="btn btn--soft btn--sm" data-view-apps="${j.id}">View applicants</button>
-                <button class="btn btn--ghost btn--sm" data-toggle-job="${j.id}">
-                  ${j.is_active ? "Close Job" : "Reopen Job"}
-                </button>
-                <button class="btn btn--ghost btn--sm" data-del-job="${j.id}">Delete</button>
+                ${j.moderation_status === "rejected"
+                  ? `<button class="btn btn--primary btn--sm" data-resubmit-job="${escape(j.id)}">Resubmit for approval</button>`
+                  : j.moderation_status === "pending"
+                    ? ""
+                    : `<button class="btn btn--soft btn--sm" data-view-apps="${escape(j.id)}">View applicants</button>
+                       <button class="btn btn--ghost btn--sm" data-toggle-job="${escape(j.id)}">
+                         ${j.is_active ? "Close Job" : "Reopen Job"}
+                       </button>`}
+                <button class="btn btn--ghost btn--sm" data-del-job="${escape(j.id)}">Delete</button>
               </div>
             </div>`).join("")}
         </div>` : `<div class="empty"><div class="empty__icon">📢</div><h3>No jobs yet</h3><p>Post your first job to start receiving applications.</p></div>`}
@@ -111,6 +115,22 @@ function bind(jobs) {
     try {
       await jobsVM.toggleStatus(Number(b.dataset.toggleJob));
       toast.success("Job status updated");
+      window.dispatchEvent(new Event("hashchange"));
+    } catch (e) {
+      toast.error(e.message);
+      rowBtns.forEach(x => { x.disabled = false; });
+      b.textContent = original;
+    }
+  }));
+
+  document.querySelectorAll("[data-resubmit-job]").forEach(b => b.addEventListener("click", async () => {
+    if (b.disabled) return;
+    const rowBtns = b.closest(".flex")?.querySelectorAll("button") || [b];
+    rowBtns.forEach(x => { x.disabled = true; });
+    const original = b.textContent; b.textContent = "Resubmitting…";
+    try {
+      await jobsVM.resubmit(Number(b.dataset.resubmitJob));
+      toast.success("Job resubmitted — it will go live after admin approval.");
       window.dispatchEvent(new Event("hashchange"));
     } catch (e) {
       toast.error(e.message);
@@ -158,7 +178,7 @@ function openPostModal() {
           </div>
           
           <div class="grid grid--2" style="gap:.75rem">
-            <div class="field"><label>City</label><input class="input" name="city" required maxlength="80" value="${escape(session.user?.city || "")}" list="city-suggestions" />${cityDatalist()}</div>
+            <div class="field"><label>City</label><input class="input" name="city" required maxlength="80" value="${escape(session.user?.city || "")}" list="city-suggestions" />${cityDatalist()}<div class="text-xs text-muted mt-1">Enter a real city name — cities not in the list are AI-verified and may take a few seconds</div></div>
             <div class="field"><label>Category</label>
               <select class="select" name="category">
                 ${["General","Cafe","Restaurant","Retail","Tutoring","Delivery","Office","Events"].map(c => `<option>${c}</option>`).join("")}
@@ -218,6 +238,16 @@ function openPostModal() {
     aiBtn.disabled = true;
     aiBtn.textContent = "✨ Generating...";
 
+    // Snapshot at click time: anything the employer types/selects while
+    // the AI generates must never be overwritten when the draft arrives.
+    const snap = {
+      title: form.querySelector('[name="title"]').value,
+      description: form.querySelector('[name="description"]').value,
+      skills: form.querySelector('[name="required_skills"]').value,
+      pay: form.querySelector('[name="pay"]').value,
+      city: form.querySelector('[name="city"]').value,
+      category: form.querySelector('[name="category"]').value,
+    };
     try {
       const fd = new FormData(form);
       const payload = {
@@ -232,23 +262,37 @@ function openPostModal() {
 
       const draft = await jobsVM.draftJob(payload);
       if (!modalOpen || isPosting || !form.isConnected) return; // closed/submitted meanwhile: no confirm, no overwrite
+      if (form.querySelector('[name="title"]').value !== snap.title) {
+        toast.info("Title changed while generating — AI draft not applied. Run AI Auto-Fill again for the new title.");
+        return;
+      }
 
-      // Populate the form, but never silently overwrite what the employer typed
+      // Populate the form, but never overwrite what the employer typed —
+      // neither before the click (confirm first) nor during generation
+      // (current value differs from the click-time snapshot: leave it).
       const descEl = form.querySelector('[name="description"]');
       const skillsEl = form.querySelector('[name="required_skills"]');
-      const overwrite = !(descEl.value.trim() || skillsEl.value.trim())
-        || confirm("AI Auto-Fill will replace your description and skills. Continue?");
-      if (overwrite || !descEl.value.trim()) descEl.value = draft.description || "";
-      if (overwrite || !skillsEl.value.trim()) skillsEl.value = (draft.required_skills || []).join(", ");
-
+      const payEl = form.querySelector('[name="pay"]');
+      const cityEl = form.querySelector('[name="city"]');
       const categoryEl = form.querySelector('[name="category"]');
-      if (draft.category && (overwrite || categoryEl.value === "General")) categoryEl.value = draft.category;
-      if (draft.pay && !payload.pay) form.querySelector('[name="pay"]').value = draft.pay;
+      const descUntouched = descEl.value === snap.description;
+      const skillsUntouched = skillsEl.value === snap.skills;
+      const prefilled = (descUntouched && descEl.value.trim())
+        || (skillsUntouched && skillsEl.value.trim());
+      const overwrite = !prefilled
+        || confirm("AI Auto-Fill will replace your description and skills. Continue?");
+      if (!overwrite) { toast.info("AI draft not applied."); return; }
+      if (descUntouched && (overwrite || !descEl.value.trim())) descEl.value = draft.description || "";
+      if (skillsUntouched && (overwrite || !skillsEl.value.trim())) skillsEl.value = (draft.required_skills || []).join(", ");
+
+      if (draft.category && categoryEl.value === snap.category
+          && (overwrite || categoryEl.value === "General")) categoryEl.value = draft.category;
+      if (draft.pay && payEl.value === snap.pay && !snap.pay.trim()) payEl.value = draft.pay;
       // Backend falls back to the employer's profile city for the draft;
       // show it in the field so the description never names a hidden city.
-      if (draft.city && !(payload.city || "").trim()) form.querySelector('[name="city"]').value = draft.city;
+      if (draft.city && cityEl.value === snap.city && !snap.city.trim()) cityEl.value = draft.city;
 
-      toast.success("AI has drafted the job details! Review and publish.");
+      toast.success("AI has drafted the job details! Review, then submit for admin approval.");
     } catch (err) {
       if (modalOpen && form.isConnected) toast.error(err.message || "Failed to generate AI draft.");
     } finally {
@@ -263,6 +307,9 @@ function openPostModal() {
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (isPosting) return;          // ignore double click / double Enter
+    const cityInput = form.querySelector('[name="city"]');
+    cityInput.value = cityInput.value.trim();
+    if (!cityInput.value) { toast.error("Please enter the job city."); cityInput.focus(); return; }
     isPosting = true;
 
     const submitBtn = form.querySelector("[data-post-job-btn]");
@@ -298,15 +345,18 @@ function openPostModal() {
 // Applicants & Profile Modals
 // ---------------------------------------------------------------------------
 
+let applicantsSeq = 0;
 async function openApplicants(jobId, jobs) {
+  const seq = ++applicantsSeq; // only the latest click's modal may win
   const job = jobs.find(j => j.id === jobId);
   let apps;
   try {
     apps = await employerVM.applicants(jobId);
   } catch (e) {
-    toast.error(e.message || "Could not load applicants");
+    if (seq === applicantsSeq) toast.error(e.message || "Could not load applicants");
     return;
   }
+  if (seq !== applicantsSeq) return; // a newer applicants request superseded this one
   if (!onDashboard()) return; // navigated away while loading: no modal popup
   const root = document.getElementById("modal-root");
 
@@ -321,7 +371,7 @@ async function openApplicants(jobId, jobs) {
             <div class="text-muted text-sm">${escape(job?.title || "")}</div>
           </div>
           <div class="flex gap-2">
-            <button class="btn btn--primary btn--sm" data-auto-shortlist="${jobId}">✨ Auto-Shortlist Top 10</button>
+            <button class="btn btn--primary btn--sm" data-auto-shortlist="${escape(jobId)}">✨ Auto-Shortlist Top 10</button>
             <button class="btn btn--icon btn--ghost" data-close>✕</button>
           </div>
         </div>
@@ -347,16 +397,16 @@ async function openApplicants(jobId, jobs) {
                         ${a.student_experience ? ` · ⏰ ${escape(a.student_experience)}` : ""}
                       </div>
                     </td>
-                    <td><span class="badge badge--brand">${a.match_score}%</span></td>
+                    <td><span class="badge badge--brand">${escape(a.match_score)}%</span></td>
                     <td>
-                      <select class="select" data-status="${a.id}" style="padding:.35rem .5rem;font-size:.8rem">
+                      <select class="select" data-status="${escape(a.id)}" style="padding:.35rem .5rem;font-size:.8rem">
                         ${["pending","shortlisted","rejected","hired"].map(s => `<option ${s === a.status ? "selected" : ""}>${s}</option>`).join("")}
                       </select>
                     </td>
                     <td>
                       <div class="flex gap-2">
-                        <button class="btn btn--soft btn--sm" data-view-profile="${a.id}">Profile</button>
-                        <button class="btn btn--ghost btn--sm" data-chat="${a.id}" data-name="${escape(a.student_name)}" data-job="${escape(job?.title || "")}">Message</button>
+                        <button class="btn btn--soft btn--sm" data-view-profile="${escape(a.id)}">Profile</button>
+                        <button class="btn btn--ghost btn--sm" data-chat="${escape(a.id)}" data-name="${escape(a.student_name)}" data-job="${escape(job?.title || "")}">Message</button>
                       </div>
                     </td>
                   </tr>`).join("")}
@@ -368,7 +418,7 @@ async function openApplicants(jobId, jobs) {
 
   root.querySelectorAll("[data-close]").forEach(el => el.addEventListener("click", close));
   root.querySelector("[data-modal]").addEventListener("click", e => e.stopPropagation());
-  function close() { root.innerHTML = ""; clearApplicantsCache(); }
+  function close() { applicantsSeq++; root.innerHTML = ""; clearApplicantsCache(); }
 
   root.querySelector("[data-auto-shortlist]")?.addEventListener("click", async (e) => {
     const btn = e.target;
@@ -433,7 +483,7 @@ function openProfileModal(a) {
           <div>
             <h3 style="margin:0">${escape(a.student_name || `Student #${a.student_id}`)}</h3>
             <div class="text-muted text-sm">
-              Applied ${new Date(a.created_at).toLocaleDateString()} · Match ${a.match_score}%
+              Applied ${new Date(a.created_at).toLocaleDateString()} · Match ${escape(a.match_score)}%
             </div>
           </div>
           <button class="btn btn--icon btn--ghost" data-close>✕</button>
@@ -487,8 +537,8 @@ function openProfileModal(a) {
         <h4 class="mt-6 mb-2" style="font-size:.95rem">Resume / CV</h4>
         ${a.student_has_resume
           ? `<div class="flex gap-2" style="flex-wrap:wrap">
-               <button type="button" class="btn btn--primary" data-open-resume="${a.id}" style="display:inline-flex">📄 Open Resume</button>
-               <button type="button" class="btn btn--ghost" data-download-resume="${a.id}" style="display:inline-flex">⬇ Download CV</button>
+               <button type="button" class="btn btn--primary" data-open-resume="${escape(a.id)}" style="display:inline-flex">📄 Open Resume</button>
+               <button type="button" class="btn btn--ghost" data-download-resume="${escape(a.id)}" style="display:inline-flex">⬇ Download CV</button>
              </div>`
           : `<div class="empty" style="padding:1.25rem"><p style="margin:0;font-size:.9rem">This applicant hasn't uploaded a resume yet.</p></div>`}
 
@@ -505,11 +555,15 @@ function openProfileModal(a) {
   // Resume opens through the guarded backend endpoint (employer must own
   // the job this student applied to). No storage link is ever shown.
   async function fetchResume(btn) {
-    btn.disabled = true;
+    // Disable Open AND Download during the fetch: double-clicking both
+    // must not fire two fetches / a tab plus a download.
+    const btns = [root.querySelector("[data-open-resume]"),
+                  root.querySelector("[data-download-resume]")].filter(Boolean);
+    btns.forEach(x => { x.disabled = true; });
     try {
       return await api.blob(`/api/applications/${btn.dataset.openResume || btn.dataset.downloadResume}/resume`);
     } finally {
-      btn.disabled = false;
+      btns.forEach(x => { x.disabled = false; });
     }
   }
   function downloadBlob(blob) {
@@ -540,8 +594,15 @@ function openProfileModal(a) {
         const pdfBlob = blob.type === "application/pdf"
           ? blob : new Blob([blob], { type: "application/pdf" });
         const url = URL.createObjectURL(pdfBlob);
-        if (win) win.location.href = url; else window.open(url, "_blank");
-        setTimeout(() => URL.revokeObjectURL(url), 60000);
+        if (win && !win.closed) {
+          win.location.href = url;
+          setTimeout(() => URL.revokeObjectURL(url), 60000);
+        } else if (window.open(url, "_blank")) {
+          setTimeout(() => URL.revokeObjectURL(url), 60000);
+        } else {
+          URL.revokeObjectURL(url);
+          toast.error("Popup blocked — please allow popups for this site, or use Download CV instead.");
+        }
       } catch (err) {
         if (win) win.close();
         toast.error(err.message || "Could not open the resume");

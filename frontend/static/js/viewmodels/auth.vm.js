@@ -5,7 +5,16 @@ import { User } from "../models/user.model.js";
 
 export const authVM = {
   async register(form) {
-    const res = await api.post("/api/auth/register", form, { auth: false });
+    // 90s: Render cold start + AI city verification can exceed the 60s default.
+    let res;
+    try {
+      res = await api.post("/api/auth/register", form, { auth: false, timeoutMs: 90000 });
+    } catch (err) {
+      if (err && err.code === "timeout") {
+        throw new Error("Registration timed out — your account may already have been created. Try signing in, or check your email for a verification link before registering again.");
+      }
+      throw err;
+    }
     tokenStore.set(res.access_token);
     session.user = User.from(res.user);
     session.token = res.access_token;

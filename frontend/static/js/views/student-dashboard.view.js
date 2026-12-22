@@ -106,18 +106,18 @@ async function loadDashboardData(ctx, seq = dashboardSeq) {
                 ${apps.map(a => `
                   <tr>
                     <td>
-                      <a href="#/jobs/${a.job_id}" style="font-weight:600;color:var(--c-text);text-decoration:none">
+                      <a href="#/jobs/${escape(a.job_id)}" style="font-weight:600;color:var(--c-text);text-decoration:none">
                         ${escape(a.job_title || `Job #${a.job_id}`)}
                       </a>
                       <div class="text-xs text-muted" style="margin-top:.15rem">
                         ${escape(a.company_name || a.employer_name || "—")}${a.job_city ? ` · 📍 ${escape(a.job_city)}` : ""}${a.job_pay ? ` · 💰 ${escape(a.job_pay)}` : ""}
                       </div>
                     </td>
-                    <td><span class="badge badge--brand">${a.match_score}%</span></td>
-                    <td><span class="badge ${a.statusBadge}">${a.status}</span></td>
+                    <td><span class="badge badge--brand">${escape(a.match_score)}%</span></td>
+                    <td><span class="badge ${escape(a.statusBadge)}">${escape(a.status)}</span></td>
                     <td>${new Date(a.created_at).toLocaleDateString()}</td>
                     <td style="text-align:right">
-                      <button class="btn btn--primary btn--sm" data-chat="${a.id}" data-name="${escape(a.company_name || a.employer_name)}" data-job="${escape(a.job_title)}">
+                      <button class="btn btn--primary btn--sm" data-chat="${escape(a.id)}" data-name="${escape(a.company_name || a.employer_name)}" data-job="${escape(a.job_title)}">
                         💬 Message
                       </button>
                     </td>
@@ -165,14 +165,14 @@ async function loadDashboardData(ctx, seq = dashboardSeq) {
         bindProfileAction();
       } else {
         recContainer.innerHTML = recs.slice(0, 6).map(r => `
-          <a href="#/jobs/${r.job.id}" style="text-decoration:none;color:inherit">
+          <a href="#/jobs/${escape(r.job.id)}" style="text-decoration:none;color:inherit">
             <div class="card card--hover" style="display:flex;flex-direction:column;height:100%">
               <div class="card__head">
                 <div>
                   <div class="card__title">${escape(r.job.title)}</div>
                   <div class="text-muted text-sm">${escape(r.job.city)}</div>
                 </div>
-                <div class="match" style="--p:${r.score}">${r.score}</div>
+                <div class="match" style="--p:${escape(r.score)}">${escape(r.score)}</div>
               </div>
               
               ${r.job.match_reason ? `
@@ -244,7 +244,7 @@ function openProfile(preserved = {}) {
 
         <form data-profile-form>
           <div class="field"><label>Full name</label><input class="input" name="full_name" maxlength="120" value="${escape(u.full_name)}" /></div>
-          <div class="field"><label>City</label><input class="input" name="city" maxlength="80" value="${escape(u.city || "")}" list="city-suggestions" />${cityDatalist()}</div>
+          <div class="field"><label>City</label><input class="input" name="city" required maxlength="80" value="${escape(u.city || "")}" list="city-suggestions" />${cityDatalist()}<div class="text-xs text-muted mt-1">Enter a real city name — cities not in the list are AI-verified and may take a few seconds</div></div>
           <div class="field"><label>Phone</label><input class="input" name="phone" maxlength="30" value="${escape(u.phone || "")}" /></div>
           <div class="field"><label>Latest Education / Degree</label><input class="input" name="education" maxlength="255" value="${escape(u.education || "")}" placeholder="e.g. BS Computer Science" /></div>
           <div class="field"><label>Total Experience</label><input class="input" name="experience" maxlength="255" value="${escape(u.experience || "")}" placeholder="e.g. 2 years" /></div>
@@ -294,11 +294,18 @@ function openProfile(preserved = {}) {
     close();
   });
   root.querySelector("[data-modal]").addEventListener("click", e => e.stopPropagation());
-  function close() { modalClosed = true; root.innerHTML = ""; }
+  function close() {
+    if (isUploadingResume || isSavingProfile) return; // ✕/Cancel blocked mid-upload/save, like backdrop
+    modalClosed = true; root.innerHTML = "";
+  }
+  const setCloseDisabled = (disabled) =>
+    root.querySelectorAll("button[data-close]").forEach(el => { el.disabled = disabled; });
 
   const viewResumeBtn = root.querySelector("[data-view-resume]");
   if (viewResumeBtn) {
     viewResumeBtn.addEventListener("click", async () => {
+      if (viewResumeBtn.disabled) return; // double-click: one fetch, one tab
+      viewResumeBtn.disabled = true;
       const win = window.open("", "_blank");
       try {
         const blob = await api.blob("/api/users/me/resume-file");
@@ -315,11 +322,20 @@ function openProfile(preserved = {}) {
         const pdfBlob = blob.type === "application/pdf"
           ? blob : new Blob([blob], { type: "application/pdf" });
         const url = URL.createObjectURL(pdfBlob);
-        if (win) win.location.href = url; else window.open(url, "_blank");
-        setTimeout(() => URL.revokeObjectURL(url), 60000);
+        if (win && !win.closed) {
+          win.location.href = url;
+          setTimeout(() => URL.revokeObjectURL(url), 60000);
+        } else if (window.open(url, "_blank")) {
+          setTimeout(() => URL.revokeObjectURL(url), 60000);
+        } else {
+          URL.revokeObjectURL(url);
+          toast.error("Popup blocked — please allow popups for this site to view your resume.");
+        }
       } catch (err) {
         if (win) win.close();
         toast.error(err.message || "Could not open your resume");
+      } finally {
+        viewResumeBtn.disabled = false;
       }
     });
   }
@@ -333,6 +349,7 @@ function openProfile(preserved = {}) {
     if (!file || isUploadingResume) return; // ignore second selection while uploading
     isUploadingResume = true;
     fileInput.disabled = true;
+    setCloseDisabled(true);
 
     // Capture unsaved edits (fields differing from the saved profile) so the
     // resume auto-fill reopen does not discard them.
@@ -372,13 +389,18 @@ function openProfile(preserved = {}) {
       isUploadingResume = false;
       fileInput.disabled = false;
       fileInput.value = "";
+      if (!modalClosed) setCloseDisabled(false);
     }
   });
 
   root.querySelector("[data-profile-form]").addEventListener("submit", async (e) => {
     e.preventDefault();
     if (isSavingProfile || isUploadingResume) return;
+    const cityInput = profileForm.querySelector('[name="city"]');
+    cityInput.value = cityInput.value.trim();
+    if (!cityInput.value) { toast.error("Please enter your city."); cityInput.focus(); return; }
     isSavingProfile = true;
+    setCloseDisabled(true);
     const fd = new FormData(e.target);
     
     saveBtn.disabled = true;
@@ -394,11 +416,13 @@ function openProfile(preserved = {}) {
         bio: fd.get("bio"),
         skills: (fd.get("skills") || "").split(",").map(s => s.trim()).filter(Boolean),
       });
+      isSavingProfile = false; // allow close() past its mid-save guard
       close();
       window.dispatchEvent(new Event("hashchange"));
     } catch (err) {
       toast.error(err.message);
       isSavingProfile = false;
+      setCloseDisabled(false);
       saveBtn.disabled = false;
       saveBtn.textContent = "Save changes";
     }

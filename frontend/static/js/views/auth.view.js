@@ -43,7 +43,7 @@ export function registerView() {
       </div>
 
       <div class="field"><label>Email</label><input class="input" type="email" name="email" required placeholder="you@example.com" /></div>
-      <div class="field"><label>City</label><input class="input" name="city" maxlength="80" placeholder="Sahiwal" list="city-suggestions" />${cityDatalist()}</div>
+      <div class="field"><label>City</label><input class="input" name="city" required maxlength="80" placeholder="Sahiwal" list="city-suggestions" />${cityDatalist()}<div class="text-xs text-muted mt-1">Enter a real city name — cities not in the list are AI-verified and may take a few seconds</div></div>
       <div class="field"><label>Password</label><input class="input" type="password" name="password" minlength="8" required placeholder="At least 8 characters" /></div>
       <button class="btn btn--primary w-full mt-2" type="submit">Create account</button>
     </form>

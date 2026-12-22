@@ -175,6 +175,17 @@ class VerificationFile(Base):
     request = relationship("VerificationRequest", back_populates="files")
 
 
+class CityCheck(Base):
+    """Cache of AI city-verification results so each unknown city is
+    checked by AI only once."""
+    __tablename__ = "city_checks"
+    id = Column(Integer, primary_key=True)
+    name_lower = Column(String(80), unique=True, nullable=False)
+    is_real = Column(Boolean, default=False)
+    canonical = Column(String(80), default="")
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
 class AdminAuditLog(Base):
     """Every admin action, so moderation decisions are traceable."""
     __tablename__ = "admin_audit_logs"

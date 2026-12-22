@@ -27,7 +27,7 @@ export async function openChatModal(appId, otherPersonName = null, jobTitle = nu
   // Show loading state immediately
   root.innerHTML = `
     <div class="modal-backdrop" data-close>
-      <div class="modal" data-modal style="width:min(100%,560px);height:600px;display:flex;align-items:center;justify-content:center;background:var(--c-surface)">
+      <div class="modal" data-modal style="width:min(100%,560px);height:min(600px, 90vh);display:flex;align-items:center;justify-content:center;background:var(--c-surface)">
         <div class="text-muted">Loading chat…</div>
       </div>
     </div>`;
@@ -47,7 +47,7 @@ export async function openChatModal(appId, otherPersonName = null, jobTitle = nu
 
   root.innerHTML = `
     <div class="modal-backdrop" data-close>
-      <div class="modal" data-modal data-chat-app-id="${appId}" style="width:min(100%,560px);height:600px;display:flex;flex-direction:column;padding:0;overflow:hidden;text-align:left;">
+      <div class="modal" data-modal data-chat-app-id="${appId}" style="width:min(100%,560px);height:min(600px, 90vh);display:flex;flex-direction:column;padding:0;overflow:hidden;text-align:left;">
         
         <div style="padding:1rem;border-bottom:1px solid var(--c-border);display:flex;justify-content:space-between;align-items:center;background:var(--c-surface)">
           <div>
