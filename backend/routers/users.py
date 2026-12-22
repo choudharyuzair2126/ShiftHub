@@ -59,6 +59,8 @@ def my_resume_file(u: User = Depends(get_current_user)):
               dependencies=[Depends(rate_limit("profile-update", 30, per_user=True))])
 def update(data: UserUpdate, u: User = Depends(get_current_user), db: Session = Depends(get_db)):
     changes = data.model_dump(exclude_none=True)
+    if "city" in changes and not str(changes["city"] or "").strip():
+        raise HTTPException(422, "City is required and cannot be cleared")
     if changes.get("city") and str(changes["city"]).strip():
         try:
             changes["city"] = validate_city(str(changes["city"]))
@@ -121,7 +123,7 @@ async def upload_resume_endpoint(
     file_bytes = await read_capped(
         file, settings.MAX_UPLOAD_MB * 1024 * 1024, "Resume"
     )
-    kind = sniff_kind(file_bytes)
+    kind = await run_in_threadpool(sniff_kind, file_bytes)
     if kind != ext.lstrip("."):
         raise HTTPException(400, "This file does not look like a real PDF/DOCX resume")
 

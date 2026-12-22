@@ -270,6 +270,7 @@ def list_jobs(q: Optional[str] = None,
         item = AdminJobOut.model_validate(j)
         item.employer_name = j.employer.full_name if j.employer else None
         item.company_name = j.employer.company_name if j.employer else None
+        item.employer_email = j.employer.email if j.employer else None
         item.employer_verification_status = (
             j.employer.verification_status if j.employer else "unverified"
         )
@@ -365,41 +366,6 @@ def reject_job(job_id: int, data: AdminJobRejectRequest,
             raise
     return {"ok": True, "moderation_status": "rejected"}
 
-
-@router.patch("/jobs/{job_id}/toggle")
-def toggle_job(job_id: int, admin: User = Depends(require_role("admin")),
-               db: Session = Depends(get_db)):
-    job = db.get(Job, job_id)
-    if not job:
-        raise HTTPException(404, "Job not found")
-    was_active = bool(job.is_active)
-    result = db.execute(
-        update(Job)
-        .where(Job.id == job_id, Job.is_active == was_active)
-        .values(is_active=not was_active)
-    )
-    if result.rowcount == 0:
-        # A parallel toggle already flipped it; report current state
-        # instead of flipping it back.
-        db.rollback()
-        db.refresh(job)
-        return {"ok": True, "is_active": job.is_active}
-    audit(db, admin, "job_closed" if was_active else "job_reopened",
-          "job", job.id, job.title)
-    db.commit()
-    return {"ok": True, "is_active": not was_active}
-
-
-@router.delete("/jobs/{job_id}")
-def delete_job(job_id: int, admin: User = Depends(require_role("admin")),
-               db: Session = Depends(get_db)):
-    job = db.get(Job, job_id)
-    if not job:
-        raise HTTPException(404, "Job not found")
-    audit(db, admin, "job_deleted", "job", job.id, job.title)
-    db.delete(job)
-    db.commit()
-    return {"ok": True}
 
 
 @router.get("/applications", response_model=List[AdminApplicationOut])

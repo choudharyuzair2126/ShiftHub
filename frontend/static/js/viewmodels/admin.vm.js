@@ -15,8 +15,6 @@ export const adminVM = {
     api.get(`/api/admin/jobs?q=${encodeURIComponent(q)}&status=${encodeURIComponent(status)}`),
   approveJob: (id) => api.post(`/api/admin/jobs/${id}/approve`, {}),
   rejectJob: (id, reason) => api.post(`/api/admin/jobs/${id}/reject`, { reason }),
-  toggleJob: (id) => api.patch(`/api/admin/jobs/${id}/toggle`, {}),
-  deleteJob: (id) => api.del(`/api/admin/jobs/${id}`),
   applications: () => api.get("/api/admin/applications"),
   auditLogs: () => api.get("/api/admin/audit-logs"),
 };

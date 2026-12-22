@@ -83,7 +83,7 @@ async def _prepare(file: UploadFile, allowed_exts, max_bytes: int, label: str) -
     if ext not in allowed_exts:
         raise HTTPException(400, f"{label}: only {', '.join(allowed_exts)} files are allowed")
     data = await read_capped(file, max_bytes, label)
-    kind = sniff_kind(data)
+    kind = await run_in_threadpool(sniff_kind, data)
     if ext == ".pdf":
         if kind != "pdf":
             raise HTTPException(400, f"{label}: this file is not a real PDF")
@@ -230,7 +230,8 @@ async def submit(
     except Exception:
         db.rollback()
         for meta in stored:
-            storage.delete_file(meta["provider"], meta["storage_key"], meta["resource_type"])
+            await run_in_threadpool(storage.delete_file, meta["provider"],
+                                    meta["storage_key"], meta["resource_type"])
         db.query(VerificationFile).filter(VerificationFile.request_id == req.id).delete()
         db.query(VerificationRequest).filter(VerificationRequest.id == req.id).delete()
         db.commit()

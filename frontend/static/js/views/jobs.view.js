@@ -68,7 +68,9 @@ export function bindJobs() {
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const seq = ++searchSeq;
-    const focusName = document.activeElement?.name || "q"; // restore after re-render
+    // Restore focus only when submitted from a field (Enter key); clicking
+    // the Search button must not pop the mobile keyboard back open.
+    const focusName = document.activeElement?.name || null;
     const fd = new FormData(form);
     state.filters = { q: fd.get("q") || "", city: fd.get("city") || "", category: fd.get("category") || "" };
     state.loading = true;
@@ -141,7 +143,7 @@ function renderSkeletons() {
 function escape(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;" }[c])); }
 function truncate(s, n) { return s.length > n ? s.slice(0, n) + "…" : s; }
 function restoreJobsFocus(name) {
-  const el = document.querySelector(`[data-filter-form] [name="${name}"]`)
-    || document.querySelector('[data-filter-form] [name="q"]');
+  if (!name) return;
+  const el = document.querySelector(`[data-filter-form] [name="${name}"]`);
   if (el) { el.focus(); const v = el.value; try { el.setSelectionRange(v.length, v.length); } catch {} }
 }

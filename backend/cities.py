@@ -211,8 +211,14 @@ def _ai_verified_city(v: str):
                 ttl = timedelta(days=180 if row.is_real else 30)
                 created = row.created_at or datetime.min
                 if datetime.utcnow() - created < ttl:
-                    return row.canonical if row.is_real and row.canonical else None
+                    # Legacy cache rows predate the charset check; never
+                    # serve a canonical that would fail it today.
+                    if row.is_real and row.canonical and _CANONICAL_CITY_RE.fullmatch(row.canonical):
+                        return row.canonical
+                    return None
                 stale = (bool(row.is_real), row.canonical or "")
+                if stale[1] and not _CANONICAL_CITY_RE.fullmatch(stale[1]):
+                    stale = (False, "")
         finally:
             db.close()
     except Exception:

@@ -460,6 +460,7 @@ class AdminUserOut(BaseModel):
 
 class AdminJobOut(JobOut):
     applicant_count: int = 0
+    employer_email: Optional[str] = None
 
 
 class AdminJobRejectRequest(BaseModel):
