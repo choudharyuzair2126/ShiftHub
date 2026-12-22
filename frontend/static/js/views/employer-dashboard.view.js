@@ -1,3 +1,4 @@
+import { cityDatalist } from "../core/cities.js";
 import { session } from "../core/store.js";
 import { api } from "../core/api.js";
 import { jobsVM } from "../viewmodels/jobs.vm.js";
@@ -59,8 +60,10 @@ export async function employerDashboardView(ctx) {
                   <div class="card__title">${escape(j.title)}</div>
                   <div class="text-muted text-sm">📍 ${escape(j.city)} · ${escape(j.job_type)}</div>
                 </div>
-                <span class="badge ${j.is_active ? "badge--mint" : "badge--slate"}">${j.is_active ? "Active" : "Closed"}</span>
+                <span class="badge ${j.moderation_status === "pending" ? "badge--amber" : j.moderation_status === "rejected" ? "badge--rose" : j.is_active ? "badge--mint" : "badge--slate"}">${j.moderation_status === "pending" ? "⏳ Pending approval" : j.moderation_status === "rejected" ? "❌ Not approved" : j.is_active ? "Active" : "Closed"}</span>
               </div>
+              ${j.moderation_status === "pending" ? `<p class="text-sm text-muted mt-2">Waiting for admin approval — students will see this job once it is published.</p>` : ""}
+              ${j.moderation_status === "rejected" && j.rejection_reason ? `<p class="text-sm mt-2" style="color:var(--c-danger)">Reason: ${escape(j.rejection_reason)}</p>` : ""}
               <div class="card__meta mt-2">
                 <span>💰 ${escape(j.payLabel)}</span>
                 ${j.shift ? `<span>⏰ ${escape(j.shift)}</span>` : ""}
@@ -155,7 +158,7 @@ function openPostModal() {
           </div>
           
           <div class="grid grid--2" style="gap:.75rem">
-            <div class="field"><label>City</label><input class="input" name="city" required maxlength="80" value="${escape(session.user?.city || "")}" /></div>
+            <div class="field"><label>City</label><input class="input" name="city" required maxlength="80" value="${escape(session.user?.city || "")}" list="city-suggestions" />${cityDatalist()}</div>
             <div class="field"><label>Category</label>
               <select class="select" name="category">
                 ${["General","Cafe","Restaurant","Retail","Tutoring","Delivery","Office","Events"].map(c => `<option>${c}</option>`).join("")}
@@ -276,7 +279,7 @@ function openPostModal() {
 
     try {
       await jobsVM.create(payload);
-      toast.success("Job posted successfully!");
+      toast.success("Job submitted! It will go live after admin approval.");
       isPosting = false;
       close(true);
       window.dispatchEvent(new Event("hashchange"));

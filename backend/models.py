@@ -57,6 +57,10 @@ class Job(Base):
     required_skills = Column(JSON, default=list)
     shift = Column(String(60), default="")
     is_active = Column(Boolean, default=True)
+    # pending -> approved (published) / rejected, decided by an admin.
+    # Existing jobs predate moderation and are migrated as approved.
+    moderation_status = Column(String(20), default="pending")
+    rejection_reason = Column(Text, default="")
     client_request_id = Column(String(64), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 

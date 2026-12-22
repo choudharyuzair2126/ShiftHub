@@ -2,6 +2,23 @@ from datetime import datetime
 from typing import List, Optional
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
+from .cities import validate_address, validate_city
+
+
+def _city_optional(v):
+    """Empty city is allowed on profile forms; a filled one must be real."""
+    if v is None or (isinstance(v, str) and not v.strip()):
+        return v
+    return validate_city(v)
+
+
+def _city_required(v):
+    return validate_city(v)
+
+
+def _address_checked(v):
+    return validate_address(v or "")
+
 
 def _non_empty(v):
     if isinstance(v, str):
@@ -45,6 +62,7 @@ class UserRegister(BaseModel):
     company_name: Optional[str] = Field(default="", max_length=120)
 
     _check_name = field_validator("full_name")(_non_empty)
+    _check_city = field_validator("city")(_city_optional)
 
 class UserLogin(BaseModel):
     email: EmailStr
@@ -96,6 +114,7 @@ class UserUpdate(BaseModel):
 
     _check_name = field_validator("full_name")(_non_empty)
     _check_skills = field_validator("skills")(_clean_skills)
+    _check_city = field_validator("city")(_city_optional)
 
 class Token(BaseModel):
     access_token: str
@@ -116,7 +135,9 @@ class JobCreate(BaseModel):
     # same submission returns the same job instead of creating a copy.
     client_request_id: Optional[str] = Field(default=None, max_length=64)
 
-    _check_required = field_validator("title", "description", "city")(_non_empty)
+    _check_required = field_validator("title", "description")(_non_empty)
+    _check_city = field_validator("city")(_city_required)
+    _check_address = field_validator("address")(_address_checked)
     _check_skills = field_validator("required_skills")(_clean_skills)
 
 class JobDraftRequest(BaseModel):
@@ -151,6 +172,8 @@ class JobOut(BaseModel):
     required_skills: List[str] = []
     shift: str
     is_active: bool
+    moderation_status: str = "approved"
+    rejection_reason: str = ""
     created_at: datetime
     employer_id: int
     employer_name: Optional[str] = None
@@ -165,8 +188,10 @@ class JobOut(BaseModel):
 
     _str_fields = field_validator(
         "title", "description", "category", "city", "address", "pay",
-        "job_type", "shift", mode="before",
+        "job_type", "shift", "rejection_reason", mode="before",
     )(_none_to_str)
+    _mod_status = field_validator("moderation_status", mode="before")(
+        lambda v: "approved" if not v else v)
     _bool_fields = field_validator("is_active", mode="before")(_none_to_bool)
 
     class Config:
@@ -364,6 +389,12 @@ class AdminUserOut(BaseModel):
 
 class AdminJobOut(JobOut):
     applicant_count: int = 0
+
+
+class AdminJobRejectRequest(BaseModel):
+    reason: str = Field(min_length=3, max_length=1000)
+
+    _check_reason = field_validator("reason")(_non_empty)
 
 class AdminApplicationOut(BaseModel):
     id: int

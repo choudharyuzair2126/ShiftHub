@@ -1,3 +1,4 @@
+import { cityDatalist } from "../core/cities.js";
 import { session } from "../core/store.js";
 import { api } from "../core/api.js";
 import { authVM } from "../viewmodels/auth.vm.js";
@@ -243,7 +244,7 @@ function openProfile(preserved = {}) {
 
         <form data-profile-form>
           <div class="field"><label>Full name</label><input class="input" name="full_name" maxlength="120" value="${escape(u.full_name)}" /></div>
-          <div class="field"><label>City</label><input class="input" name="city" maxlength="80" value="${escape(u.city || "")}" /></div>
+          <div class="field"><label>City</label><input class="input" name="city" maxlength="80" value="${escape(u.city || "")}" list="city-suggestions" />${cityDatalist()}</div>
           <div class="field"><label>Phone</label><input class="input" name="phone" maxlength="30" value="${escape(u.phone || "")}" /></div>
           <div class="field"><label>Latest Education / Degree</label><input class="input" name="education" maxlength="255" value="${escape(u.education || "")}" placeholder="e.g. BS Computer Science" /></div>
           <div class="field"><label>Total Experience</label><input class="input" name="experience" maxlength="255" value="${escape(u.experience || "")}" placeholder="e.g. 2 years" /></div>

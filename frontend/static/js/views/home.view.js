@@ -1,4 +1,8 @@
+import { api } from "../core/api.js";
+import { verificationBadge } from "../viewmodels/verification.vm.js";
+
 export function homeView() {
+  setTimeout(loadRealJobs, 0);
   return `
   <section class="hero">
     <div class="container hero__grid">
@@ -10,40 +14,14 @@ export function homeView() {
           <a href="#/register" class="btn btn--primary btn--lg">Get started free</a>
           <a href="#/jobs" class="btn btn--ghost btn--lg">Browse jobs →</a>
         </div>
-        <div class="hero__stats">
-          <div class="hero__stat"><b>2,000+</b><span>Students ready to work</span></div>
-          <div class="hero__stat"><b>350+</b><span>Local employers</span></div>
-          <div class="hero__stat"><b>94%</b><span>Match accuracy</span></div>
+        <div class="hero__stats" id="home-stats">
+          <div class="hero__stat"><b>—</b><span>Students ready to work</span></div>
+          <div class="hero__stat"><b>—</b><span>Local employers</span></div>
+          <div class="hero__stat"><b>—</b><span>Live jobs</span></div>
         </div>
       </div>
-      <div class="hero__visual">
-        <div class="mock-card">
-          <div class="mock-row">
-            <div>
-              <div style="font-weight:700;font-family:var(--font-display)">Barista — Morning Shift</div>
-              <div class="text-muted text-sm">Brew & Bean Café · Sahiwal</div>
-            </div>
-            <div class="match" style="--p:92">92</div>
-          </div>
-        </div>
-        <div class="mock-card">
-          <div class="mock-row">
-            <div>
-              <div style="font-weight:700;font-family:var(--font-display)">Math Tutor (Evenings)</div>
-              <div class="text-muted text-sm">Bright Minds Academy · Sahiwal</div>
-            </div>
-            <div class="match" style="--p:88">88</div>
-          </div>
-        </div>
-        <div class="mock-card">
-          <div class="mock-row">
-            <div>
-              <div style="font-weight:700;font-family:var(--font-display)">Retail Assistant — Weekend</div>
-              <div class="text-muted text-sm">UrbanMart · Sahiwal</div>
-            </div>
-            <div class="match" style="--p:81">81</div>
-          </div>
-        </div>
+      <div class="hero__visual" id="home-jobs">
+        <div class="mock-card"><div class="text-muted text-sm">Loading latest jobs…</div></div>
       </div>
     </div>
   </section>
@@ -85,7 +63,7 @@ export function homeView() {
       <div class="card" style="background:var(--grad-hero);color:#fff;border:none;padding:3rem;text-align:center;box-shadow:var(--shadow-xl)">
         <h2 style="color:#fff">Ready to start earning?</h2>
         <p style="color:rgba(255,255,255,.9);max-width:520px;margin:auto auto 1.5rem">
-          Join thousands of students already finding flexible work through ShiftHub.
+          Join students already finding flexible work through ShiftHub.
         </p>
         <div class="flex gap-3" style="justify-content:center;flex-wrap:wrap">
           <a href="#/register" class="btn btn--lg" style="background:#fff;color:var(--brand-700)">Create free account</a>
@@ -113,4 +91,48 @@ function step(n, title, desc) {
     <div class="card__title mt-2">${title}</div>
     <p style="margin:.35rem 0 0;font-size:.9rem">${desc}</p>
   </div>`;
+}
+async function loadRealJobs() {
+  const jobsEl = document.getElementById("home-jobs");
+  const statsEl = document.getElementById("home-stats");
+  if (!jobsEl) return;
+  try {
+    const [jobs, stats] = await Promise.all([
+      api.get("/api/jobs?limit=3"),
+      api.get("/api/jobs/public-stats").catch(() => null),
+    ]);
+    if (!jobsEl.isConnected) return;
+    if (stats && statsEl) {
+      statsEl.innerHTML = `
+        <div class="hero__stat"><b>${stats.students}</b><span>Students ready to work</span></div>
+        <div class="hero__stat"><b>${stats.employers}</b><span>Local employers</span></div>
+        <div class="hero__stat"><b>${stats.active_jobs}</b><span>Live jobs</span></div>`;
+    }
+    jobsEl.innerHTML = jobs.length ? jobs.map(j => `
+      <a class="mock-card" href="#/jobs/${j.id}" style="display:block;text-decoration:none;color:inherit">
+        <div class="mock-row">
+          <div>
+            <div style="font-weight:700;font-family:var(--font-display)">${escapeHtml(j.title)}</div>
+            <div class="text-muted text-sm">${escapeHtml(j.company_name || j.employer_name || "Employer")} · ${escapeHtml(j.city)}${j.pay ? ` · ${escapeHtml(j.pay)}` : ""}</div>
+            <div class="mt-1">${verificationBadge(j.employer_verification_status)}</div>
+          </div>
+          <span class="badge badge--brand">${escapeHtml(j.category || "General")}</span>
+        </div>
+      </a>`).join("")
+      : `<div class="mock-card">
+           <div style="font-weight:700;font-family:var(--font-display)">No jobs posted yet</div>
+           <div class="text-muted text-sm mt-1">Employers: post the first job and students will see it here after admin approval.</div>
+           <a href="#/register" class="btn btn--primary btn--sm mt-3">Post a job</a>
+         </div>`;
+  } catch (e) {
+    if (jobsEl.isConnected) {
+      jobsEl.innerHTML = `<div class="mock-card"><div class="text-muted text-sm">Could not load jobs right now. <a href="#/jobs">Browse jobs →</a></div></div>`;
+    }
+  }
+}
+
+function escapeHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c]));
 }

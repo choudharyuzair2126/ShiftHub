@@ -15,7 +15,7 @@ from ..models import (
     AdminAuditLog, Application, Job, Notification, User, VerificationRequest,
 )
 from ..schemas import (
-    AdminApplicationOut, AdminJobOut, AdminRejectRequest, AdminSuspendRequest,
+    AdminApplicationOut, AdminJobOut, AdminJobRejectRequest, AdminRejectRequest, AdminSuspendRequest,
     AdminUserOut, AdminVerificationOverride, AuditLogOut, VerificationRequestOut,
 )
 from ..services import verification_storage as storage
@@ -53,6 +53,7 @@ def stats(admin: User = Depends(require_role("admin")), db: Session = Depends(ge
         "pending_verifications": count(VerificationRequest, VerificationRequest.status == "pending"),
         "suspended_users": count(User, User.is_suspended == True),  # noqa: E712
         "total_jobs": count(Job),
+        "pending_jobs": count(Job, Job.moderation_status == "pending"),
         "active_jobs": count(Job, Job.is_active == True),  # noqa: E712
         "total_applications": count(Application),
     }
@@ -253,9 +254,12 @@ def override_verification(user_id: int, data: AdminVerificationOverride,
 
 @router.get("/jobs", response_model=List[AdminJobOut])
 def list_jobs(q: Optional[str] = None,
+              status: Optional[str] = None,
               admin: User = Depends(require_role("admin")),
               db: Session = Depends(get_db)):
     query = db.query(Job)
+    if status in ("pending", "approved", "rejected"):
+        query = query.filter(Job.moderation_status == status)
     if q:
         query = query.filter(Job.title.ilike("%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%", escape="\\"))
     rows = query.order_by(Job.created_at.desc()).limit(200).all()
@@ -272,6 +276,39 @@ def list_jobs(q: Optional[str] = None,
         )
         out.append(item)
     return out
+
+
+@router.post("/jobs/{job_id}/approve")
+def approve_job(job_id: int, admin: User = Depends(require_role("admin")),
+                db: Session = Depends(get_db)):
+    job = db.get(Job, job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    if (job.moderation_status or "approved") == "approved":
+        return {"ok": True, "moderation_status": "approved"}
+    job.moderation_status = "approved"
+    job.rejection_reason = ""
+    notify(db, job.employer_id, "Job published",
+           f"Your job '{job.title}' was approved and is now live for students.", "job")
+    audit(db, admin, "job_approved", "job", job.id, job.title)
+    db.commit()
+    return {"ok": True, "moderation_status": "approved"}
+
+
+@router.post("/jobs/{job_id}/reject")
+def reject_job(job_id: int, data: AdminJobRejectRequest,
+               admin: User = Depends(require_role("admin")),
+               db: Session = Depends(get_db)):
+    job = db.get(Job, job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    job.moderation_status = "rejected"
+    job.rejection_reason = data.reason.strip()
+    notify(db, job.employer_id, "Job not approved",
+           f"Your job '{job.title}' was not approved. Reason: {job.rejection_reason}", "job")
+    audit(db, admin, "job_rejected", "job", job.id, f"{job.title} — {job.rejection_reason}")
+    db.commit()
+    return {"ok": True, "moderation_status": "rejected"}
 
 
 @router.patch("/jobs/{job_id}/toggle")

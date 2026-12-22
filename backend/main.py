@@ -97,6 +97,8 @@ def _ensure_schema_columns():
             "required_skills": "ALTER TABLE jobs ADD COLUMN required_skills JSON DEFAULT '[]'",
             "shift": "ALTER TABLE jobs ADD COLUMN shift VARCHAR(60) DEFAULT ''",
             "is_active": "ALTER TABLE jobs ADD COLUMN is_active BOOLEAN DEFAULT TRUE",
+            "moderation_status": "ALTER TABLE jobs ADD COLUMN moderation_status VARCHAR(20) DEFAULT 'approved'",
+            "rejection_reason": "ALTER TABLE jobs ADD COLUMN rejection_reason TEXT DEFAULT ''",
         }
         for col, sql in job_additions.items():
             if col not in job_cols:
@@ -106,6 +108,7 @@ def _ensure_schema_columns():
             "city": "''", "address": "''", "pay": "''",
             "job_type": "'Part-time'", "shift": "''",
             "required_skills": "'[]'", "is_active": "TRUE",
+            "moderation_status": "'approved'", "rejection_reason": "''",
         }
         for col, default in job_coalesce.items():
             if col in job_cols or col in job_additions:

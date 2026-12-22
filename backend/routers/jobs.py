@@ -35,12 +35,31 @@ def _like(value: str) -> str:
 
 
 def _visible_jobs(db: Session):
-    """Active jobs whose employer is not suspended."""
+    """Published jobs: active, admin-approved, employer not suspended.
+    Pending/rejected jobs are visible only to their employer and admins."""
     return (
         db.query(Job)
         .join(User, Job.employer_id == User.id)
-        .filter(Job.is_active == True, User.is_suspended == False)  # noqa: E712
+        .filter(Job.is_active == True, User.is_suspended == False,  # noqa: E712
+                Job.moderation_status == "approved")
     )
+
+
+@router.get("/public-stats")
+def public_stats(db: Session = Depends(get_db)):
+    """Real counts for the home page (no dummy numbers)."""
+    from sqlalchemy import func
+    def count(model, *conds):
+        q = db.query(func.count(model.id))
+        for c in conds:
+            q = q.filter(c)
+        return q.scalar() or 0
+    return {
+        "students": count(User, User.role == "student", User.is_suspended == False),  # noqa: E712
+        "employers": count(User, User.role == "employer", User.is_suspended == False),  # noqa: E712
+        "active_jobs": count(Job, Job.is_active == True,  # noqa: E712
+                             Job.moderation_status == "approved"),
+    }
 
 
 @router.get("", response_model=List[JobOut])
@@ -169,7 +188,8 @@ def get_job(job_id: int, viewer: Optional[User] = Depends(optional_current_user)
     is_owner = viewer is not None and viewer.id == j.employer_id
     is_admin = viewer is not None and viewer.role == "admin"
     employer_suspended = bool(j.employer and j.employer.is_suspended)
-    if (not j.is_active or employer_suspended) and not (is_owner or is_admin):
+    unpublished = (j.moderation_status or "approved") != "approved"
+    if (not j.is_active or employer_suspended or unpublished) and not (is_owner or is_admin):
         raise HTTPException(404, "Job not found")
     return _enrich(j)
 
@@ -178,7 +198,8 @@ def get_job(job_id: int, viewer: Optional[User] = Depends(optional_current_user)
 def job_match(job_id: int, user: User = Depends(require_role("student")),
               db: Session = Depends(get_db)):
     j = db.get(Job, job_id)
-    if not j or not j.is_active or (j.employer and j.employer.is_suspended):
+    if (not j or not j.is_active or (j.employer and j.employer.is_suspended)
+            or (j.moderation_status or "approved") != "approved"):
         raise HTTPException(404, "Job not found")
     return {"score": match_score(user, j)}
 
@@ -226,7 +247,9 @@ def create_job(data: JobCreate, user: User = Depends(require_role("employer")),
     if recent:
         return _enrich(recent)
 
-    j = Job(employer_id=user.id, client_request_id=client_request_id, **payload)
+    # New jobs wait for admin approval before students can see them.
+    j = Job(employer_id=user.id, client_request_id=client_request_id,
+            moderation_status="pending", rejection_reason="", **payload)
     db.add(j)
     try:
         db.commit()

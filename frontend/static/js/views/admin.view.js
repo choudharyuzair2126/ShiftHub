@@ -81,6 +81,7 @@ async function loadStats() {
     const target = document.getElementById("admin-stats");
     if (target) target.innerHTML = [
       ["Pending verifications", s.pending_verifications],
+      ["Jobs pending approval", s.pending_jobs ?? 0],
       ["Students", s.students], ["Employers", s.employers],
       ["Verified users", s.verified_users], ["Active jobs", `${s.active_jobs} / ${s.total_jobs}`],
       ["Applications", s.total_applications],
@@ -261,16 +262,27 @@ async function renderUsers(q, role) {
 }
 
 // ---------------------------------------------------------------- jobs
+let jobStatusFilter = "pending";
 async function loadJobs() {
   adminSeq++; // invalidate any in-flight tab load
-  content(`<div class="flex gap-2 mb-4">
-      <input class="input" id="job-q" placeholder="Search job title…" style="max-width:320px" />
+  content(`<div class="flex gap-2 mb-4" style="flex-wrap:wrap;align-items:center">
+      ${[["pending", "⏳ Pending approval"], ["approved", "Published"], ["rejected", "Rejected"], ["", "All jobs"]]
+        .map(([v, label]) => `<button class="btn btn--sm ${jobStatusFilter === v ? "btn--primary" : "btn--ghost"}" data-job-filter="${v}">${label}</button>`).join("")}
+      <input class="input" id="job-q" placeholder="Search job title…" style="max-width:260px" />
       <button class="btn btn--primary btn--sm" id="job-search">Search</button>
     </div><div id="job-list"><p class="text-muted">Loading jobs…</p></div>`);
+  document.querySelectorAll("[data-job-filter]").forEach(b =>
+    b.addEventListener("click", () => { jobStatusFilter = b.dataset.jobFilter; loadJobs(); }));
   const runJobSearch = () => renderJobs(document.getElementById("job-q").value.trim());
   document.getElementById("job-search").addEventListener("click", runJobSearch);
   document.getElementById("job-q").addEventListener("keydown", (e) => { if (e.key === "Enter") runJobSearch(); });
   renderJobs("");
+}
+
+function moderationBadge(j) {
+  if (j.moderation_status === "pending") return `<span class="badge badge--amber">⏳ Pending approval</span>`;
+  if (j.moderation_status === "rejected") return `<span class="badge badge--rose">❌ Rejected</span>`;
+  return `<span class="badge ${j.is_active ? "badge--mint" : "badge--slate"}">${j.is_active ? "Published" : "Closed"}</span>`;
 }
 
 async function renderJobs(q) {
@@ -278,21 +290,41 @@ async function renderJobs(q) {
   const list = document.getElementById("job-list");
   if (!list) return;
   try {
-    const rows = await adminVM.jobs(q);
+    const rows = await adminVM.jobs(q, jobStatusFilter);
     if (seq !== adminSeq || !list.isConnected) return;
     list.innerHTML = rows.length ? `<div class="table-wrap"><table>
       <thead><tr><th>Job</th><th>Employer</th><th>Applicants</th><th>Status</th><th>Actions</th></tr></thead>
       <tbody>${rows.map(j => `<tr>
-        <td><a href="#/jobs/${j.id}"><b>${escape(j.title)}</b></a><div class="text-xs text-muted">📍 ${escape(j.city)} · ${escape(j.pay || "Negotiable")}</div></td>
+        <td><a href="#/jobs/${j.id}"><b>${escape(j.title)}</b></a>
+          <div class="text-xs text-muted">📍 ${escape(j.city)}${j.address ? ` · ${escape(j.address)}` : ""} · ${escape(j.pay || "Negotiable")} · ${escape(j.category)} · ${escape(j.job_type)}${j.shift ? ` · ${escape(j.shift)}` : ""}</div>
+          ${j.moderation_status === "rejected" && j.rejection_reason ? `<div class="text-xs" style="color:var(--c-danger)">Reason: ${escape(j.rejection_reason)}</div>` : ""}</td>
         <td>${escape(j.company_name || j.employer_name || "—")}<div>${verificationBadge(j.employer_verification_status)}</div></td>
         <td>${j.applicant_count}</td>
-        <td><span class="badge ${j.is_active ? "badge--mint" : "badge--slate"}">${j.is_active ? "Active" : "Closed"}</span></td>
-        <td><div class="flex gap-2">
+        <td>${moderationBadge(j)}</td>
+        <td><div class="flex gap-2" style="flex-wrap:wrap">
+          ${j.moderation_status !== "approved" ? `<button class="btn btn--primary btn--sm" data-job-approve="${j.id}">✓ Publish</button>` : ""}
+          ${j.moderation_status !== "rejected" ? `<button class="btn btn--danger btn--sm" data-job-reject="${j.id}">Reject</button>` : ""}
           <button class="btn btn--ghost btn--sm" data-job-toggle="${j.id}">${j.is_active ? "Close" : "Reopen"}</button>
-          <button class="btn btn--danger btn--sm" data-job-delete="${j.id}">Delete</button>
+          <button class="btn btn--ghost btn--sm" data-job-delete="${j.id}">Delete</button>
         </div></td></tr>`).join("")}
-      </tbody></table></div>` : `<div class="empty"><p>No jobs found.</p></div>`;
+      </tbody></table></div>` : `<div class="empty"><p>${jobStatusFilter === "pending" ? "No jobs waiting for approval. 🎉" : "No jobs found."}</p></div>`;
 
+    list.querySelectorAll("[data-job-approve]").forEach(btn =>
+      btn.addEventListener("click", async () => {
+        if (btn.disabled) return;
+        const reenable = disableRowButtons(btn);
+        try { await adminVM.approveJob(Number(btn.dataset.jobApprove)); toast.success("Job published — students can see it now"); renderJobs(q); }
+        catch (e) { toast.error(e.message); reenable(); }
+      }));
+    list.querySelectorAll("[data-job-reject]").forEach(btn =>
+      btn.addEventListener("click", async () => {
+        if (btn.disabled) return;
+        const reason = prompt("Reason for rejecting this job (employer will see it):");
+        if (!reason || !reason.trim()) return;
+        const reenable = disableRowButtons(btn);
+        try { await adminVM.rejectJob(Number(btn.dataset.jobReject), reason.trim()); toast.success("Job rejected"); renderJobs(q); }
+        catch (e) { toast.error(e.message); reenable(); }
+      }));
     list.querySelectorAll("[data-job-toggle]").forEach(btn =>
       btn.addEventListener("click", async () => {
         if (btn.disabled) return;

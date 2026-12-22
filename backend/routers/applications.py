@@ -70,7 +70,8 @@ def apply(job_id: int, data: ApplicationCreate,
         raise HTTPException(403, "Please verify your email before applying to jobs")
 
     j = db.get(Job, job_id)
-    if not j or not j.is_active or (j.employer and j.employer.is_suspended):
+    if (not j or not j.is_active or (j.employer and j.employer.is_suspended)
+            or (j.moderation_status or "approved") != "approved"):
         raise HTTPException(404, "Job not available")
 
     exists = (
