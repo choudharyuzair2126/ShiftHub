@@ -157,7 +157,7 @@ function footerHTML() {
       <div><div class="brand mb-2"><span class="brand__mark">S</span> ShiftHub</div><p class="text-sm" style="max-width:280px">City-based part-time jobs for students, powered by AI.</p></div>
       <div><div class="footer__title">Product</div><ul class="footer__list">${productLinks}</ul></div>
       <div><div class="footer__title">Company</div><ul class="footer__list"><li><a href="#/about">About</a></li><li><a href="#/contact">Contact</a></li><li><a href="#/privacy">Privacy Policy</a></li></ul></div>
-      <div><div class="footer__title">Get in touch</div><ul class="footer__list"><li><a href="mailto:info@baraniinstitute.edu.pk">info@baraniinstitute.edu.pk</a></li><li><span class="text-sm text-muted">Sahiwal, Pakistan</span></li></ul></div>
+      <div><div class="footer__title">Get in touch</div><ul class="footer__list"><li><a href="#/contact">Contact Us form</a></li><li><span class="text-sm text-muted">Sahiwal, Pakistan</span></li></ul></div>
     </div>
     <div class="container footer__bottom"><span>© ${new Date().getFullYear()} ShiftHub. All rights reserved.</span><span>Built with ♥ for students.</span></div>
   </footer>`;

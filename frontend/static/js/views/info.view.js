@@ -111,8 +111,7 @@ export function contactView() {
         <button class="btn btn--primary w-full mt-2" type="submit" data-contact-submit>Send message</button>
       </form>
     </div>
-    <p class="text-sm text-muted mt-4">Prefer email? Write to
-      <a href="mailto:info@baraniinstitute.edu.pk">info@baraniinstitute.edu.pk</a> · Sahiwal, Pakistan</p>`);
+    <p class="text-sm text-muted mt-4">Sahiwal, Pakistan</p>`);
 }
 
 export function bindContact() {
