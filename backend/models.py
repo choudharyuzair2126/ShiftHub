@@ -198,3 +198,19 @@ class AdminAuditLog(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
     admin = relationship("User", foreign_keys=[admin_id])
+
+
+class ContactMessage(Base):
+    """A message sent through the public Contact Us form, read by admins
+    in the admin panel (Contact Messages tab)."""
+    __tablename__ = "contact_messages"
+    id = Column(Integer, primary_key=True)
+    name = Column(String(120), nullable=False)
+    email = Column(String(255), nullable=False)
+    subject = Column(String(60), nullable=False)
+    message = Column(Text, nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    is_read = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    user = relationship("User", foreign_keys=[user_id])

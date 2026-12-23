@@ -8,7 +8,7 @@ from sqlalchemy import inspect, text
 from .config import get_settings
 from .database import Base, engine
 from .routers import (
-    admin, ai, applications, auth, jobs, messages, notifications, users, verification,
+    admin, ai, applications, auth, contact, jobs, messages, notifications, users, verification,
 )
 
 settings = get_settings()
@@ -302,6 +302,7 @@ app.include_router(messages.router)
 app.include_router(notifications.router)
 app.include_router(verification.router)
 app.include_router(admin.router)
+app.include_router(contact.router)
 
 
 @app.get("/")

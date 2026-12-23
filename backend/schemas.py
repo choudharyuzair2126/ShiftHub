@@ -485,6 +485,66 @@ class AdminApplicationOut(BaseModel):
     class Config:
         from_attributes = True
 
+CONTACT_SUBJECTS = ["General", "Job problem", "Verification help",
+                    "Report a job/employer", "Other"]
+
+_KEYBOARD_MASH = ("qwerty", "asdfgh", "zxcvbn", "poiuy", "lkjhg")
+
+
+def _contact_text_checked(v):
+    """Light gibberish check for the contact form: must contain real
+    letters and not be keyboard mash. Deliberately looser than the
+    address check — a real message may repeat words ("very very")."""
+    v = (v or "").strip()
+    letters = re.sub(r"[^\w]|[\d_]", "", v, flags=re.UNICODE).lower()  # Urdu names ok
+    if not letters or any(m in letters for m in _KEYBOARD_MASH):
+        raise ValueError("Please enter real text — random letters are not accepted.")
+    return v
+
+
+def _contact_message_checked(v):
+    v = _contact_text_checked(v)
+    if len(v) < 10:  # padding spaces must not satisfy the minimum
+        raise ValueError("Message must be at least 10 characters.")
+    return v
+
+
+class ContactCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    email: EmailStr
+    subject: str = Field(max_length=60)
+    message: str = Field(min_length=10, max_length=2000)
+
+    _check_name = field_validator("name")(_contact_text_checked)
+    _check_message = field_validator("message")(_contact_message_checked)
+
+    @field_validator("subject")
+    @classmethod
+    def _subject_allowlist(cls, v):
+        for s in CONTACT_SUBJECTS:
+            if s.lower() == str(v or "").strip().lower():
+                return s
+        raise ValueError(f"Subject must be one of: {', '.join(CONTACT_SUBJECTS)}")
+
+
+class ContactMessageOut(BaseModel):
+    id: int
+    name: str
+    email: str
+    subject: str
+    message: str
+    user_id: Optional[int] = None
+    is_read: bool = False
+    created_at: datetime
+
+    _str_fields = field_validator(
+        "name", "email", "subject", "message", mode="before")(_none_to_str)
+    _bool_fields = field_validator("is_read", mode="before")(_none_to_bool)
+
+    class Config:
+        from_attributes = True
+
+
 class AuditLogOut(BaseModel):
     id: int
     admin_id: int

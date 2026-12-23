@@ -14,6 +14,7 @@ import { employerDashboardView, clearApplicantsCache } from "./views/employer-da
 import { renderChatWidget, bindChatWidget } from "./views/chat-widget.view.js";
 import { renderNotificationBell, bindNotificationEvents, isNotificationPanelOpen, updateNotificationBadge } from "./views/notifications.view.js";
 import { adminDashboardView } from "./views/admin.view.js";
+import { aboutView, privacyView, contactView, bindContact } from "./views/info.view.js";
 import { closeChatModal } from "./views/chat-modal.view.js";
 
 const router = new Router();
@@ -25,7 +26,7 @@ const isAdmin = () => session.user?.role === "admin";
 // Admin only uses the Admin Panel: Jobs/Dashboard bounce there.
 const adminBlockedPath = (path) => isAdmin() && (path === "/dashboard" || path === "/jobs" || path.startsWith("/jobs/"));
 
-const PUBLIC_ROUTES = ["/", "/login", "/register", "/forgot", "/reset", "/verify", "/verify-pending"];
+const PUBLIC_ROUTES = ["/", "/login", "/register", "/forgot", "/reset", "/verify", "/verify-pending", "/about", "/contact", "/privacy"];
 const isPublicPath = (path) => PUBLIC_ROUTES.includes(path) || path.startsWith("/jobs");
 
 const routes = {
@@ -35,6 +36,9 @@ const routes = {
   "/forgot": forgotView,
   "/reset": resetView,
   "/verify-pending": verifyPendingView,
+  "/about": aboutView,
+  "/contact": contactView,
+  "/privacy": privacyView,
   "/jobs": jobsView,
   "/jobs/:id": jobDetailView,
   "/dashboard": async (ctx) => {
@@ -152,7 +156,7 @@ function footerHTML() {
     <div class="container footer__grid">
       <div><div class="brand mb-2"><span class="brand__mark">S</span> ShiftHub</div><p class="text-sm" style="max-width:280px">City-based part-time jobs for students, powered by AI.</p></div>
       <div><div class="footer__title">Product</div><ul class="footer__list">${productLinks}</ul></div>
-      <div><div class="footer__title">Company</div><ul class="footer__list"><li><span class="text-sm text-muted">About</span></li><li><span class="text-sm text-muted">Contact</span></li><li><span class="text-sm text-muted">Privacy</span></li></ul></div>
+      <div><div class="footer__title">Company</div><ul class="footer__list"><li><a href="#/about">About</a></li><li><a href="#/contact">Contact</a></li><li><a href="#/privacy">Privacy Policy</a></li></ul></div>
       <div><div class="footer__title">Get in touch</div><ul class="footer__list"><li><a href="mailto:info@baraniinstitute.edu.pk">info@baraniinstitute.edu.pk</a></li><li><span class="text-sm text-muted">Sahiwal, Pakistan</span></li></ul></div>
     </div>
     <div class="container footer__bottom"><span>© ${new Date().getFullYear()} ShiftHub. All rights reserved.</span><span>Built with ♥ for students.</span></div>
@@ -209,6 +213,7 @@ async function render() {
   bindForms();
   bindResendVerification();
   if (path === "/jobs") bindJobs();
+  if (path === "/contact") bindContact();
   if (session.user) startNotificationPolling(); else stopNotificationPolling();
 }
 

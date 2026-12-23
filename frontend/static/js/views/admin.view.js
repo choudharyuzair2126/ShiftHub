@@ -49,7 +49,7 @@ export async function adminDashboardView() {
     <p class="text-muted">Review verification requests, manage users and jobs. Every action is recorded in the audit log.</p>
     <div id="admin-stats" class="grid grid--3 mb-6"><p class="text-muted">Loading stats…</p></div>
     <div class="flex gap-2 mb-6" style="flex-wrap:wrap" id="admin-tabs">
-      ${[["verifications", "Verification queue"], ["users", "Users"], ["jobs", "Jobs"], ["applications", "Applications"], ["audit", "Audit log"]]
+      ${[["verifications", "Verification queue"], ["users", "Users"], ["jobs", "Jobs"], ["contact", "Contact Messages"], ["applications", "Applications"], ["audit", "Audit log"]]
         .map(([key, label]) => `<button class="btn btn--sm ${key === activeTab ? "btn--primary" : "btn--ghost"}" data-admin-tab="${key}">${label}</button>`).join("")}
     </div>
     <div id="admin-content"><p class="text-muted">Loading…</p></div>
@@ -85,7 +85,13 @@ async function loadStats() {
       ["Students", s.students], ["Employers", s.employers],
       ["Verified users", s.verified_users], ["Active jobs", `${s.active_jobs} / ${s.total_jobs}`],
       ["Applications", s.total_applications],
+      ["Unread contact messages", s.unread_contact_messages ?? 0],
     ].map(([label, value]) => `<div class="stat"><div class="stat__label">${escape(label)}</div><div class="stat__value">${escape(value)}</div></div>`).join("");
+    const contactTab = document.querySelector('[data-admin-tab="contact"]');
+    if (contactTab) {
+      const unread = Number(s.unread_contact_messages ?? 0);
+      contactTab.textContent = unread > 0 ? `Contact Messages (${unread})` : "Contact Messages";
+    }
   } catch (e) {
     if (seq !== statsSeq) return;
     const target = document.getElementById("admin-stats");
@@ -99,6 +105,7 @@ async function loadStats() {
 
 function loadTab() {
   ({ verifications: loadVerifications, users: loadUsers, jobs: loadJobs,
+     contact: loadContactMessages,
      applications: loadApplications, audit: loadAudit }[activeTab] || loadVerifications)();
 }
 
@@ -405,6 +412,41 @@ function openAdminJobModal(j) {
   root.querySelector("[data-modal]").addEventListener("click", e => e.stopPropagation());
   root.querySelector("[data-modal-approve]")?.addEventListener("click", (e) => adminApproveJob(e.currentTarget, j.id, close));
   root.querySelector("[data-modal-reject]")?.addEventListener("click", (e) => adminRejectJob(e.currentTarget, j.id, close));
+}
+
+// ---------------------------------------------------------------- contact messages
+async function loadContactMessages() {
+  const seq = ++adminSeq;
+  if (!content(`<p class="text-muted">Loading contact messages…</p>`)) return;
+  try {
+    const rows = await adminVM.contactMessages();
+    if (seq !== adminSeq) return;
+    const el = content(rows.length ? rows.map(m => `
+      <div class="card mb-4" ${m.is_read ? "" : 'style="border-left:4px solid var(--brand-600, #0f766e)"'}>
+        <div class="card__head">
+          <div>
+            <div class="card__title">${escape(m.subject)} ${m.is_read ? "" : '<span class="badge badge--amber">Unread</span>'}</div>
+            <div class="text-muted text-sm">${escape(m.name)} · <a href="mailto:${escape(m.email)}">${escape(m.email)}</a>${m.user_id ? ` · user #${escape(m.user_id)}` : " · guest"}</div>
+          </div>
+          <span class="text-xs text-muted">${escape(new Date(m.created_at).toLocaleString())}</span>
+        </div>
+        <p class="text-sm" style="white-space:pre-wrap;margin:.4rem 0 0">${escape(m.message)}</p>
+        ${m.is_read ? "" : `<div class="flex gap-2 mt-4">
+          <button class="btn btn--primary btn--sm" data-contact-read="${escape(m.id)}">✓ Mark read</button>
+        </div>`}
+      </div>`).join("") : `<div class="empty"><p>No contact messages yet.</p></div>`);
+    el?.querySelectorAll("[data-contact-read]").forEach(btn =>
+      btn.addEventListener("click", async () => {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        try {
+          await adminVM.markContactRead(Number(btn.dataset.contactRead));
+          toast.success("Marked as read");
+          loadStats();
+          if (activeTab === "contact") loadContactMessages(); // don't stomp another tab
+        } catch (e) { toast.error(e.message); btn.disabled = false; }
+      }));
+  } catch (e) { if (seq === adminSeq) content(`<p class="text-danger">${escape(e.message)}</p>`); }
 }
 
 // ---------------------------------------------------------------- applications + audit

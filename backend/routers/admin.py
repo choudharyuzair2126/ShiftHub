@@ -12,11 +12,11 @@ from sqlalchemy.orm import Session
 from ..database import get_db
 from ..deps import require_role
 from ..models import (
-    AdminAuditLog, Application, Job, Notification, User, VerificationRequest,
+    AdminAuditLog, Application, ContactMessage, Job, Notification, User, VerificationRequest,
 )
 from ..schemas import (
     AdminApplicationOut, AdminJobOut, AdminJobRejectRequest, AdminRejectRequest, AdminSuspendRequest,
-    AdminUserOut, AdminVerificationOverride, AuditLogOut, VerificationRequestOut,
+    AdminUserOut, AdminVerificationOverride, AuditLogOut, ContactMessageOut, VerificationRequestOut,
 )
 from ..services import verification_storage as storage
 from .verification import request_out
@@ -58,6 +58,7 @@ def stats(admin: User = Depends(require_role("admin")), db: Session = Depends(ge
                              or_(Job.moderation_status == "approved",
                                  Job.moderation_status.is_(None))),
         "total_applications": count(Application),
+        "unread_contact_messages": count(ContactMessage, ContactMessage.is_read == False),  # noqa: E712
     }
 
 
@@ -396,3 +397,26 @@ def audit_logs(admin: User = Depends(require_role("admin")),
         item.admin_name = r.admin.full_name if r.admin else None
         out.append(item)
     return out
+
+
+@router.get("/contact-messages", response_model=List[ContactMessageOut])
+def list_contact_messages(admin: User = Depends(require_role("admin")),
+                          db: Session = Depends(get_db)):
+    return (db.query(ContactMessage)
+            .order_by(ContactMessage.created_at.desc(), ContactMessage.id.desc())
+            .limit(200).all())
+
+
+@router.patch("/contact-messages/{message_id}/read")
+def mark_contact_message_read(message_id: int,
+                              admin: User = Depends(require_role("admin")),
+                              db: Session = Depends(get_db)):
+    msg = db.get(ContactMessage, message_id)
+    if not msg:
+        raise HTTPException(404, "Contact message not found")
+    if not msg.is_read:
+        msg.is_read = True
+        audit(db, admin, "contact_message_read", "contact_message", msg.id,
+              f"{msg.subject} from {msg.email}")
+        db.commit()
+    return {"ok": True, "is_read": True}
