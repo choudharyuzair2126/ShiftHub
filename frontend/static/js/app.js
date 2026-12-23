@@ -17,6 +17,7 @@ import { adminDashboardView, clearAdminState } from "./views/admin.view.js";
 import { clearVerificationState } from "./views/verification.view.js";
 import { installModalGuards } from "./core/modal.js";
 import { aboutView, privacyView, contactView, bindContact } from "./views/info.view.js";
+import { suspendedView, bindSuspended } from "./views/suspended.view.js";
 import { closeChatModal } from "./views/chat-modal.view.js";
 
 const router = new Router();
@@ -25,6 +26,9 @@ let notifPollInterval = null;
 let renderSeq = 0;
 
 const isAdmin = () => session.user?.role === "admin";
+const isSuspended = () => !!session.user?.is_suspended;
+// Limited-access mode: suspended users may only open these pages.
+const SUSPENDED_PATHS = ["/suspended", "/about", "/contact", "/privacy"];
 // Admin only uses the Admin Panel: Jobs/Dashboard bounce there.
 const adminBlockedPath = (path) => isAdmin() && (path === "/dashboard" || path === "/jobs" || path.startsWith("/jobs/"));
 
@@ -41,6 +45,7 @@ const routes = {
   "/about": aboutView,
   "/contact": contactView,
   "/privacy": privacyView,
+  "/suspended": suspendedView,
   "/jobs": jobsView,
   "/jobs/:id": jobDetailView,
   "/dashboard": async (ctx) => {
@@ -58,7 +63,8 @@ const routes = {
   "/verify": async (ctx) => {
     try {
       await authVM.verify(ctx.params.token);
-      if (session.user && session.user.is_verified) window.location.hash = isAdmin() ? "#/admin" : "#/dashboard";
+      if (isSuspended()) window.location.hash = "#/suspended";
+      else if (session.user && session.user.is_verified) window.location.hash = isAdmin() ? "#/admin" : "#/dashboard";
       else window.location.hash = "#/login";
     } catch (e) { toast.error(e.message); window.location.hash = "#/login"; }
     return `<div class="container section"><p>Verifying…</p></div>`;
@@ -76,7 +82,7 @@ function refreshChat() {
 setChatRefresh(refreshChat);
 
 async function pollNotifications() {
-  if (!session.user) return;
+  if (!session.user || isSuspended()) return;
   try {
     const data = await api.get("/api/notifications/unread-count");
     const unread = Number(data?.unread_count ?? 0);
@@ -97,7 +103,7 @@ async function pollNotifications() {
 }
 
 function startNotificationPolling() {
-  if (!session.user || notifPollInterval) return;
+  if (!session.user || isSuspended() || notifPollInterval) return;
   pollNotifications();
   notifPollInterval = setInterval(pollNotifications, 10000);
 }
@@ -136,9 +142,9 @@ function navHTML() {
   return `
   <header class="nav">
     <div class="container nav__inner">
-      <a href="#/" class="brand"><span class="brand__mark">S</span> ShiftHub</a>
+      <a href="${isSuspended() ? "#/suspended" : "#/"}" class="brand"><span class="brand__mark">S</span> ShiftHub</a>
       <nav class="nav__links">
-        ${u && u.role === "admin" ? `<a class="nav__link ${isActive("/admin")}" href="#/admin">Admin Panel</a>` : `
+        ${isSuspended() ? `<a class="nav__link ${isActive("/suspended")}" href="#/suspended">Account status</a>` : u && u.role === "admin" ? `<a class="nav__link ${isActive("/admin")}" href="#/admin">Admin Panel</a>` : `
         <a class="nav__link ${isActive("/jobs")}" href="#/jobs">Jobs</a>
         ${u ? `<a class="nav__link ${isActive("/dashboard")}" href="#/dashboard">Dashboard</a>` : ""}`}
       </nav>
@@ -146,7 +152,7 @@ function navHTML() {
       <div class="nav__actions">
         <button class="btn btn--icon btn--ghost" data-theme-toggle title="Toggle theme">🌙</button>
         
-        <div id="notif-bell-root">${renderNotificationBell(unreadNotifCount)}</div>
+        <div id="notif-bell-root">${isSuspended() ? "" : renderNotificationBell(unreadNotifCount)}</div>
 
         ${u ? `
           <div class="flex items-center gap-2">
@@ -164,7 +170,9 @@ function navHTML() {
 
 function footerHTML() {
   const u = session.user;
-  const productLinks = isAdmin()
+  const productLinks = isSuspended()
+    ? `<li><a href="#/suspended">Account status</a></li>`
+    : isAdmin()
     ? `<li><a href="#/admin">Admin Panel</a></li>`
     : u?.role === "employer"
       ? `<li><a href="#/jobs">Browse jobs</a></li><li><a href="#/dashboard">Post a job</a></li><li><a href="#/dashboard">Dashboard</a></li>`
@@ -192,7 +200,17 @@ async function render() {
 
   if (adminBlockedPath(path)) { window.location.hash = "#/admin"; return; }
 
-  if (session.user && !session.user.is_verified && !isPublicPath(path) && path !== "/verify-pending") {
+  if (isSuspended() && !SUSPENDED_PATHS.includes(path)) {
+    window.location.hash = "#/suspended";
+    return;
+  }
+  if (!isSuspended() && path === "/suspended") {
+    window.location.hash = session.user
+      ? (isAdmin() ? "#/admin" : "#/dashboard") : "#/login";
+    return;
+  }
+
+  if (session.user && !session.user.is_verified && !isSuspended() && !isPublicPath(path) && path !== "/verify-pending") {
     window.location.hash = "#/verify-pending";
     return;
   }
@@ -215,7 +233,7 @@ async function render() {
     ${navHTML()}
     <main id="view-root">${html}</main>
     ${footerHTML()}
-    <div id="chat-widget-root">${renderChatWidget()}</div>
+    <div id="chat-widget-root">${isSuspended() ? "" : renderChatWidget()}</div>
   `;
 
   document.querySelectorAll("[data-theme-toggle]").forEach(btn => {
@@ -227,13 +245,14 @@ async function render() {
   document.querySelectorAll("[data-logout]").forEach(b => b.addEventListener("click", handleLogout)); // nav + verify-pending buttons
 
   const chatMount = document.getElementById("chat-widget-root");
-  if (chatMount) bindChatWidget(chatMount);
+  if (chatMount && !isSuspended()) bindChatWidget(chatMount);
 
-  bindNotificationEvents();
+  if (!isSuspended()) bindNotificationEvents();
   bindForms();
   bindResendVerification();
   if (path === "/jobs") bindJobs();
   if (path === "/contact") bindContact();
+  if (path === "/suspended") bindSuspended();
   if (session.user) startNotificationPolling(); else stopNotificationPolling();
 }
 
@@ -271,11 +290,11 @@ function bindForms() {
         if (form.dataset.form === "login") {
           const u = await authVM.login({ email: data.email, password: data.password });
           startNotificationPolling();
-          window.location.hash = u.role === "admin" ? "#/admin" : (u.is_verified ? "#/dashboard" : "#/verify-pending");
+          window.location.hash = u.is_suspended ? "#/suspended" : u.role === "admin" ? "#/admin" : (u.is_verified ? "#/dashboard" : "#/verify-pending");
         } else if (form.dataset.form === "register") {
           const u = await authVM.register(data);
           startNotificationPolling();
-          window.location.hash = u.role === "admin" ? "#/admin" : (u.is_verified ? "#/dashboard" : "#/verify-pending");
+          window.location.hash = u.is_suspended ? "#/suspended" : u.role === "admin" ? "#/admin" : (u.is_verified ? "#/dashboard" : "#/verify-pending");
         } else if (form.dataset.form === "forgot") {
           await authVM.forgot(data.email); window.location.hash = "#/login";
         } else if (form.dataset.form === "reset") {
@@ -324,7 +343,7 @@ async function boot() {
   const { path } = router.current();
   const bootSeq = ++renderSeq;
 
-  if (path === "/jobs" && !isAdmin()) {
+  if (path === "/jobs" && !isAdmin() && !isSuspended()) {
     const app = document.getElementById("app");
     app.innerHTML = `
       ${navHTML()}

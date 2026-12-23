@@ -57,7 +57,8 @@ def _visible_jobs(db: Session):
 
 @router.get("/public-stats",
             dependencies=[Depends(rate_limit("public-stats", 120))])
-def public_stats(db: Session = Depends(get_db)):
+def public_stats(db: Session = Depends(get_db),
+                 _viewer: Optional[User] = Depends(optional_current_user)):
     """Real counts for the home page (no dummy numbers). Counts match what
     visitors can actually see: email-verified users, and published jobs of
     non-suspended employers."""
@@ -92,7 +93,10 @@ def list_jobs(
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
+    _viewer: Optional[User] = Depends(optional_current_user),
 ):
+    # Guests see public jobs as before; a suspended token is limited to
+    # the allowlist in deps and gets 403 here.
     query = _visible_jobs(db)
     if city:
         query = query.filter(Job.city.ilike(_like(city), escape="\\"))

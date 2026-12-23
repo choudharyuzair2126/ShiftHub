@@ -1,4 +1,4 @@
-# ShiftHub — Updated 23 December 2026 (FINAL v16)
+# ShiftHub — Updated 23 December 2026 (FINAL v17)
 Verification system + Admin Panel + all bug fixes + admin creation via
 environment variables (no Render shell needed). If this line is at the top,
 you have the latest code.

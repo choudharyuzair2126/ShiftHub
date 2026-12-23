@@ -1,4 +1,6 @@
-from fastapi import Depends, HTTPException
+import re
+
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 
@@ -8,8 +10,45 @@ from .security import decode_token_payload
 
 oauth2 = OAuth2PasswordBearer(tokenUrl="/api/auth/login", auto_error=False)
 
+# LIMITED LOGIN: a suspended user can sign in, but their token may ONLY
+# use these endpoints (see their reason, appeal, resubmit verification,
+# contact form, resend email-verification). This allowlist in the auth
+# dependency is the real gate — every other authenticated endpoint
+# returns 403 for a suspended token, including ones added later.
+_SUSPENDED_ALLOWED = {
+    ("GET", "/api/users/me"),
+    ("POST", "/api/users/me/appeal"),
+    ("GET", "/api/verification/me"),
+    ("POST", "/api/verification/submit"),
+    ("POST", "/api/verification/cancel"),
+    ("POST", "/api/contact"),
+    ("POST", "/api/auth/resend-verification"),
+}
+_SUSPENDED_ALLOWED_RE = re.compile(r"^/api/verification/files/\d+$")
 
-def get_current_user(token: str = Depends(oauth2), db: Session = Depends(get_db)) -> User:
+
+def _suspended_allowed(request) -> bool:
+    if request is None:
+        return False
+    path = request.url.path.rstrip("/") or "/"
+    if (request.method.upper(), path) in _SUSPENDED_ALLOWED:
+        return True
+    return (request.method.upper() == "GET"
+            and bool(_SUSPENDED_ALLOWED_RE.match(path)))
+
+
+def _suspended_detail(user: User) -> str:
+    reason = (getattr(user, "suspension_reason", "") or "").strip()
+    detail = "Your account is suspended (limited access)."
+    if reason:
+        detail += f" Reason: {reason}"
+    detail += (" You can open your account-status page to appeal or "
+               "resubmit verification.")
+    return detail
+
+
+def get_current_user(request: Request, token: str = Depends(oauth2),
+                     db: Session = Depends(get_db)) -> User:
     if not token:
         raise HTTPException(status_code=401, detail="Not authenticated")
     payload = decode_token_payload(token)
@@ -25,19 +64,24 @@ def get_current_user(token: str = Depends(oauth2), db: Session = Depends(get_db)
     # Password reset bumps token_version, revoking all older JWTs.
     if int(payload.get("tv") or 0) != int(getattr(user, "token_version", 0) or 0):
         raise HTTPException(status_code=401, detail="Session expired. Please log in again.")
-    if getattr(user, "is_suspended", False):
-        raise HTTPException(status_code=403, detail="Your account has been suspended. Please contact ShiftHub support.")
+    if getattr(user, "is_suspended", False) and not _suspended_allowed(request):
+        raise HTTPException(status_code=403, detail=_suspended_detail(user))
     return user
 
 
-def optional_current_user(token: str = Depends(oauth2), db: Session = Depends(get_db)):
-    """Like get_current_user but returns None instead of raising (public pages
-    that behave differently for the owner/admin)."""
+def optional_current_user(request: Request, token: str = Depends(oauth2),
+                          db: Session = Depends(get_db)):
+    """Like get_current_user but returns None instead of raising (public
+    pages that behave differently for the owner/admin). A suspended
+    token is the exception: outside the limited-access allowlist it
+    still gets 403 rather than silently becoming a guest."""
     if not token:
         return None
     try:
-        return get_current_user(token=token, db=db)
-    except HTTPException:
+        return get_current_user(request=request, token=token, db=db)
+    except HTTPException as e:
+        if e.status_code == 403 and "suspended" in str(e.detail).lower():
+            raise
         return None
 
 

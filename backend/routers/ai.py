@@ -1,6 +1,9 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
+from typing import Optional
+
 from ..database import get_db
+from ..deps import optional_current_user
 from sqlalchemy import or_
 from ..models import Job, User
 from ..ratelimit import rate_limit
@@ -11,7 +14,10 @@ router = APIRouter(prefix="/api/ai", tags=["ai"])
 
 
 @router.post("/chat", dependencies=[Depends(rate_limit("ai-chat", 20))])
-def chat(data: ChatRequest, db: Session = Depends(get_db)):
+def chat(data: ChatRequest, db: Session = Depends(get_db),
+         _viewer: Optional[User] = Depends(optional_current_user)):
+    # optional_current_user: guests pass, a suspended token gets 403
+    # (limited-access mode excludes AI chat).
     # Message/history size caps live in ChatRequest schema (1000 chars / 10 msgs).
     jobs = (
         db.query(Job)

@@ -22,6 +22,18 @@ function handleAuthFailure(status, path, detail) {
   if (status !== 401 && !suspended) return;
   if (/\/api\/auth\/(login|register|forgot-password|reset-password|verify)/.test(path)) return;
   const currentPath = (window.location.hash.replace(/^#/, "").split("?")[0]) || "/";
+  if (suspended) {
+    // Limited-access mode: keep the session, mark it suspended, and go
+    // to the account-status page (reason + appeal + verification).
+    if (session.user) session.user.is_suspended = true;
+    if (currentPath !== "/suspended" && !authRedirecting) {
+      authRedirecting = true;
+      toast.error(String(detail));
+      window.location.hash = "#/suspended";
+      setTimeout(() => { authRedirecting = false; }, 1000);
+    }
+    return;
+  }
   if (AUTH_PATHS.includes(currentPath)) return;
   if (!tokenStore.get() && !session.user) return;
   tokenStore.clear();
@@ -29,7 +41,7 @@ function handleAuthFailure(status, path, detail) {
   session.token = "";
   if (!authRedirecting) {
     authRedirecting = true;
-    toast.error(suspended ? "Your account has been suspended. Please contact ShiftHub support." : "Session expired — please sign in again.");
+    toast.error("Session expired — please sign in again.");
     window.dispatchEvent(new Event("sh-session-expired"));
     window.location.hash = "#/login";
     setTimeout(() => { authRedirecting = false; }, 1000);

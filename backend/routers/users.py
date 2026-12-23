@@ -8,12 +8,13 @@ from sqlalchemy.orm import Session
 from ..config import get_settings
 from ..database import get_db
 from ..deps import get_current_user
-from ..models import Application, Job, Notification, User, VerificationRequest
+from ..models import (Application, ContactMessage, Job, Notification, User,
+                      VerificationRequest)
 from sqlalchemy import update as sa_update
 from ..services import verification_storage as _vstorage
 from ..cities import validate_city
 from ..ratelimit import rate_limit
-from ..schemas import UserOut, UserUpdate
+from ..schemas import AppealCreate, UserOut, UserUpdate
 from ..serializers import user_out
 from ..services.ai_service import parse_resume_text
 from ..services.cloudinary_service import delete_resume, fetch_resume_bytes, upload_resume as cloudinary_upload_resume
@@ -78,6 +79,36 @@ def _delete_storage_files(file_metas):
 @router.get("/me", response_model=UserOut)
 def me(u: User = Depends(get_current_user)):
     return user_out(u)
+
+
+@router.post("/me/appeal",
+             dependencies=[Depends(rate_limit("suspension-appeal", 3,
+                                              window_seconds=86400,
+                                              per_user=True))])
+def appeal_suspension(data: AppealCreate,
+                      u: User = Depends(get_current_user),
+                      db: Session = Depends(get_db)):
+    """Suspended user's appeal. Stored as a contact_messages row with
+    subject 'Account suspension appeal' so it lands in the admin panel's
+    Contact Messages tab, and every admin gets a notification."""
+    if not getattr(u, "is_suspended", False):
+        raise HTTPException(400, "Your account is not suspended")
+    msg = ContactMessage(
+        name=u.full_name, email=u.email,
+        subject="Account suspension appeal",
+        message=data.message.strip(), user_id=u.id, is_read=False,
+    )
+    db.add(msg)
+    for admin in db.query(User).filter(User.role == "admin").all():
+        db.add(Notification(
+            user_id=admin.id, type="admin",
+            title="Suspension appeal",
+            content=(f"{u.full_name} ({u.email}) appealed their account "
+                     "suspension. Read it in Admin Panel → Contact Messages.")))
+    db.commit()
+    db.refresh(msg)
+    return {"ok": True, "id": msg.id,
+            "message": "Your appeal has been sent to the admin."}
 
 
 @router.get("/me/resume-file",

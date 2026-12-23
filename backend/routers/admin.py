@@ -21,7 +21,9 @@ from ..schemas import (
     AdminUserDetailOut, AdminUserOut, AdminVerificationOverride, AdminVerificationSummary,
     AuditLogOut, ContactMessageOut, VerificationRequestOut,
 )
+from ..config import get_settings
 from ..services import verification_storage as storage
+from ..services.email_service import reactivation_email, send_email, suspension_email
 from ..services.cloudinary_service import fetch_resume_bytes
 from .verification import request_out
 
@@ -291,28 +293,90 @@ def suspend_user(user_id: int, data: AdminSuspendRequest,
         raise HTTPException(400, "You cannot suspend your own account")
     if user.role == "admin":
         raise HTTPException(400, "Admin accounts cannot be suspended")
+    # Schema already enforces this (422); belt-and-braces so a reasonless
+    # suspension can never slip through another call path.
+    reason = (data.reason or "").strip()
+    if data.suspended and len(reason) < 5:
+        raise HTTPException(
+            422, "A suspension reason of at least 5 characters is required "
+                 "— it is emailed to the user")
     if bool(user.is_suspended) == bool(data.suspended):
         if not data.suspended:
-            # Repeated reactivate still clears any lockout (H1), but no
-            # duplicate notification/audit for a same-state call.
+            # Repeated reactivate still clears any lockout (H1) and any
+            # stale suspension fields, but no duplicate email/audit for
+            # a same-state call.
             user.failed_login_attempts = 0
             user.lockout_until = None
+            user.suspension_reason = ""
+            user.suspended_at = None
             db.commit()
-        return {"ok": True, "is_suspended": bool(user.is_suspended)}
-    user.is_suspended = data.suspended
-    if not data.suspended:
-        user.failed_login_attempts = 0
-        user.lockout_until = None
+        return {"ok": True, "is_suspended": bool(user.is_suspended),
+                "suspension_reason": user.suspension_reason or "",
+                "suspended_at": user.suspended_at}
+    # Atomic claim: two admins acting at once — only one flips the state,
+    # so only one email/notification/audit entry is produced.
+    values = (
+        {"is_suspended": True, "suspension_reason": reason,
+         "suspended_at": datetime.utcnow()}
+        if data.suspended else
+        {"is_suspended": False, "suspension_reason": "",
+         "suspended_at": None, "failed_login_attempts": 0,
+         "lockout_until": None}
+    )
+    claimed = db.execute(
+        update(User)
+        .where(User.id == user.id,
+               func.coalesce(User.is_suspended, False) == (not data.suspended))
+        .values(**values)
+    )
+    if claimed.rowcount == 0:
+        db.rollback()
+        fresh = db.get(User, user_id)
+        if not fresh:
+            raise HTTPException(404, "User not found")
+        return {"ok": True, "is_suspended": bool(fresh.is_suspended),
+                "suspension_reason": fresh.suspension_reason or "",
+                "suspended_at": fresh.suspended_at}
+    db.expire(user)  # reload claimed values
     if data.suspended:
         notify(db, user.id, "Account suspended",
-               (data.reason or "").strip() or "Your account has been suspended by an admin.")
+               f"Your account has been suspended. Reason: {reason}. "
+               "You can log in with limited access to appeal or "
+               "resubmit verification.")
     else:
         notify(db, user.id, "Account reactivated",
                "Your account has been reactivated. Welcome back to ShiftHub.")
     audit(db, admin, "user_suspended" if data.suspended else "user_reactivated",
-          "user", user.id, (data.reason or "").strip())
+          "user", user.id,
+          f"Suspended user {user.id}. Reason: {reason}" if data.suspended
+          else f"Reactivated user {user.id}")
+    # Capture everything the email needs, commit first, then queue the
+    # mail: a mail failure must never fail/roll back the suspension.
+    email_to, email_name = user.email, user.full_name
+    result = {"ok": True, "is_suspended": bool(user.is_suspended),
+              "suspension_reason": user.suspension_reason or "",
+              "suspended_at": user.suspended_at}
     db.commit()
-    return {"ok": True, "is_suspended": user.is_suspended}
+    try:
+        if data.suspended:
+            contact_url = (get_settings().APP_BASE_URL or "").rstrip("/") + "/#/contact"
+            send_email(
+                to=email_to,
+                subject="Your ShiftHub account has been suspended",
+                html=suspension_email(email_name, reason, contact_url),
+                to_name=email_name,
+            )
+        else:
+            send_email(
+                to=email_to,
+                subject="Your ShiftHub account has been reactivated",
+                html=reactivation_email(email_name),
+                to_name=email_name,
+            )
+    except Exception as e:  # send_email queues; guard anyway
+        print(f"⚠️  Suspension email queue failed for user {user_id}: "
+              f"{type(e).__name__}: {e}")
+    return result
 
 
 @router.patch("/users/{user_id}/verification")

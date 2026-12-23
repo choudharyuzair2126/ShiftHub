@@ -66,7 +66,7 @@ function cardHTML(data) {
   if (status === "verified") {
     body = `<p class="text-muted">Your ${isEmployer ? "business" : "student identity"} is verified. Students/employers can see your verified badge.</p>`;
   } else if (status === "pending") {
-    body = `<p class="text-muted">Your request is waiting for admin review. ${isEmployer ? "You can still post jobs, but students will see a “⚠ Not Verified — verification pending” badge until approval." : "Employers will see a “⚠ Not Verified — verification pending” badge until approval."}</p>
+    body = `<p class="text-muted">Your request is waiting for admin review. ${u.is_suspended ? "Approval does not reactivate your account — an admin does that separately." : isEmployer ? "You can still post jobs, but students will see a “⚠ Not Verified — verification pending” badge until approval." : "Employers will see a “⚠ Not Verified — verification pending” badge until approval."}</p>
       <button class="btn btn--ghost btn--sm" data-verify-cancel>Cancel request</button>`;
   } else {
     body = `

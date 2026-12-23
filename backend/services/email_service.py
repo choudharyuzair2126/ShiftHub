@@ -75,6 +75,9 @@ def send_email(to: str, subject: str, html: str, to_name: str = "") -> bool:
     def _run():
         try:
             _send_email_sync(to, subject, html, to_name)
+        except Exception as e:  # a mail failure must never break the caller
+            print(f"⚠️  Email send failed to <{to}> Subject: {subject}: "
+                  f"{type(e).__name__}: {e}")
         finally:
             _email_slots.release()
     try:
@@ -198,3 +201,46 @@ def reset_email(name: str, link: str) -> str:
         ShiftHub — City-Based Part-Time Jobs for Students
       </p>
     </div>"""
+
+def _account_notice(name: str, heading: str, paragraphs) -> str:
+    body = "".join(
+        f'<p style="color:#334155;line-height:1.6">{para}</p>' for para in paragraphs)
+    return f"""
+    <div style="font-family:Inter,-apple-system,'Segoe UI',Roboto,sans-serif;max-width:560px;margin:auto;padding:32px;background:#f8fafc;border-radius:14px">
+      <h2 style="color:#4f46e5;margin:0 0 12px">{heading}</h2>
+      <p style="color:#334155;line-height:1.6">Hi {_html.escape(name or "")},</p>
+      {body}
+      <hr style="border:none;border-top:1px solid #e2e8f0;margin:24px 0">
+      <p style="color:#94a3b8;font-size:12px;text-align:center">
+        ShiftHub — City-Based Part-Time Jobs for Students
+      </p>
+    </div>"""
+
+
+def suspension_email(name: str, reason: str, contact_url: str = "") -> str:
+    """Admin-written reason is untrusted text: escape it (and the name)
+    before it goes into HTML; keep the admin's line breaks."""
+    safe_reason = _html.escape((reason or "").strip()).replace("\n", "<br>")
+    contact = "the Contact form on the ShiftHub website"
+    if contact_url:
+        contact = (f'<a href="{_html.escape(contact_url, quote=True)}" '
+                   f'style="color:#4f46e5">the Contact form on the '
+                   f"ShiftHub website</a>")
+    return _account_notice(name, "Your ShiftHub account has been suspended", [
+        "Your ShiftHub account has been suspended by an admin.",
+        f"<strong>Reason:</strong> {safe_reason}",
+        "You can still log in, but with <strong>limited access</strong>: "
+        "you will see this reason, can send an appeal to the admin, and "
+        "can resubmit your verification. Jobs, applications, messages "
+        "and other features stay unavailable until an admin reactivates "
+        "your account.",
+        f"If you think this is a mistake, please log in and send an "
+        f"appeal from your account-status page, or contact us through {contact}.",
+    ])
+
+
+def reactivation_email(name: str) -> str:
+    return _account_notice(name, "Your ShiftHub account has been reactivated", [
+        "Good news — your ShiftHub account has been reactivated by an admin.",
+        "You can log in again now. Welcome back to ShiftHub.",
+    ])

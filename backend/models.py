@@ -31,6 +31,8 @@ class User(Base):
     # unverified -> pending -> verified / rejected
     verification_status = Column(String(20), default="unverified")
     is_suspended = Column(Boolean, default=False)
+    suspension_reason = Column(Text, default="")
+    suspended_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     jobs = relationship("Job", back_populates="employer", cascade="all,delete")

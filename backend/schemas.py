@@ -1,7 +1,7 @@
 import re
 from datetime import datetime
 from typing import List, Optional
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 
 from .cities import validate_address, validate_city_fast, validate_title
 
@@ -155,6 +155,8 @@ class UserOut(BaseModel):
     is_verified: bool
     verification_status: str = "unverified"
     is_suspended: bool = False
+    suspension_reason: str = ""
+    suspended_at: Optional[datetime] = None
     has_resume: bool = False
     created_at: datetime
     _created = field_validator("created_at", mode="before")(_none_to_dt)
@@ -166,7 +168,7 @@ class UserOut(BaseModel):
 
     _str_fields = field_validator(
         "email", "full_name", "role", "city", "phone", "bio", "education",
-        "experience", "company_name", mode="before",
+        "experience", "company_name", "suspension_reason", mode="before",
     )(_none_to_str)
     _vstatus = field_validator("verification_status", mode="before")(
         lambda v: "unverified" if v is None else v)
@@ -483,7 +485,22 @@ class AdminRejectRequest(BaseModel):
 
 class AdminSuspendRequest(BaseModel):
     suspended: bool
-    reason: Optional[str] = Field(default="", max_length=1000)
+    # Admin-written reason shown to the user (email + login). Required
+    # when suspending so the user always knows why; ignored on reactivate.
+    reason: Optional[str] = Field(default="", max_length=500)
+
+    @field_validator("reason", mode="before")
+    @classmethod
+    def _reason_stripped(cls, v):
+        return (v or "").strip() if isinstance(v, str) or v is None else v
+
+    @model_validator(mode="after")
+    def _reason_required_to_suspend(self):
+        if self.suspended and len((self.reason or "").strip()) < 5:
+            raise ValueError(
+                "A suspension reason of at least 5 characters is required "
+                "— it is emailed to the user")
+        return self
 
 class AdminVerificationOverride(BaseModel):
     status: str  # verified / unverified
@@ -499,6 +516,8 @@ class AdminUserOut(BaseModel):
     is_verified: bool
     verification_status: str = "unverified"
     is_suspended: bool = False
+    suspension_reason: str = ""
+    suspended_at: Optional[datetime] = None
     created_at: datetime
     _created = field_validator("created_at", mode="before")(_none_to_dt)
     jobs_count: int = 0
@@ -506,6 +525,7 @@ class AdminUserOut(BaseModel):
 
     _str_fields = field_validator(
         "email", "full_name", "role", "city", "phone", "company_name",
+        "suspension_reason",
         mode="before",
     )(_none_to_str)
     _vstatus = field_validator("verification_status", mode="before")(
@@ -604,6 +624,12 @@ def _contact_message_checked(v):
     if len(v) < 10:  # padding spaces must not satisfy the minimum
         raise ValueError("Message must be at least 10 characters.")
     return v
+
+
+class AppealCreate(BaseModel):
+    message: str = Field(min_length=10, max_length=2000)
+
+    _check_message = field_validator("message")(_contact_message_checked)
 
 
 class ContactCreate(BaseModel):

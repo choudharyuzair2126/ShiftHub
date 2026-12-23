@@ -258,7 +258,7 @@ async function renderUsers(q, role) {
     list.innerHTML = rows.length ? `<div class="table-wrap"><table>
       <thead><tr><th>User</th><th>Role</th><th>Verification</th><th>Jobs / Apps</th><th>Actions</th></tr></thead>
       <tbody>${rows.map(u => `<tr>
-        <td><b>${escape(u.full_name)}</b><div class="text-xs text-muted">${escape(u.email)}${u.company_name ? ` · ${escape(u.company_name)}` : ""}${u.is_suspended ? ` · <span class="text-danger">SUSPENDED</span>` : ""}</div></td>
+        <td><b>${escape(u.full_name)}</b><div class="text-xs text-muted">${escape(u.email)}${u.company_name ? ` · ${escape(u.company_name)}` : ""}${u.is_suspended ? ` · <span class="text-danger">SUSPENDED</span>` : ""}</div>${u.is_suspended && u.suspension_reason ? `<div class="text-xs text-danger" style="white-space:pre-wrap;word-break:break-word">Reason: ${escape(u.suspension_reason)}</div>` : ""}</td>
         <td>${escape(u.role)}</td>
         <td>${verificationBadge(u.verification_status, u.role === "student" ? "student" : "employer")}</td>
         <td>${escape(u.jobs_count)} / ${escape(u.applications_count)}</td>
@@ -276,10 +276,26 @@ async function renderUsers(q, role) {
       btn.addEventListener("click", async () => {
         if (btn.disabled) return;
         const suspend = btn.dataset.state !== "true";
-        const reason = suspend ? (prompt("Reason for suspension (optional):") || "") : "";
-        if (!confirm(suspend ? "Suspend this user? They will not be able to log in." : "Reactivate this user?")) return;
+        let reason = "";
+        if (suspend) {
+          // Reason is required: it is emailed to the user and shown at
+          // login, so they know why. Cancel = no action at all.
+          let input = prompt("Reason for suspension (required, 5–500 characters).\nThis reason will be emailed to the user:");
+          if (input === null) return;
+          reason = input.trim();
+          while (reason.length < 5 || reason.length > 500) {
+            input = prompt(reason.length > 500
+              ? "Reason is too long — maximum 500 characters. Please shorten it:"
+              : "A reason of at least 5 characters is required — it is emailed to the user:", reason);
+            if (input === null) return;
+            reason = input.trim();
+          }
+        }
+        if (!confirm(suspend
+          ? "Suspend this user? They will only have limited access (appeal + verification), and the reason will be emailed to them."
+          : "Reactivate this user? They will be emailed that they can log in again.")) return;
         const reenable = disableRowButtons(btn);
-        try { await adminVM.suspend(Number(btn.dataset.suspend), suspend, reason); toast.success("User updated"); if (activeTab === "users") renderUsers(q, role); } // keep search/filter; only if tab still active
+        try { await adminVM.suspend(Number(btn.dataset.suspend), suspend, reason); toast.success(suspend ? "User suspended — reason emailed to them" : "User reactivated — email sent"); if (activeTab === "users") renderUsers(q, role); } // keep search/filter; only if tab still active
         catch (e) { toast.error(e.message); reenable(); }
       }));
     list.querySelectorAll("[data-verify-toggle]").forEach(btn =>
@@ -340,6 +356,7 @@ async function openAdminUserModal(userId) {
           <button class="btn btn--icon btn--ghost" data-close>✕</button>
         </div>
         <div class="text-sm" style="display:grid;gap:.4rem">
+          ${u.is_suspended ? `<div class="text-danger" style="white-space:pre-wrap;word-break:break-word"><b>Suspension reason:</b> ${u.suspension_reason ? escape(u.suspension_reason) : "—"}${u.suspended_at ? `\n<b>Suspended at:</b> ${escape(new Date(u.suspended_at).toLocaleString())}` : ""}</div>` : ""}
           ${row("Email", u.email)}
           ${row("Phone", u.phone)}
           ${row("City", u.city)}

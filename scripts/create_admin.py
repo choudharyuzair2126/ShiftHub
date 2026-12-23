@@ -47,6 +47,8 @@ def main() -> None:
             user.is_verified = True
             user.verification_status = "verified"
             user.is_suspended = False
+            user.suspension_reason = ""
+            user.suspended_at = None
             user.token_version = (getattr(user, "token_version", 0) or 0) + 1
             action = "promoted to admin"
         else:

@@ -63,6 +63,8 @@ def _ensure_schema_columns():
             "experience_years": "ALTER TABLE users ADD COLUMN experience_years FLOAT DEFAULT 0",
             "verification_status": "ALTER TABLE users ADD COLUMN verification_status VARCHAR(20) DEFAULT 'unverified'",
             "is_suspended": "ALTER TABLE users ADD COLUMN is_suspended BOOLEAN DEFAULT FALSE",
+            "suspension_reason": "ALTER TABLE users ADD COLUMN suspension_reason TEXT DEFAULT ''",
+            "suspended_at": "ALTER TABLE users ADD COLUMN suspended_at TIMESTAMP",
             "failed_login_attempts": "ALTER TABLE users ADD COLUMN failed_login_attempts INTEGER DEFAULT 0",
             "lockout_until": "ALTER TABLE users ADD COLUMN lockout_until TIMESTAMP",
             "verify_expires": "ALTER TABLE users ADD COLUMN verify_expires TIMESTAMP",
@@ -80,7 +82,7 @@ def _ensure_schema_columns():
             "token_version": "0", "full_name": "''", "email": "''",
             "role": "'student'", "city": "''", "phone": "''", "bio": "''",
             "education": "''", "experience": "''", "company_name": "''",
-            "resume_path": "''", "skills": "'[]'",
+            "resume_path": "''", "skills": "'[]'", "suspension_reason": "''",
         }
         for col, default in coalesce.items():
             if col in user_cols or col in additions:
@@ -240,6 +242,8 @@ def _seed_admin_from_env():
                 user.is_verified = True
                 user.verification_status = "verified"
                 user.is_suspended = False
+                user.suspension_reason = ""
+                user.suspended_at = None
                 user.failed_login_attempts = 0
                 user.lockout_until = None
                 # Revoke sessions/links issued before promotion: an old JWT

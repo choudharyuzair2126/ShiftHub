@@ -164,7 +164,7 @@ def login(data: UserLogin, db: Session = Depends(get_db)):
         )
     db.refresh(u)
     attempts = u.failed_login_attempts or 0
-    uid, pw_hash, suspended = u.id, u.password_hash, bool(getattr(u, "is_suspended", False))
+    uid, pw_hash = u.id, u.password_hash
     db.close()  # release connection during bcrypt (M4)
 
     if not verify_password(data.password, pw_hash):
@@ -184,13 +184,13 @@ def login(data: UserLogin, db: Session = Depends(get_db)):
     # H1: correct password always resets the counter/lockout, even for a
     # suspended account — otherwise repeated correct-password logins
     # while suspended permanently lock the account after reactivation.
+    # Suspended users DO get a token (limited-access mode): the auth
+    # dependency restricts it to /me, appeal, verification and contact.
     values = {"failed_login_attempts": 0, "lockout_until": None}
     if password_needs_rehash(data.password, pw_hash):
         values["password_hash"] = hash_password(data.password)
     db.execute(update(User).where(User.id == uid).values(**values))
     db.commit()
-    if suspended:
-        raise HTTPException(403, "Your account has been suspended. Please contact ShiftHub support.")
     u = db.get(User, uid)
     return _token_response(u)
 
