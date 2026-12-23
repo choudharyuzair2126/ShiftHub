@@ -1,6 +1,6 @@
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 from ..database import get_db
 from ..models import Notification, User
@@ -23,7 +23,9 @@ def get_notifications(user: User = Depends(get_current_user), db: Session = Depe
 def unread_count(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     count = (
         db.query(func.count(Notification.id))
-        .filter(Notification.user_id == user.id, Notification.is_read == False)  # noqa: E712
+        .filter(Notification.user_id == user.id,
+                or_(Notification.is_read == False,  # noqa: E712
+                    Notification.is_read.is_(None)))  # NULL = unread
         .scalar()
     )
     return {"unread_count": count or 0}
@@ -42,7 +44,7 @@ def mark_single_read(notif_id: int, user: User = Depends(get_current_user), db: 
 def mark_all_read(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     db.query(Notification).filter(
         Notification.user_id == user.id,
-        Notification.is_read == False
-    ).update({"is_read": True})
+        or_(Notification.is_read == False, Notification.is_read.is_(None))  # noqa: E712
+    ).update({"is_read": True}, synchronize_session=False)
     db.commit()
     return {"ok": True}

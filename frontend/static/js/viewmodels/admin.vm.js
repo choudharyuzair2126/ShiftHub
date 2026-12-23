@@ -7,6 +7,8 @@ export const adminVM = {
   reject: (id, reason) => api.post(`/api/admin/verifications/${id}/reject`, { reason }),
   users: (q = "", role = "") =>
     api.get(`/api/admin/users?q=${encodeURIComponent(q)}&role=${encodeURIComponent(role)}`),
+  userDetail: (id) => api.get(`/api/admin/users/${id}`),
+  userResumeBlob: (id) => api.blob(`/api/admin/users/${id}/resume`),
   suspend: (id, suspended, reason = "") =>
     api.patch(`/api/admin/users/${id}/suspend`, { suspended, reason }),
   setVerification: (id, status) =>

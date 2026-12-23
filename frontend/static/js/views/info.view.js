@@ -45,8 +45,11 @@ export function aboutView() {
     <div class="flex gap-2 mt-6" style="flex-wrap:wrap">
       ${session.user?.role === "admin"
         ? `<a href="#/admin" class="btn btn--primary">Open Admin Panel</a>`
-        : `<a href="#/register" class="btn btn--primary">Create free account</a>
-           <a href="#/jobs" class="btn btn--ghost">Browse jobs →</a>`}
+        : session.user
+          ? `<a href="#/dashboard" class="btn btn--primary">Go to Dashboard</a>
+             <a href="#/jobs" class="btn btn--ghost">Browse jobs →</a>`
+          : `<a href="#/register" class="btn btn--primary">Create free account</a>
+             <a href="#/jobs" class="btn btn--ghost">Browse jobs →</a>`}
     </div>`);
 }
 
@@ -114,19 +117,47 @@ export function contactView() {
     <p class="text-sm text-muted mt-4">Sahiwal, Pakistan</p>`);
 }
 
+// In-flight flag survives navigating away and back (module state alone
+// resets with the form): sessionStorage timestamp, stale after 2 minutes.
+const CONTACT_SENDING_KEY = "sh_contact_sending";
+function contactSendInFlight() {
+  try {
+    const t = Number(sessionStorage.getItem(CONTACT_SENDING_KEY) || 0);
+    return t > 0 && Date.now() - t < 120000;
+  } catch { return false; }
+}
+let contactSending = false;
+
 export function bindContact() {
   const form = document.getElementById("contact-form");
   if (!form || form.dataset.bound === "1") return;
   form.dataset.bound = "1";
+  const submitBtn = form.querySelector("[data-contact-submit]");
+  if (contactSendInFlight() && submitBtn) {
+    // A send from before navigation is still running: block duplicates
+    // until it finishes (flag cleared) or goes stale.
+    submitBtn.disabled = true;
+    submitBtn.textContent = "Sending…";
+    const timer = setInterval(() => {
+      if (!submitBtn.isConnected) { clearInterval(timer); return; }
+      if (!contactSendInFlight()) {
+        clearInterval(timer);
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Send message";
+      }
+    }, 1000);
+  }
   const count = document.getElementById("contact-count");
   const messageEl = form.querySelector('[name="message"]');
   messageEl?.addEventListener("input", () => {
     if (count) count.textContent = String(messageEl.value.length);
   });
-  let sending = false;
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (sending) return; // double-click / double Enter
+    if (contactSending || contactSendInFlight()) { // double-click / navigate-away duplicate
+      toast.info("Your message is already sending — please wait a moment.");
+      return;
+    }
     const data = Object.fromEntries(new FormData(form));
     data.name = (data.name || "").trim();
     data.email = (data.email || "").trim();
@@ -134,13 +165,15 @@ export function bindContact() {
     if (!data.name) { toast.error("Please enter your name."); form.querySelector('[name="name"]')?.focus(); return; }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.email)) { toast.error("Please enter a valid email address."); form.querySelector('[name="email"]')?.focus(); return; }
     if (data.message.length < 10) { toast.error("Please write a message of at least 10 characters."); messageEl?.focus(); return; }
-    sending = true;
+    contactSending = true;
+    try { sessionStorage.setItem(CONTACT_SENDING_KEY, String(Date.now())); } catch {}
     const btn = form.querySelector("[data-contact-submit]");
     const original = btn?.textContent;
     if (btn) { btn.disabled = true; btn.textContent = "Sending…"; }
     try {
       const res = await api.post("/api/contact", data);
       toast.success(res?.message || "Thanks! Your message has been sent.");
+      if (!form.isConnected) return;
       form.reset();
       // Keep the logged-in identity prefilled for a follow-up message.
       const u = session.user;
@@ -152,8 +185,9 @@ export function bindContact() {
     } catch (err) {
       toast.error(err.message || "Could not send your message. Please try again.");
     } finally {
-      sending = false;
-      if (btn) { btn.disabled = false; btn.textContent = original; }
+      contactSending = false;
+      try { sessionStorage.removeItem(CONTACT_SENDING_KEY); } catch {}
+      if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = original; }
     }
   });
 }

@@ -8,6 +8,9 @@ import { toast } from "../core/toast.js";
 import { openChatModal } from "./chat-modal.view.js";
 import { verificationCardHTML, bindVerificationCard } from "./verification.view.js";
 import { verificationBadge } from "../viewmodels/verification.vm.js";
+import { currentModalEl, isModalCurrent, anyModalOpen } from "../core/modal.js";
+
+const skillsText = (u) => (Array.isArray(u?.skills) ? u.skills : []).join(", ");
 
 let dashboardSeq = 0;
 let lastCtx = null;
@@ -22,6 +25,7 @@ export async function studentDashboardView(ctx) {
   // Render the page instantly with loading skeletons
   setTimeout(() => {
     if (!isCurrent(seq)) return; // navigated away before bind
+    bindProfileAction(); // H1: Edit profile works immediately, even if applications load slow/fail
     loadDashboardData(ctx, seq);
     bindVerificationCard();
   }, 0);
@@ -129,11 +133,16 @@ async function loadDashboardData(ctx, seq = dashboardSeq) {
       bindActions();
     }
 
-    // Auto-open chat if URL has ?chat=xxx (only if still on this dashboard)
+    // Auto-open chat if URL has ?chat=xxx (only if still on this dashboard).
+    // Consume the param BEFORE opening so later reloads (e.g. CV-upload
+    // reopen refreshing dashboard data) never retrigger it (M4), and never
+    // overwrite a modal the user already opened (e.g. Edit profile).
     if (isCurrent(seq) && ctx && ctx.params && ctx.params.chat) {
       const appId = Number(ctx.params.chat);
+      ctx.params.chat = null;
+      if (lastCtx?.params) lastCtx.params.chat = null;
       const app = apps.find(a => a.id === appId);
-      if (app) {
+      if (app && !anyModalOpen()) {
         openChatModal(appId, app.company_name || app.employer_name, app.job_title);
         window.history.replaceState(null, null, window.location.pathname + "#/dashboard");
       }
@@ -248,14 +257,14 @@ function openProfile(preserved = {}) {
           <div class="field"><label>Phone</label><input class="input" name="phone" maxlength="30" value="${escape(u.phone || "")}" /></div>
           <div class="field"><label>Latest Education / Degree</label><input class="input" name="education" maxlength="255" value="${escape(u.education || "")}" placeholder="e.g. BS Computer Science" /></div>
           <div class="field"><label>Total Experience</label><input class="input" name="experience" maxlength="255" value="${escape(u.experience || "")}" placeholder="e.g. 2 years" /></div>
-          <div class="field"><label>Skills (comma-separated)</label><input class="input" name="skills" value="${escape((u.skills || []).join(", "))}" /></div>
+          <div class="field"><label>Skills (comma-separated)</label><input class="input" name="skills" value="${escape(skillsText(u))}" /></div>
           <div class="field"><label>Bio</label><textarea class="textarea" name="bio" maxlength="2000">${escape(u.bio || "")}</textarea></div>
           
           <div class="field" style="margin-top:1.5rem; padding-top:1.5rem; border-top:1px dashed var(--c-border);">
             <label>Resume / CV</label>
             <input class="input" type="file" name="resume" accept=".pdf,.docx" />
             <div class="text-xs text-muted mt-1" id="cv-status-text">
-              ${u.has_resume ? `Current resume uploaded. <button type="button" class="btn btn--ghost btn--sm" data-view-resume>📄 View resume</button>` : "Select a PDF or Word file to auto-fill your profile."}
+              ${u.has_resume ? `Current resume uploaded. <button type="button" class="btn btn--ghost btn--sm" data-view-resume>📄 View resume</button> <button type="button" class="btn btn--ghost btn--sm" data-download-resume>⬇ Download CV</button>` : "Select a PDF or Word file to auto-fill your profile."}
             </div>
           </div>
           
@@ -274,10 +283,12 @@ function openProfile(preserved = {}) {
     if (el) el.value = value;
   }
 
+  const modalEl = currentModalEl(); // identity: completions act only if THIS modal is still open
   let modalClosed = false;
   let isUploadingResume = false;
   let isSavingProfile = false;
-  // Dirty check for backdrop clicks (buttons still close directly).
+  const stillOpen = () => !modalClosed && isModalCurrent(modalEl);
+  // Dirty check shared by backdrop, ✕ and Cancel.
   const initialProfile = {};
   profileForm.querySelectorAll("input:not([type=file]), textarea").forEach(el => {
     if (el.name) initialProfile[el.name] = el.value;
@@ -286,77 +297,97 @@ function openProfile(preserved = {}) {
     [...profileForm.querySelectorAll('input[type="file"]')].some(i => i.files.length > 0)
     || [...profileForm.querySelectorAll("input:not([type=file]), textarea")]
       .some(el => el.name && el.value !== (initialProfile[el.name] ?? ""));
-  root.querySelectorAll("button[data-close]").forEach(el => el.addEventListener("click", close));
-  root.querySelector(".modal-backdrop").addEventListener("click", (e) => {
-    if (e.target !== e.currentTarget) return;
+  function requestClose() {
     if (isUploadingResume || isSavingProfile) return; // never close mid-save/upload
     if (profileDirty() && !confirm("Discard your profile changes?")) return;
     close();
+  }
+  root.querySelectorAll("button[data-close]").forEach(el => el.addEventListener("click", requestClose));
+  root.querySelector(".modal-backdrop").addEventListener("click", (e) => {
+    if (e.target !== e.currentTarget) return;
+    requestClose();
   });
   root.querySelector("[data-modal]").addEventListener("click", e => e.stopPropagation());
   function close() {
-    if (isUploadingResume || isSavingProfile) return; // ✕/Cancel blocked mid-upload/save, like backdrop
-    modalClosed = true; root.innerHTML = "";
+    if (isUploadingResume || isSavingProfile) return;
+    modalClosed = true;
+    if (isModalCurrent(modalEl)) root.innerHTML = "";
   }
   const setCloseDisabled = (disabled) =>
     root.querySelectorAll("button[data-close]").forEach(el => { el.disabled = disabled; });
 
-  const viewResumeBtn = root.querySelector("[data-view-resume]");
-  if (viewResumeBtn) {
-    viewResumeBtn.addEventListener("click", async () => {
-      if (viewResumeBtn.disabled) return; // double-click: one fetch, one tab
-      viewResumeBtn.disabled = true;
-      const win = window.open("", "_blank");
-      try {
-        const blob = await api.blob("/api/users/me/resume-file");
-        if ((blob.type || "").includes("wordprocessingml")) {
-          if (win) win.close();
-          const dl = URL.createObjectURL(blob);
-          const link = document.createElement("a");
-          link.href = dl; link.download = "resume.docx";
-          document.body.appendChild(link); link.click(); link.remove();
-          setTimeout(() => URL.revokeObjectURL(dl), 60000);
-          toast.success("CV is a Word file — downloaded instead");
-          return;
-        }
-        const pdfBlob = blob.type === "application/pdf"
-          ? blob : new Blob([blob], { type: "application/pdf" });
-        const url = URL.createObjectURL(pdfBlob);
-        if (win && !win.closed) {
-          win.location.href = url;
-          setTimeout(() => URL.revokeObjectURL(url), 60000);
-        } else if (window.open(url, "_blank")) {
-          setTimeout(() => URL.revokeObjectURL(url), 60000);
-        } else {
-          URL.revokeObjectURL(url);
-          toast.error("Popup blocked — please allow popups for this site to view your resume.");
-        }
-      } catch (err) {
-        if (win) win.close();
-        toast.error(err.message || "Could not open your resume");
-      } finally {
-        viewResumeBtn.disabled = false;
-      }
-    });
-  }
-
   const fileInput = root.querySelector('input[name="resume"]');
   const saveBtn = root.querySelector("#save-profile-btn");
   const statusText = root.querySelector("#cv-status-text");
+  const resumeBtns = () => [root.querySelector("[data-view-resume]"),
+                             root.querySelector("[data-download-resume]")].filter(Boolean);
+  function downloadResumeBlob(blob) {
+    const isDocx = (blob.type || "").includes("wordprocessingml");
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url; link.download = isDocx ? "resume.docx" : "resume.pdf";
+    document.body.appendChild(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+  async function fetchOwnResume() {
+    resumeBtns().forEach(x => { x.disabled = true; });
+    try { return await api.blob("/api/users/me/resume-file"); }
+    finally { resumeBtns().forEach(x => { x.disabled = false; }); }
+  }
+  root.querySelector("[data-view-resume]")?.addEventListener("click", async (e) => {
+    if (e.currentTarget.disabled) return; // double-click: one fetch, one tab
+    const win = window.open("", "_blank");
+    try {
+      const blob = await fetchOwnResume();
+      if (!stillOpen()) { if (win) win.close(); return; } // closed during fetch: cancel open
+      if ((blob.type || "").includes("wordprocessingml")) {
+        if (win) win.close();
+        downloadResumeBlob(blob);
+        toast.success("CV is a Word file — downloaded instead");
+        return;
+      }
+      const pdfBlob = blob.type === "application/pdf"
+        ? blob : new Blob([blob], { type: "application/pdf" });
+      const url = URL.createObjectURL(pdfBlob);
+      if (win && !win.closed) {
+        win.location.href = url;
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      } else if (window.open(url, "_blank")) {
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      } else {
+        URL.revokeObjectURL(url);
+        toast.error("Popup blocked — please allow popups for this site to view your resume.");
+      }
+    } catch (err) {
+      if (win) win.close();
+      if (stillOpen()) toast.error(err.message || "Could not open your resume");
+    }
+  });
+  root.querySelector("[data-download-resume]")?.addEventListener("click", async (e) => {
+    if (e.currentTarget.disabled) return;
+    try {
+      const blob = await fetchOwnResume();
+      if (!stillOpen()) return; // closed during fetch: cancel download
+      downloadResumeBlob(blob);
+    } catch (err) {
+      if (stillOpen()) toast.error(err.message || "Could not download your resume");
+    }
+  });
 
   fileInput.addEventListener("change", async (e) => {
     const file = e.target.files[0];
-    if (!file || isUploadingResume) return; // ignore second selection while uploading
+    if (!file || isUploadingResume || isSavingProfile) return; // ignore second selection while busy
     isUploadingResume = true;
     fileInput.disabled = true;
     setCloseDisabled(true);
+    resumeBtns().forEach(x => { x.disabled = true; });
 
     // Capture unsaved edits (fields differing from the saved profile) so the
     // resume auto-fill reopen does not discard them.
     const saved = {
       full_name: u.full_name || "", city: u.city || "", phone: u.phone || "",
       education: u.education || "", experience: u.experience || "",
-      skills: (u.skills || []).join(", "), bio: u.bio || "",
+      skills: skillsText(u), bio: u.bio || "",
     };
     const preserved = {};
     for (const [name, savedValue] of Object.entries(saved)) {
@@ -372,24 +403,29 @@ function openProfile(preserved = {}) {
       await authVM.uploadResume(file);
       toast.success("CV processed! Profile updated automatically.");
       await authVM.loadMe();
-      if (modalClosed) return; // user closed it during upload: do not reopen
-      statusText.innerHTML = `<span style="color:var(--mint-500);font-weight:600">✅ CV processed successfully!</span>`;
+      // Closed or navigated away during upload: never resurrect the modal.
+      if (!stillOpen() || !onDashboard()) return;
       openProfile(preserved); // reopen with extracted data + unsaved edits kept
       // Refresh dashboard data behind the modal WITHOUT a fake hashchange
       // (that closed modal-root and instantly killed the reopened profile).
-      if (onDashboard()) loadDashboardData(lastCtx, dashboardSeq);
+      // Chat auto-open param was consumed on first load, so this reload
+      // cannot retrigger the chat modal over the profile.
+      loadDashboardData(lastCtx, dashboardSeq);
     } catch (err) {
       toast.error(err.message || "Failed to process CV");
-      if (!modalClosed) {
+      if (stillOpen()) {
         statusText.innerHTML = `Current: <span style="color:var(--c-danger)">Failed to process.</span>`;
         saveBtn.disabled = false;
         saveBtn.textContent = "Save changes";
       }
     } finally {
       isUploadingResume = false;
-      fileInput.disabled = false;
-      fileInput.value = "";
-      if (!modalClosed) setCloseDisabled(false);
+      if (stillOpen()) {
+        fileInput.disabled = false;
+        fileInput.value = "";
+        setCloseDisabled(false);
+        resumeBtns().forEach(x => { x.disabled = false; });
+      }
     }
   });
 
@@ -401,8 +437,10 @@ function openProfile(preserved = {}) {
     if (!cityInput.value) { toast.error("Please enter your city."); cityInput.focus(); return; }
     isSavingProfile = true;
     setCloseDisabled(true);
+    fileInput.disabled = true; // M4: no CV upload racing the save
+    resumeBtns().forEach(x => { x.disabled = true; });
     const fd = new FormData(e.target);
-    
+
     saveBtn.disabled = true;
     saveBtn.textContent = "Saving...";
 
@@ -417,14 +455,20 @@ function openProfile(preserved = {}) {
         skills: (fd.get("skills") || "").split(",").map(s => s.trim()).filter(Boolean),
       });
       isSavingProfile = false; // allow close() past its mid-save guard
-      close();
-      window.dispatchEvent(new Event("hashchange"));
+      const wasOpen = stillOpen();
+      if (wasOpen) close(); // only close if this same modal is still open
+      // Re-render only if still on the originating route (dashboard).
+      if (onDashboard()) window.dispatchEvent(new Event("hashchange"));
     } catch (err) {
-      toast.error(err.message);
       isSavingProfile = false;
-      setCloseDisabled(false);
-      saveBtn.disabled = false;
-      saveBtn.textContent = "Save changes";
+      if (stillOpen()) {
+        toast.error(err.message);
+        setCloseDisabled(false);
+        fileInput.disabled = false;
+        resumeBtns().forEach(x => { x.disabled = false; });
+        saveBtn.disabled = false;
+        saveBtn.textContent = "Save changes";
+      }
     }
   });
 }

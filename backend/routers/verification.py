@@ -18,7 +18,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, RedirectResponse
-from sqlalchemy import update
+from sqlalchemy import or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -46,6 +46,9 @@ MAX_BUSINESS_PHOTOS = 5
 def request_out(req: VerificationRequest, db: Session, enrich: bool = False) -> VerificationRequestOut:
     out = VerificationRequestOut.model_validate(req)
     out.files = req.files
+    if (req.status or "") == "uploading":
+        out.status_note = ("Upload in progress — not yet submitted for "
+                           "admin review")
     if enrich:
         user = db.get(User, req.user_id)
         if user:
@@ -143,6 +146,10 @@ async def submit(
         if not has_document:
             raise HTTPException(400, "Please upload your student ID card or enrollment proof")
     else:  # employer
+        if document_type.strip() not in (
+                "", "business_registration", "business_card", "letterhead", "other"):
+            raise HTTPException(
+                400, "Choose a valid document type for a business document")
         if not business_type.strip():
             raise HTTPException(400, "Business type is required")
         if not address.strip():
@@ -156,15 +163,13 @@ async def submit(
         if len(photos) > MAX_BUSINESS_PHOTOS:
             raise HTTPException(400, f"Maximum {MAX_BUSINESS_PHOTOS} business photos allowed")
 
-    # 1) Validate + compress EVERYTHING before creating anything.
-    prepared = []
-    if has_document:
-        prepared.append(("document", await _prepare(document, DOC_EXTS, MAX_DOC_BYTES, "Document")))
-    for f in photos:
-        prepared.append(("business_photo",
-                         await _prepare(f, IMAGE_EXTS, MAX_PHOTO_BYTES, f"Photo {f.filename}")))
+    initial_status = getattr(user, "verification_status", "unverified") or "unverified"
+    uid, role, full_name = user.id, user.role, user.full_name
 
-    # 2) Create the request (partial unique index guards parallel submits).
+    # 1) Create the 'uploading' request FIRST (H3b): an admin override or
+    # identity change during the slow file-prep below can then cancel
+    # this row, and our conditional flip to pending will fail instead of
+    # overwriting the override. Partial unique index guards parallels.
     req = VerificationRequest(
         user_id=user.id,
         role=user.role,
@@ -182,7 +187,42 @@ async def submit(
     except IntegrityError:
         db.rollback()
         raise HTTPException(400, "Your verification request is already pending admin review")
-    db.refresh(req)
+    req_id = req.id
+    db.close()  # M4: no connection held during file prep/storage
+
+    # 2) Validate + compress everything; on failure remove the uploading
+    # row so the user is never stuck.
+    try:
+        prepared = []
+        if has_document:
+            prepared.append(("document", await _prepare(document, DOC_EXTS, MAX_DOC_BYTES, "Document")))
+        for f in photos:
+            prepared.append(("business_photo",
+                             await _prepare(f, IMAGE_EXTS, MAX_PHOTO_BYTES, f"Photo {f.filename}")))
+    except Exception:
+        db.query(VerificationRequest).filter(
+            VerificationRequest.id == req_id,
+            VerificationRequest.status == "uploading").delete(
+                synchronize_session=False)
+        db.commit()
+        raise
+
+    # H3b re-check: admin override during prep wins.
+    fresh_user = db.get(User, uid)
+    fresh_status = (getattr(fresh_user, "verification_status", "unverified")
+                    or "unverified") if fresh_user else "unverified"
+    req = db.get(VerificationRequest, req_id)
+    if (not req or req.status != "uploading"
+            or fresh_status == "verified" or fresh_status != initial_status):
+        if req and req.status == "uploading":
+            db.query(VerificationRequest).filter(
+                VerificationRequest.id == req_id).delete(
+                    synchronize_session=False)
+            db.commit()
+        raise HTTPException(
+            409, "Your verification status was changed by an admin while "
+                 "uploading. Please check your status and try again if needed.")
+    db.close()
 
     # 3) Store files; on any failure delete stored files + the request so
     #    the user is never stuck in "pending" with an incomplete request.
@@ -192,11 +232,11 @@ async def submit(
             meta = await run_in_threadpool(
                 storage.store_file,
                 item["data"], item["filename"] or "file", item["content_type"],
-                user.id, user.role, kind,
+                uid, role, kind,
             )
             stored.append(meta)
             db.add(VerificationFile(
-                request_id=req.id,
+                request_id=req_id,
                 kind=kind,
                 provider=meta["provider"],
                 storage_key=meta["storage_key"],
@@ -210,13 +250,24 @@ async def submit(
         # a concurrent state change is never overwritten.
         flipped = db.execute(
             update(VerificationRequest)
-            .where(VerificationRequest.id == req.id,
+            .where(VerificationRequest.id == req_id,
                    VerificationRequest.status == "uploading")
             .values(status="pending")
         )
         if flipped.rowcount == 0:
             raise RuntimeError("request state changed during upload")
-        user.verification_status = "pending"
+        # Conditional user flip: only if status is still what it was at
+        # submit start — an admin override during storage wins (H3b).
+        status_cond = User.verification_status == initial_status
+        if initial_status == "unverified":  # legacy NULL counts as unverified
+            status_cond = or_(status_cond, User.verification_status.is_(None))
+        user_flipped = db.execute(
+            update(User)
+            .where(User.id == uid, status_cond)
+            .values(verification_status="pending")
+        )
+        if user_flipped.rowcount == 0:
+            raise RuntimeError("verification status changed during upload")
         # NOTE: company_name is only updated when an admin APPROVES, so an
         # unapproved name can't impersonate another business.
         for admin in db.query(User).filter(User.role == "admin").all():
@@ -224,20 +275,29 @@ async def submit(
                 user_id=admin.id,
                 type="verification",
                 title="New verification request",
-                content=f"{user.full_name} ({user.role}) submitted a verification request for '{req.organization}'.",
+                content=f"{full_name} ({role}) submitted a verification request for '{organization.strip()}'.",
             ))
         db.commit()
-    except Exception:
+    except Exception as exc:
         db.rollback()
         for meta in stored:
             await run_in_threadpool(storage.delete_file, meta["provider"],
                                     meta["storage_key"], meta["resource_type"])
-        db.query(VerificationFile).filter(VerificationFile.request_id == req.id).delete()
-        db.query(VerificationRequest).filter(VerificationRequest.id == req.id).delete()
+        db.query(VerificationFile).filter(VerificationFile.request_id == req_id).delete(
+            synchronize_session=False)
+        # Only delete if still ours to delete; if an admin cancelled it,
+        # the cancelled row is the record of that decision.
+        db.query(VerificationRequest).filter(
+            VerificationRequest.id == req_id,
+            VerificationRequest.status.in_(("uploading", "pending"))).delete(
+                synchronize_session=False)
         db.commit()
+        if "changed during upload" in str(exc):
+            raise HTTPException(409, "Your verification status changed during "
+                                     "upload. Please check your status and try again.")
         raise HTTPException(500, "Could not store your verification files. Please try again.")
 
-    db.refresh(req)
+    req = db.get(VerificationRequest, req_id)
     return request_out(req, db)
 
 
@@ -288,7 +348,8 @@ def cancel(user: User = Depends(get_current_user), db: Session = Depends(get_db)
     return my_status(user, db)
 
 
-@router.get("/files/{file_id}")
+@router.get("/files/{file_id}",
+            dependencies=[Depends(rate_limit("verification-file", 120, per_user=True))])
 def get_file(file_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Private file access: only the owner and admins. Never public."""
     vf = db.get(VerificationFile, file_id)
@@ -297,16 +358,26 @@ def get_file(file_id: int, user: User = Depends(get_current_user), db: Session =
     req = db.get(VerificationRequest, vf.request_id)
     if not req or (user.role != "admin" and req.user_id != user.id):
         raise HTTPException(404, "File not found")  # no existence oracle
-    if vf.provider == "cloudinary":
-        return RedirectResponse(storage.signed_url(vf.storage_key, vf.resource_type))
-    path = storage.local_path(vf.storage_key)
+    provider, key, rtype, ctype = (vf.provider, vf.storage_key,
+                                   vf.resource_type, vf.content_type)
+    db.close()  # M4: release session before serving/fetching
+    if provider == "cloudinary":
+        if not key:
+            raise HTTPException(404, "File not found")
+        return RedirectResponse(storage.signed_url(key, rtype))
+    try:
+        path = storage.local_path(key)
+    except (ValueError, TypeError):
+        raise HTTPException(404, "File not found")  # traversal key: 404, not 500
     if not os.path.exists(path):
         raise HTTPException(404, "File no longer exists on the server")
     # Serve only sniffed-safe types; anything else downloads as binary.
-    media_type = vf.content_type if vf.content_type in (
+    media_type = ctype if ctype in (
         "image/jpeg", "application/pdf"
     ) else "application/octet-stream"
     return FileResponse(
         path, media_type=media_type,
-        headers={"X-Content-Type-Options": "nosniff"},
+        headers={"X-Content-Type-Options": "nosniff",
+                 "Content-Security-Policy": "sandbox",
+                 "Cache-Control": "private, no-store"},
     )

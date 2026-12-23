@@ -2,6 +2,15 @@ import { api, tokenStore } from "../core/api.js";
 import { toast } from "../core/toast.js";
 import { session } from "../core/store.js";
 import { User } from "../models/user.model.js";
+import { chatVM } from "./chat.vm.js";
+
+// Any session change (login/register while signed in as someone else,
+// logout, identity change on loadMe) must drop the previous AI chat and
+// let the app clear per-user module state (admin/jobs/applicants/...).
+function sessionChanged() {
+  chatVM.reset();
+  window.dispatchEvent(new Event("sh-session-changed"));
+}
 
 export const authVM = {
   async register(form) {
@@ -15,6 +24,7 @@ export const authVM = {
       }
       throw err;
     }
+    sessionChanged(); // drop any previous user's chat/state first
     tokenStore.set(res.access_token);
     session.user = User.from(res.user);
     session.token = res.access_token;
@@ -24,6 +34,7 @@ export const authVM = {
 
   async login(form) {
     const res = await api.post("/api/auth/login", form, { auth: false });
+    sessionChanged(); // drop any previous user's chat/state first
     tokenStore.set(res.access_token);
     session.user = User.from(res.user);
     session.token = res.access_token;
@@ -36,12 +47,14 @@ export const authVM = {
     if (!token) return null;
     try {
       const me = await api.get("/api/users/me");
+      if (session.user && Number(session.user.id) !== Number(me.id)) sessionChanged();
       session.user = User.from(me);
       session.token = token;
       return session.user;
     } catch (err) {
       if (err && (err.status === 401 || err.status === 403)) {
         // Token really is invalid/suspended: drop the session.
+        if (session.user) sessionChanged();
         tokenStore.clear();
         session.user = null;
         session.token = "";
@@ -58,6 +71,7 @@ export const authVM = {
   },
 
   logout() {
+    sessionChanged();
     tokenStore.clear();
     session.user = null;
     session.token = "";

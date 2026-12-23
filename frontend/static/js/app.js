@@ -7,13 +7,15 @@ import { setChatRefresh, chatVM } from "./viewmodels/chat.vm.js";
 
 import { homeView } from "./views/home.view.js";
 import { loginView, registerView, forgotView, resetView, verifyPendingView } from "./views/auth.view.js";
-import { jobsView, bindJobs } from "./views/jobs.view.js";
+import { jobsView, bindJobs, clearJobsState } from "./views/jobs.view.js";
 import { jobDetailView } from "./views/job-detail.view.js";
 import { studentDashboardView } from "./views/student-dashboard.view.js";
 import { employerDashboardView, clearApplicantsCache } from "./views/employer-dashboard.view.js";
 import { renderChatWidget, bindChatWidget } from "./views/chat-widget.view.js";
 import { renderNotificationBell, bindNotificationEvents, isNotificationPanelOpen, updateNotificationBadge } from "./views/notifications.view.js";
-import { adminDashboardView } from "./views/admin.view.js";
+import { adminDashboardView, clearAdminState } from "./views/admin.view.js";
+import { clearVerificationState } from "./views/verification.view.js";
+import { installModalGuards } from "./core/modal.js";
 import { aboutView, privacyView, contactView, bindContact } from "./views/info.view.js";
 import { closeChatModal } from "./views/chat-modal.view.js";
 
@@ -108,7 +110,20 @@ function closeModalRoot() {
   const root = document.getElementById("modal-root");
   if (root) root.innerHTML = "";
 }
-window.addEventListener("sh-session-expired", () => { stopNotificationPolling(); closeModalRoot(); clearApplicantsCache(); chatVM.reset(); });
+function clearPerUserState() {
+  stopNotificationPolling(); // unread count belongs to previous session; login restarts polling
+  closeModalRoot();
+  clearApplicantsCache();
+  clearAdminState();       // admin tab/filters/search + verification thumbnails
+  clearJobsState();        // jobs filters/results
+  clearVerificationState();
+  chatVM.reset();          // AI chat history/draft
+}
+window.addEventListener("sh-session-expired", () => { stopNotificationPolling(); clearPerUserState(); });
+// Login/register while signed in as someone else, logout, identity change:
+// previous user's chat and module state must not leak into the new session.
+window.addEventListener("sh-session-changed", clearPerUserState);
+installModalGuards(); // Escape-to-close + body scroll lock for all modals
 
 window.addEventListener("refresh-notifications", () => {
   unreadNotifCount = -1; 
@@ -148,9 +163,14 @@ function navHTML() {
 }
 
 function footerHTML() {
+  const u = session.user;
   const productLinks = isAdmin()
     ? `<li><a href="#/admin">Admin Panel</a></li>`
-    : `<li><a href="#/jobs">Browse jobs</a></li><li><a href="#/register">Post a job</a></li><li><a href="#/dashboard">Dashboard</a></li>`;
+    : u?.role === "employer"
+      ? `<li><a href="#/jobs">Browse jobs</a></li><li><a href="#/dashboard">Post a job</a></li><li><a href="#/dashboard">Dashboard</a></li>`
+      : u
+        ? `<li><a href="#/jobs">Browse jobs</a></li><li><a href="#/dashboard">Dashboard</a></li>`
+        : `<li><a href="#/jobs">Browse jobs</a></li><li><a href="#/register">Post a job</a></li>`; // guest: no Dashboard
   return `
   <footer class="footer">
     <div class="container footer__grid">
@@ -218,9 +238,7 @@ async function render() {
 }
 
 function handleLogout() {
-  closeModalRoot();
-  clearApplicantsCache(); // applicant PII must not survive logout
-  chatVM.reset(); // AI chat history/draft must not survive logout either
+  clearPerUserState(); // applicant PII / chat / admin+jobs state must not survive logout
   stopNotificationPolling();
   authVM.logout();
   if (window.location.hash === "#/" || window.location.hash === "") render();

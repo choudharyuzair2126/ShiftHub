@@ -17,6 +17,34 @@ from ..services.matching_service import match_score
 
 router = APIRouter(prefix="/api/applications", tags=["applications"])
 
+
+def job_approved(job) -> bool:
+    """Legacy NULL/'' moderation counts as approved (one definition)."""
+    return job is not None and (job.moderation_status or "approved") == "approved"
+
+
+def _lock_job(db: Session, job_id: int):
+    """Lock the job row (M2) so an admin moderation change cannot slip
+    between our approved-check and our write in the same transaction."""
+    return (db.query(Job).filter(Job.id == job_id)
+            .with_for_update().first())
+
+
+def _employer_pipeline_guard(db: Session, job, student_id=None, lock=False):
+    """H2/M3: employer pipeline access (applicants/PII/resume/status/
+    shortlist/messages) only for an APPROVED job and a non-suspended
+    student. Raises 403; caller must have verified ownership already."""
+    if not job_approved(job):
+        db.rollback()
+        raise HTTPException(
+            403, "This job is not approved by admin yet, so its applicants "
+                 "cannot be accessed")
+    if student_id is not None:
+        student = db.get(User, student_id)
+        if student is not None and getattr(student, "is_suspended", False):
+            db.rollback()
+            raise HTTPException(403, "This student account is suspended")
+
 ALLOWED_TRANSITIONS = {
     "pending": {"shortlisted", "rejected"},
     "shortlisted": {"hired", "rejected"},
@@ -53,7 +81,7 @@ def _enrich(a: Application, db: Session) -> ApplicationOut:
         out.student_education = student.education
         out.student_experience = student.experience
         out.student_has_resume = bool(student.resume_path)
-        out.student_verification_status = getattr(student, "verification_status", "unverified")
+        out.student_verification_status = getattr(student, "verification_status", None) or "unverified"
 
     if job and student:
         out.match_score = match_score(student, job)
@@ -75,8 +103,8 @@ def apply(job_id: int, data: ApplicationCreate,
     # lands. It can no longer slip between check and commit.
     j = (db.query(Job).filter(Job.id == job_id)
          .with_for_update().first())
-    if (not j or not j.is_active or (j.employer and j.employer.is_suspended)
-            or (j.moderation_status or "approved") != "approved"):
+    if (not j or j.is_active is False or (j.employer and j.employer.is_suspended)
+            or not job_approved(j)):
         db.rollback()
         raise HTTPException(404, "Job not available")
 
@@ -98,7 +126,7 @@ def apply(job_id: int, data: ApplicationCreate,
         # L7: an admin reject may have landed after our first check —
         # re-read the job inside this transaction and roll back if so.
         db.expire(j)
-        if (j.moderation_status or "approved") != "approved" or not j.is_active:
+        if not job_approved(j) or j.is_active is False:
             db.rollback()
             raise HTTPException(404, "Job not available")
         db.commit()
@@ -147,9 +175,13 @@ def job_apps(
     j = db.get(Job, job_id)
     if not j or j.employer_id != user.id:
         raise HTTPException(404, "Not found")
+    _employer_pipeline_guard(db, j)  # H2: pending/rejected -> no PII list
     rows = (
         db.query(Application)
-        .filter(Application.job_id == job_id)
+        .join(User, Application.student_id == User.id)
+        .filter(Application.job_id == job_id,
+                # M3: suspended students' PII is not shown to employers.
+                (User.is_suspended == False) | (User.is_suspended.is_(None)))  # noqa: E712
         .order_by(Application.match_score.desc())
         .offset(offset)
         .limit(limit)
@@ -165,18 +197,19 @@ def update_status(app_id: int, status: str,
     a = db.get(Application, app_id)
     if not a:
         raise HTTPException(404, "Not found")
-    j = db.get(Job, a.job_id)
+    j = _lock_job(db, a.job_id)  # M2: recheck approved under the lock
     if not j or j.employer_id != user.id:
+        db.rollback()
         raise HTTPException(404, "Not found")  # no existence oracle
-    if (j.moderation_status or "approved") == "rejected":
-        raise HTTPException(
-            400, "This job was rejected by admin, so its applications "
-                 "can no longer be updated")
+    _employer_pipeline_guard(db, j, student_id=a.student_id)
     if status not in ALLOWED_TRANSITIONS:
+        db.rollback()
         raise HTTPException(400, "Invalid status")
     if status == a.status:
+        db.rollback()
         return {"ok": True}  # no-op: no duplicate notification
     if status not in ALLOWED_TRANSITIONS.get(a.status, set()):
+        db.rollback()
         raise HTTPException(
             400, f"Cannot change application status from {a.status} to {status}"
         )
@@ -207,16 +240,15 @@ def update_status(app_id: int, status: str,
     return {"ok": True}
 
 
-@router.post("/job/{job_id}/auto-shortlist")
+@router.post("/job/{job_id}/auto-shortlist",
+             dependencies=[Depends(rate_limit("auto-shortlist", 30, per_user=True))])
 def auto_shortlist(job_id: int, user: User = Depends(require_role("employer")),
                    db: Session = Depends(get_db)):
-    j = db.get(Job, job_id)
+    j = _lock_job(db, job_id)  # M2
     if not j or j.employer_id != user.id:
+        db.rollback()
         raise HTTPException(404, "Job not found or unauthorized")
-    if (j.moderation_status or "approved") == "rejected":
-        raise HTTPException(
-            400, "This job was rejected by admin, so applicants "
-                 "can no longer be shortlisted")
+    _employer_pipeline_guard(db, j)
 
     # Cap the load: shortlisting only needs the strongest applicants, and
     # an unbounded .all() on a viral job would load every application.
@@ -228,6 +260,7 @@ def auto_shortlist(job_id: int, user: User = Depends(require_role("employer")),
         .all()
     )
     if not apps:
+        db.rollback()
         raise HTTPException(400, "No applications to shortlist")
 
     # Recompute fresh scores; rejected/hired are never resurrected or demoted.
@@ -237,6 +270,8 @@ def auto_shortlist(job_id: int, user: User = Depends(require_role("employer")),
     eligible = []
     for a in apps:
         student = db.get(User, a.student_id)
+        if student is not None and getattr(student, "is_suspended", False):
+            continue  # M3: never shortlist a suspended student
         score = match_score(student, j) if student else (a.match_score or 0.0)
         db.execute(
             update(Application).where(Application.id == a.id)
@@ -284,10 +319,13 @@ def get_app(app_id: int, user: User = Depends(get_current_user),
     if (user.role != "admin" and user.id != a.student_id
             and (not j or user.id != j.employer_id)):
         raise HTTPException(404, "Not found")  # no existence oracle
+    if user.role == "employer" and user.id != a.student_id:
+        _employer_pipeline_guard(db, j, student_id=a.student_id)  # H2/M3 PII
     return _enrich(a, db)
 
 
-@router.get("/{application_id}/resume")
+@router.get("/{application_id}/resume",
+            dependencies=[Depends(rate_limit("resume-stream", 60, per_user=True))])
 def application_resume(
     application_id: int,
     user: User = Depends(get_current_user),
@@ -301,22 +339,27 @@ def application_resume(
     a = db.get(Application, application_id)
     if not a:
         raise HTTPException(404, "Not found")
-    job = db.get(Job, a.job_id)
-    job_rejected = job is not None and (job.moderation_status or "approved") == "rejected"
+    job = _lock_job(db, a.job_id)  # M2: approved rechecked under lock
+    student = db.get(User, a.student_id)
+    student_suspended = bool(student is not None
+                             and getattr(student, "is_suspended", False))
     allowed = (
         user.role == "admin"
         or a.student_id == user.id
-        or (user.role == "employer" and job is not None
-            and job.employer_id == user.id and not job_rejected)
+        or (user.role == "employer" and job_approved(job)
+            and job.employer_id == user.id and not student_suspended)
     )
     if not allowed:
+        db.rollback()
         # 404, not 403: do not confirm the application/resume exists.
         raise HTTPException(404, "Not found")
-    student = db.get(User, a.student_id)
     if not student or not student.resume_path:
+        db.rollback()
         raise HTTPException(404, "No resume uploaded")
+    resume_path = student.resume_path
+    db.close()  # M4: release session/connection before network fetch
     try:
-        data, ext = fetch_resume_bytes(student.resume_path)
+        data, ext = fetch_resume_bytes(resume_path)
     except Exception:
         raise HTTPException(502, "Could not load the resume right now")
     if not data:
@@ -332,5 +375,6 @@ def application_resume(
             "Content-Disposition": f'inline; filename="resume{ext}"',
             "Cache-Control": "private, no-store",
             "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox",
         },
     )

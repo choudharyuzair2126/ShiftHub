@@ -138,6 +138,37 @@ def _ensure_schema_columns():
          warn="uq_applications_job_student index could NOT be created; "
               "duplicate-application protection is weakened.")
 
+    # M6: lowercase legacy mixed-case emails when no collision exists.
+    _run(
+        "UPDATE users SET email=LOWER(email) WHERE email <> LOWER(email) "
+        "AND NOT EXISTS (SELECT 1 FROM users u2 WHERE u2.id <> users.id "
+        "AND LOWER(u2.email) = LOWER(users.email))"
+    )
+    # Legacy moderation '' means approved, consistently.
+    if inspector.has_table("jobs"):
+        _run("UPDATE jobs SET moderation_status='approved' "
+             "WHERE moderation_status=''")
+    # NULL created_at / is_read / type / file sizes in legacy rows.
+    for table in ("users", "jobs", "applications", "messages",
+                  "notifications", "verification_requests",
+                  "verification_files", "city_checks", "admin_audit_logs",
+                  "contact_messages"):
+        if inspector.has_table(table):
+            cols = columns(table) or set()
+            if "created_at" in cols:
+                _run(f"UPDATE {table} SET created_at=CURRENT_TIMESTAMP "
+                     f"WHERE created_at IS NULL")
+    for table in ("messages", "notifications", "contact_messages"):
+        if inspector.has_table(table) and "is_read" in (columns(table) or set()):
+            _run(f"UPDATE {table} SET is_read=FALSE WHERE is_read IS NULL")
+    if inspector.has_table("notifications"):
+        _run("UPDATE notifications SET type='info' "
+             "WHERE type IS NULL OR type=''")
+    if inspector.has_table("verification_files"):
+        for col in ("size_bytes", "original_size_bytes"):
+            if col in (columns("verification_files") or set()):
+                _run(f"UPDATE verification_files SET {col}=0 WHERE {col} IS NULL")
+
     if inspector.has_table("verification_requests"):
         # 'uploading' rows are in-flight submissions; any left at startup
         # belong to an interrupted upload — cancel them so the user is not
@@ -193,8 +224,17 @@ def _seed_admin_from_env():
 
         db = SessionLocal()
         try:
-            user = db.query(User).filter(User.email == email).first()
+            from sqlalchemy import func as _func
+            user = (db.query(User)
+                    .filter(_func.lower(User.email) == email)
+                    .order_by(User.id).first())
             if user:
+                # Normalize stored casing if it cannot collide.
+                clash = (db.query(User)
+                         .filter(_func.lower(User.email) == email,
+                                 User.id != user.id).first())
+                if not clash:
+                    user.email = email
                 user.role = "admin"
                 user.password_hash = hash_password(password)
                 user.is_verified = True
@@ -307,11 +347,7 @@ app.include_router(contact.router)
 
 @app.get("/")
 def root():
-    return {
-        "app": settings.APP_NAME,
-        "status": "ok",
-        "environment": settings.APP_ENV,
-    }
+    return {"app": settings.APP_NAME, "status": "ok"}
 
 
 @app.get("/health")

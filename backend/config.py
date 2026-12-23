@@ -48,6 +48,12 @@ class Settings(BaseSettings):
     def _require_real_secret_in_production(self):
         # Fail closed: only an explicit development env may use the default
         # secret (a typo'd/missing APP_ENV must not silently run insecure).
+        if (self.APP_ENV.lower() != "development"
+                and self.SECRET_KEY and self.SECRET_KEY != "dev-secret-change-me"
+                and 16 <= len(self.SECRET_KEY) < 32):
+            # >=16 kept for existing deploys; 32+ strongly recommended.
+            print("⚠️  SECRET_KEY is shorter than 32 characters; "
+                  "please rotate to a 32+ character random secret.")
         if self.APP_ENV.lower() != "development" and (
             not self.SECRET_KEY or self.SECRET_KEY == "dev-secret-change-me" or len(self.SECRET_KEY) < 16
         ):

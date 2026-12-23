@@ -1,3 +1,5 @@
+import { session } from "./store.js";
+
 export class Router {
   constructor() {
     this.handlers = new Map();
@@ -26,7 +28,15 @@ export class Router {
       }
     }
     if (!handler) {
-      handler = () => `<div class="container section"><div class="empty"><div class="empty__icon">🔍</div><h3>Page not found</h3><p>The page you're looking for doesn't exist.</p></div></div>`;
+      handler = () => {
+        const u = session.user;
+        const ctas = u?.role === "admin"
+          ? `<a href="#/admin" class="btn btn--primary mt-4">Open Admin Panel</a>`
+          : u
+            ? `<a href="#/dashboard" class="btn btn--primary mt-4">Go to Dashboard</a> <a href="#/jobs" class="btn btn--ghost mt-4">Browse jobs</a>`
+            : `<a href="#/" class="btn btn--primary mt-4">Go home</a> <a href="#/jobs" class="btn btn--ghost mt-4">Browse jobs</a>`;
+        return `<div class="container section"><div class="empty"><div class="empty__icon">🔍</div><h3>Page not found</h3><p>The page you're looking for doesn't exist.</p><div class="flex gap-2" style="justify-content:center;flex-wrap:wrap">${ctas}</div></div></div>`;
+      };
     }
     const html = await handler({ params });
     return { html, path };

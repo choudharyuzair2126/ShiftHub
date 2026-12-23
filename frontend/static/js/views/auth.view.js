@@ -72,6 +72,37 @@ export function resetView() {
 
 export function verifyPendingView() {
   const u = session.user;
+  if (!u) { // guest guard: no resend/sign-out for a session that doesn't exist
+    return `
+  <div class="auth-wrap">
+    <div class="auth-card" style="max-width:520px">
+      <div class="text-center mb-4">
+        <div style="font-size:3.25rem;line-height:1;margin-bottom:.5rem">📬</div>
+        <h2>Verify your email</h2>
+        <p class="text-muted text-sm" style="margin-top:.5rem">Sign in first, then we can resend your verification email.</p>
+      </div>
+      <div class="flex flex-col gap-2 mt-4">
+        <a href="#/login" class="btn btn--primary w-full">Sign in</a>
+        <a href="#/register" class="btn btn--ghost w-full">Create account</a>
+      </div>
+    </div>
+  </div>`;
+  }
+  if (u.is_verified) {
+    const target = u.role === "admin" ? "#/admin" : "#/dashboard";
+    const label = u.role === "admin" ? "Open Admin Panel" : "Go to Dashboard";
+    return `
+  <div class="auth-wrap">
+    <div class="auth-card" style="max-width:520px">
+      <div class="text-center mb-4">
+        <div style="font-size:3.25rem;line-height:1;margin-bottom:.5rem">✅</div>
+        <h2>Email already verified</h2>
+        <p class="text-muted text-sm" style="margin-top:.5rem">Your account is active.</p>
+      </div>
+      <a href="${target}" class="btn btn--primary w-full mt-4">${label}</a>
+    </div>
+  </div>`;
+  }
   const email = u?.email || "your email";
   const firstName = (u?.full_name || "there").split(" ")[0];
 

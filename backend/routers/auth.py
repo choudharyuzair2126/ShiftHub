@@ -58,6 +58,14 @@ def _send_verification(user: User) -> None:
     )
 
 
+def _user_by_email(db: Session, email: str):
+    """Case-insensitive lookup (M6): legacy mixed-case rows must match,
+    and a differently-cased re-register must not create a duplicate."""
+    return (db.query(User)
+            .filter(func.lower(User.email) == (email or "").strip().lower())
+            .order_by(User.id).first())
+
+
 def _token_response(user: User) -> Token:
     return Token(
         access_token=create_token(user.id, getattr(user, "token_version", 0) or 0),
@@ -69,12 +77,14 @@ def _token_response(user: User) -> Token:
              dependencies=[Depends(rate_limit("register", 10))])
 def register(data: UserRegister, db: Session = Depends(get_db)):
     # Full AI-backed city check here (sync endpoint = threadpool), not in
-    # the schema validator on the event loop.
+    # the schema validator on the event loop. Release the DB session
+    # first so no connection is held during the AI call (M4).
+    db.close()
     try:
         data.city = validate_city(data.city)
     except ValueError as e:
         raise HTTPException(422, str(e))
-    if db.query(User).filter(User.email == data.email.lower()).first():
+    if _user_by_email(db, data.email):
         raise HTTPException(400, "Email already registered")
 
     u = User(
@@ -103,8 +113,9 @@ def register(data: UserRegister, db: Session = Depends(get_db)):
 @router.post("/login", response_model=Token,
              dependencies=[Depends(rate_limit("login", 60))])
 def login(data: UserLogin, db: Session = Depends(get_db)):
-    u = db.query(User).filter(User.email == data.email.lower()).first()
+    u = _user_by_email(db, data.email)
     if not u:
+        db.close()  # don't hold a connection during bcrypt (M4)
         _dummy_verify(data.password)
         raise HTTPException(401, "Invalid email or password")
 
@@ -153,11 +164,13 @@ def login(data: UserLogin, db: Session = Depends(get_db)):
         )
     db.refresh(u)
     attempts = u.failed_login_attempts or 0
+    uid, pw_hash, suspended = u.id, u.password_hash, bool(getattr(u, "is_suspended", False))
+    db.close()  # release connection during bcrypt (M4)
 
-    if not verify_password(data.password, u.password_hash):
+    if not verify_password(data.password, pw_hash):
         if attempts >= MAX_FAILED_ATTEMPTS:
             db.execute(
-                update(User).where(User.id == u.id)
+                update(User).where(User.id == uid)
                 .values(lockout_until=now + timedelta(minutes=LOCKOUT_MINUTES))
             )
             db.commit()
@@ -168,15 +181,17 @@ def login(data: UserLogin, db: Session = Depends(get_db)):
         # Generic message: don't reveal that the account exists.
         raise HTTPException(401, "Invalid email or password")
 
-    if getattr(u, "is_suspended", False):
-        raise HTTPException(403, "Your account has been suspended. Please contact ShiftHub support.")
-
-    if password_needs_rehash(data.password, u.password_hash):
-        u.password_hash = hash_password(data.password)
-    u.failed_login_attempts = 0
-    u.lockout_until = None
+    # H1: correct password always resets the counter/lockout, even for a
+    # suspended account — otherwise repeated correct-password logins
+    # while suspended permanently lock the account after reactivation.
+    values = {"failed_login_attempts": 0, "lockout_until": None}
+    if password_needs_rehash(data.password, pw_hash):
+        values["password_hash"] = hash_password(data.password)
+    db.execute(update(User).where(User.id == uid).values(**values))
     db.commit()
-    db.refresh(u)
+    if suspended:
+        raise HTTPException(403, "Your account has been suspended. Please contact ShiftHub support.")
+    u = db.get(User, uid)
     return _token_response(u)
 
 
@@ -188,7 +203,7 @@ def verify(token: str, db: Session = Depends(get_db)):
     if not u:
         raise HTTPException(400, "Invalid or expired verification link")
     expires = _aware(getattr(u, "verify_expires", None))
-    if expires is not None and expires < datetime.now(timezone.utc):
+    if expires is None or expires < datetime.now(timezone.utc):  # legacy NULL = expired
         raise HTTPException(400, "Verification link expired. Please request a new one.")
     u.is_verified = True
     u.verify_token = ""
@@ -215,7 +230,7 @@ def forgot(data: ForgotPassword, db: Session = Depends(get_db)):
     # generic either way.
     if not cooldown_ok(f"forgot:{data.email.lower()}", 60):
         return {"ok": True, "message": "If the email exists, a reset link has been sent."}
-    u = db.query(User).filter(User.email == data.email.lower()).first()
+    u = _user_by_email(db, data.email)
     if u:
         token = new_token()
         u.reset_token = hash_token(token)

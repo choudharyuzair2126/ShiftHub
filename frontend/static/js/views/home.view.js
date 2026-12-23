@@ -1,5 +1,38 @@
 import { api } from "../core/api.js";
+import { session } from "../core/store.js";
 import { verificationBadge } from "../viewmodels/verification.vm.js";
+
+// Role-aware CTAs (M1): admin only uses the panel; signed-in users go to
+// their dashboard; guests register.
+function heroCTAs() {
+  const u = session.user;
+  if (u?.role === "admin") return `<a href="#/admin" class="btn btn--primary btn--lg">Open Admin Panel</a>`;
+  if (u?.role === "employer") return `<a href="#/dashboard" class="btn btn--primary btn--lg">Post a job</a>
+          <a href="#/jobs" class="btn btn--ghost btn--lg">Browse jobs →</a>`;
+  if (u) return `<a href="#/dashboard" class="btn btn--primary btn--lg">Go to Dashboard</a>
+          <a href="#/jobs" class="btn btn--ghost btn--lg">Browse jobs →</a>`;
+  return `<a href="#/register" class="btn btn--primary btn--lg">Get started free</a>
+          <a href="#/jobs" class="btn btn--ghost btn--lg">Browse jobs →</a>`;
+}
+function bottomCTAs() {
+  const u = session.user;
+  const primary = `class="btn btn--lg" style="background:#fff;color:var(--brand-700)"`;
+  const ghost = `class="btn btn--lg" style="background:rgba(255,255,255,.15);color:#fff"`;
+  if (u?.role === "admin") return `<a href="#/admin" ${primary}>Open Admin Panel</a>`;
+  if (u?.role === "employer") return `<a href="#/dashboard" ${primary}>Post a job</a>
+          <a href="#/jobs" ${ghost}>Explore jobs</a>`;
+  if (u) return `<a href="#/dashboard" ${primary}>Go to Dashboard</a>
+          <a href="#/jobs" ${ghost}>Explore jobs</a>`;
+  return `<a href="#/register" ${primary}>Create free account</a>
+          <a href="#/jobs" ${ghost}>Explore jobs</a>`;
+}
+function postJobCTA() {
+  const u = session.user;
+  if (u?.role === "admin") return `<a href="#/admin" class="btn btn--primary btn--sm mt-3">Open Admin Panel</a>`;
+  if (u?.role === "employer") return `<a href="#/dashboard" class="btn btn--primary btn--sm mt-3">Post a job</a>`;
+  if (u) return `<a href="#/dashboard" class="btn btn--primary btn--sm mt-3">Go to Dashboard</a>`;
+  return `<a href="#/register" class="btn btn--primary btn--sm mt-3">Post a job</a>`;
+}
 
 export function homeView() {
   setTimeout(loadRealJobs, 0);
@@ -11,8 +44,7 @@ export function homeView() {
         <h1>Find <span class="grad">part-time jobs</span> that fit your student life.</h1>
         <p class="hero__lead">ShiftHub connects university and hostel students with trusted local businesses — cafes, shops, tuition centers — with AI-powered job matching and instant applications.</p>
         <div class="hero__cta">
-          <a href="#/register" class="btn btn--primary btn--lg">Get started free</a>
-          <a href="#/jobs" class="btn btn--ghost btn--lg">Browse jobs →</a>
+          ${heroCTAs()}
         </div>
         <div class="hero__stats" id="home-stats">
           <div class="hero__stat"><b>—</b><span>Students ready to work</span></div>
@@ -66,8 +98,7 @@ export function homeView() {
           Join students already finding flexible work through ShiftHub.
         </p>
         <div class="flex gap-3" style="justify-content:center;flex-wrap:wrap">
-          <a href="#/register" class="btn btn--lg" style="background:#fff;color:var(--brand-700)">Create free account</a>
-          <a href="#/jobs" class="btn btn--lg" style="background:rgba(255,255,255,.15);color:#fff">Explore jobs</a>
+          ${bottomCTAs()}
         </div>
       </div>
     </div>
@@ -92,31 +123,27 @@ function step(n, title, desc) {
     <p style="margin:.35rem 0 0;font-size:.9rem">${desc}</p>
   </div>`;
 }
-async function loadRealJobs() {
+function loadRealJobs() {
   const jobsEl = document.getElementById("home-jobs");
   const statsEl = document.getElementById("home-stats");
   if (!jobsEl && !statsEl) return;
-  // Stats and jobs fail independently: one broken endpoint must not
-  // blank the other, and failed stats hide the row instead of "—" forever.
-  const [jobsRes, statsRes] = await Promise.allSettled([
-    api.get("/api/jobs?limit=3"),
-    api.get("/api/jobs/public-stats"),
-  ]);
-  if (statsEl?.isConnected) {
-    if (statsRes.status === "fulfilled" && statsRes.value) {
-      const stats = statsRes.value;
+  // Stats and jobs paint independently as each settles (M7): a slow or
+  // broken endpoint must not hold up / blank the other. Captured elements
+  // are checked isConnected so a stale home render never paints over a
+  // newer page.
+  if (statsEl) {
+    api.get("/api/jobs/public-stats").then(stats => {
+      if (!statsEl.isConnected || !stats) return;
       statsEl.innerHTML = `
         <div class="hero__stat"><b>${escapeHtml(stats.students)}</b><span>Students ready to work</span></div>
         <div class="hero__stat"><b>${escapeHtml(stats.employers)}</b><span>Local employers</span></div>
         <div class="hero__stat"><b>${escapeHtml(stats.active_jobs)}</b><span>Live jobs</span></div>`;
-    } else {
-      statsEl.style.display = "none";
-    }
+    }).catch(() => { if (statsEl.isConnected) statsEl.style.display = "none"; });
   }
-  if (!jobsEl?.isConnected) return;
-  if (jobsRes.status === "fulfilled") {
-    const jobs = jobsRes.value;
-    jobsEl.innerHTML = jobs.length ? jobs.map(j => `
+  if (jobsEl) {
+    api.get("/api/jobs?limit=3").then(jobs => {
+      if (!jobsEl.isConnected) return;
+      jobsEl.innerHTML = jobs.length ? jobs.map(j => `
       <a class="mock-card" href="#/jobs/${escapeHtml(j.id)}" style="display:block;text-decoration:none;color:inherit">
         <div class="mock-row">
           <div>
@@ -130,13 +157,13 @@ async function loadRealJobs() {
       : `<div class="mock-card">
            <div style="font-weight:700;font-family:var(--font-display)">No jobs posted yet</div>
            <div class="text-muted text-sm mt-1">Employers: post the first job and students will see it here after admin approval.</div>
-           <a href="#/register" class="btn btn--primary btn--sm mt-3">Post a job</a>
+           ${postJobCTA()}
          </div>`;
-  } else {
-    jobsEl.innerHTML = `<div class="mock-card"><div class="text-muted text-sm">Could not load jobs right now. <a href="#/jobs">Browse jobs →</a></div></div>`;
+    }).catch(() => {
+      if (jobsEl.isConnected) jobsEl.innerHTML = `<div class="mock-card"><div class="text-muted text-sm">Could not load jobs right now. <a href="#/jobs">Browse jobs →</a></div></div>`;
+    });
   }
 }
-
 function escapeHtml(s) {
   return String(s ?? "").replace(/[&<>"']/g, c => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",

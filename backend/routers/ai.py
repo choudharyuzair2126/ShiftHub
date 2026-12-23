@@ -16,14 +16,17 @@ def chat(data: ChatRequest, db: Session = Depends(get_db)):
     jobs = (
         db.query(Job)
         .join(User, Job.employer_id == User.id)
-        .filter(Job.is_active == True, User.is_suspended == False,  # noqa: E712
+        .filter(or_(Job.is_active == True, Job.is_active.is_(None)),  # noqa: E712
+                or_(User.is_suspended == False, User.is_suspended.is_(None)),  # noqa: E712
                 # Moderation: never leak pending/rejected jobs (H1);
                 # legacy NULL counts as approved (one published definition).
                 or_(Job.moderation_status == "approved",
-                    Job.moderation_status.is_(None)))
+                    Job.moderation_status.is_(None),
+                    Job.moderation_status == ""))
         .limit(15)
         .all()
     )
     ctx = " | ".join([f"{j.title} in {j.city} ({j.category})" for j in jobs])
+    db.close()  # M4: release session before AI network call
     reply = ai_service.chat(data.message, [h.model_dump() for h in (data.history or [])], ctx)
     return {"reply": reply}

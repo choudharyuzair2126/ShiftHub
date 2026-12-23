@@ -7,9 +7,13 @@ import { toast } from "../core/toast.js";
 import { openChatModal } from "./chat-modal.view.js";
 import { verificationCardHTML, bindVerificationCard } from "./verification.view.js";
 import { verificationBadge } from "../viewmodels/verification.vm.js";
+import { currentModalEl, isModalCurrent, anyModalOpen } from "../core/modal.js";
 
 let currentApplicants = []; // module-scoped: applicant PII never goes on window
-export function clearApplicantsCache() { currentApplicants = []; }
+export function clearApplicantsCache() {
+  currentApplicants = [];
+  applicantsSeq++; // in-flight applicants fetch must not pop a modal after logout/navigation
+}
 window.addEventListener("hashchange", clearApplicantsCache);
 window.addEventListener("sh-session-expired", clearApplicantsCache);
 
@@ -31,9 +35,9 @@ export async function employerDashboardView(ctx) {
     if (seq !== dashboardSeq || !onDashboard()) return; // navigated away meanwhile
     bind(jobs);
     bindVerificationCard();
-    if (ctx && ctx.params && ctx.params.chat) {
+    if (ctx && ctx.params && ctx.params.chat && !anyModalOpen()) {
       const appId = Number(ctx.params.chat);
-      openChatModal(appId); 
+      openChatModal(appId);
       window.history.replaceState(null, null, window.location.pathname + "#/dashboard");
     }
   }, 0);
@@ -70,9 +74,10 @@ export async function employerDashboardView(ctx) {
               </div>
               <div class="flex gap-2 mt-4" style="flex-wrap: wrap;">
                 ${j.moderation_status === "rejected"
-                  ? `<button class="btn btn--primary btn--sm" data-resubmit-job="${escape(j.id)}">Resubmit for approval</button>`
+                  ? `<button class="btn btn--primary btn--sm" data-edit-job="${escape(j.id)}">✏️ Edit job</button>
+                     <button class="btn btn--soft btn--sm" data-resubmit-job="${escape(j.id)}">Resubmit for approval</button>`
                   : j.moderation_status === "pending"
-                    ? ""
+                    ? `<button class="btn btn--primary btn--sm" data-edit-job="${escape(j.id)}">✏️ Edit job</button>`
                     : `<button class="btn btn--soft btn--sm" data-view-apps="${escape(j.id)}">View applicants</button>
                        <button class="btn btn--ghost btn--sm" data-toggle-job="${escape(j.id)}">
                          ${j.is_active ? "Close Job" : "Reopen Job"}
@@ -86,9 +91,15 @@ export async function employerDashboardView(ctx) {
 }
 
 function bind(jobs) {
-  document.querySelector("[data-new-job]")?.addEventListener("click", openPostModal);
-  document.querySelector("[data-retry-jobs]")?.addEventListener("click", () =>
-    window.dispatchEvent(new Event("hashchange"))); // re-render dashboard
+  document.querySelector("[data-new-job]")?.addEventListener("click", () => openPostModal());
+  document.querySelectorAll("[data-edit-job]").forEach(b =>
+    b.addEventListener("click", () => {
+      const job = jobs.find(j => Number(j.id) === Number(b.dataset.editJob));
+      if (job) openPostModal(job);
+    }));
+  document.querySelector("[data-retry-jobs]")?.addEventListener("click", () => {
+    if (onDashboard()) window.dispatchEvent(new Event("hashchange")); // re-render dashboard
+  });
   
   document.querySelectorAll("[data-del-job]").forEach(b => b.addEventListener("click", async () => {
     if (b.disabled) return;
@@ -99,7 +110,7 @@ function bind(jobs) {
     try {
       await jobsVM.remove(Number(b.dataset.delJob));
       toast.success("Job deleted");
-      window.dispatchEvent(new Event("hashchange"));
+      if (onDashboard()) window.dispatchEvent(new Event("hashchange"));
     } catch (e) {
       toast.error(e.message);
       rowBtns.forEach(x => { x.disabled = false; });
@@ -115,7 +126,7 @@ function bind(jobs) {
     try {
       await jobsVM.toggleStatus(Number(b.dataset.toggleJob));
       toast.success("Job status updated");
-      window.dispatchEvent(new Event("hashchange"));
+      if (onDashboard()) window.dispatchEvent(new Event("hashchange"));
     } catch (e) {
       toast.error(e.message);
       rowBtns.forEach(x => { x.disabled = false; });
@@ -131,7 +142,7 @@ function bind(jobs) {
     try {
       await jobsVM.resubmit(Number(b.dataset.resubmitJob));
       toast.success("Job resubmitted — it will go live after admin approval.");
-      window.dispatchEvent(new Event("hashchange"));
+      if (onDashboard()) window.dispatchEvent(new Event("hashchange"));
     } catch (e) {
       toast.error(e.message);
       rowBtns.forEach(x => { x.disabled = false; });
@@ -153,15 +164,21 @@ function bind(jobs) {
 // Post Job Modal with AI Drafting
 // ---------------------------------------------------------------------------
 
-function openPostModal() {
+function openPostModal(editJob = null) {
+  const isEdit = !!editJob;
   const clientRequestId = (crypto.randomUUID ? crypto.randomUUID()
     : `req-${Date.now()}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`);
   const root = document.getElementById("modal-root");
+  const categories = ["General","Cafe","Restaurant","Retail","Tutoring","Delivery","Office","Events"];
+  if (editJob?.category && !categories.includes(editJob.category)) categories.unshift(editJob.category);
+  const jobTypes = ["Part-time","Full-time","Internship","Gig"];
+  if (editJob?.job_type && !jobTypes.includes(editJob.job_type)) jobTypes.unshift(editJob.job_type);
+  const editSkills = Array.isArray(editJob?.required_skills) ? editJob.required_skills.join(", ") : "";
   root.innerHTML = `
     <div class="modal-backdrop" data-close>
       <div class="modal" data-modal>
         <div class="modal__head">
-          <h3 style="margin:0">Post a new job</h3>
+          <h3 style="margin:0">${isEdit ? "Edit job" : "Post a new job"}</h3>
           <button class="btn btn--icon btn--ghost" data-close>✕</button>
         </div>
 
@@ -174,30 +191,31 @@ function openPostModal() {
         <form data-job-form>
           <div class="field">
             <label>Job Title <span style="color:var(--c-danger)">*</span></label>
-            <input class="input" name="title" required maxlength="150" placeholder="e.g. Barista, Math Tutor" />
+            <input class="input" name="title" required maxlength="150" placeholder="e.g. Barista, Math Tutor" value="${escape(editJob?.title || "")}" />
           </div>
           
           <div class="grid grid--2" style="gap:.75rem">
-            <div class="field"><label>City</label><input class="input" name="city" required maxlength="80" value="${escape(session.user?.city || "")}" list="city-suggestions" />${cityDatalist()}<div class="text-xs text-muted mt-1">Enter a real city name — cities not in the list are AI-verified and may take a few seconds</div></div>
+            <div class="field"><label>City</label><input class="input" name="city" required maxlength="80" value="${escape(editJob?.city || session.user?.city || "")}" list="city-suggestions" />${cityDatalist()}<div class="text-xs text-muted mt-1">Enter a real city name — cities not in the list are AI-verified and may take a few seconds</div></div>
             <div class="field"><label>Category</label>
               <select class="select" name="category">
-                ${["General","Cafe","Restaurant","Retail","Tutoring","Delivery","Office","Events"].map(c => `<option>${c}</option>`).join("")}
+                ${categories.map(c => `<option ${editJob?.category === c ? "selected" : ""}>${escape(c)}</option>`).join("")}
               </select>
             </div>
-            <div class="field"><label>Pay</label><input class="input" name="pay" maxlength="60" placeholder="Rs 300/hr" /></div>
+            <div class="field"><label>Pay</label><input class="input" name="pay" maxlength="60" placeholder="Rs 300/hr" value="${escape(editJob?.pay || "")}" /></div>
             <div class="field"><label>Job type</label>
-              <select class="select" name="job_type"><option>Part-time</option><option>Full-time</option><option>Internship</option><option>Gig</option></select>
+              <select class="select" name="job_type">${jobTypes.map(t => `<option ${editJob?.job_type === t ? "selected" : ""}>${escape(t)}</option>`).join("")}</select>
             </div>
-            <div class="field"><label>Shift</label><input class="input" name="shift" maxlength="60" placeholder="Evenings 5-9 PM" /></div>
-            <div class="field"><label>Address</label><input class="input" name="address" maxlength="200" /></div>
+            <div class="field"><label>Shift</label><input class="input" name="shift" maxlength="60" placeholder="Evenings 5-9 PM" value="${escape(editJob?.shift || "")}" /></div>
+            <div class="field"><label>Address</label><input class="input" name="address" maxlength="200" value="${escape(editJob?.address || "")}" /></div>
           </div>
           
-          <div class="field"><label>Required skills (comma-separated)</label><input class="input" name="required_skills" placeholder="Communication, POS" /></div>
-          <div class="field"><label>Description</label><textarea class="textarea" name="description" required maxlength="10000"></textarea></div>
+          <div class="field"><label>Required skills (comma-separated)</label><input class="input" name="required_skills" placeholder="Communication, POS" value="${escape(editSkills)}" /></div>
+          <div class="field"><label>Description</label><textarea class="textarea" name="description" required maxlength="10000">${escape(editJob?.description || "")}</textarea></div>
+          ${isEdit ? `<p class="text-sm text-muted">Saving sends the job back for admin approval${editJob.moderation_status === "rejected" && editJob.rejection_reason ? ` (rejected: ${escape(editJob.rejection_reason)})` : ""}.</p>` : ""}
           
           <div class="flex gap-2" style="justify-content:flex-end">
             <button type="button" class="btn btn--ghost" data-close>Cancel</button>
-            <button type="submit" class="btn btn--primary" data-post-job-btn>Post job</button>
+            <button type="submit" class="btn btn--primary" data-post-job-btn>${isEdit ? "Save changes" : "Post job"}</button>
           </div>
         </form>
       </div>
@@ -205,22 +223,29 @@ function openPostModal() {
 
   let isPosting = false;
   let modalOpen = true; // AI draft arriving after close/submit must do nothing
+  const modalEl = currentModalEl();
   const form = root.querySelector("[data-job-form]");
-  const isDirty = () => [...form.querySelectorAll("input, textarea")].some(el =>
-      el.value.trim() !== "" && !(el.name === "city" && el.value.trim() === (session.user?.city || "").trim()))
-    || form.querySelector('[name="category"]').value !== "General"
-    || form.querySelector('[name="job_type"]').value !== "Part-time";
-  root.querySelectorAll("button[data-close]").forEach(el => el.addEventListener("click", () => close()));
+  const initialValues = {};
+  form.querySelectorAll("input, textarea, select").forEach(el => {
+    if (el.name) initialValues[el.name] = el.value;
+  });
+  const isDirty = () => [...form.querySelectorAll("input, textarea, select")]
+    .some(el => el.name && el.value !== (initialValues[el.name] ?? ""));
+  function requestClose() {
+    if (isPosting) return; // ✕ / backdrop / Cancel blocked while posting
+    if (isDirty() && !confirm(isEdit ? "Discard your job changes?" : "Discard this job draft?")) return;
+    close();
+  }
+  root.querySelectorAll("button[data-close]").forEach(el => el.addEventListener("click", requestClose));
   root.querySelector(".modal-backdrop").addEventListener("click", (e) => {
     if (e.target !== e.currentTarget) return;
-    if (!isPosting && isDirty() && !confirm("Discard this job draft?")) return;
-    close();
+    requestClose();
   });
   root.querySelector("[data-modal]").addEventListener("click", e => e.stopPropagation());
   function close(force = false) {
-    if (isPosting && !force) return; // ✕ / backdrop / Cancel blocked while posting
+    if (isPosting && !force) return;
     modalOpen = false;
-    root.innerHTML = "";
+    if (isModalCurrent(modalEl)) root.innerHTML = ""; // only close THIS modal
   }
 
   const aiBtn = root.querySelector("#ai-draft-btn");
@@ -261,7 +286,7 @@ function openPostModal() {
       };
 
       const draft = await jobsVM.draftJob(payload);
-      if (!modalOpen || isPosting || !form.isConnected) return; // closed/submitted meanwhile: no confirm, no overwrite
+      if (!modalOpen || isPosting || !form.isConnected || !isModalCurrent(modalEl)) return; // closed/replaced/submitted meanwhile
       if (form.querySelector('[name="title"]').value !== snap.title) {
         toast.info("Title changed while generating — AI draft not applied. Run AI Auto-Fill again for the new title.");
         return;
@@ -283,7 +308,7 @@ function openPostModal() {
         || confirm("AI Auto-Fill will replace your description and skills. Continue?");
       if (!overwrite) { toast.info("AI draft not applied."); return; }
       if (descUntouched && (overwrite || !descEl.value.trim())) descEl.value = draft.description || "";
-      if (skillsUntouched && (overwrite || !skillsEl.value.trim())) skillsEl.value = (draft.required_skills || []).join(", ");
+      if (skillsUntouched && (overwrite || !skillsEl.value.trim())) skillsEl.value = (Array.isArray(draft.required_skills) ? draft.required_skills : []).join(", ");
 
       if (draft.category && categoryEl.value === snap.category
           && (overwrite || categoryEl.value === "General")) categoryEl.value = draft.category;
@@ -315,28 +340,35 @@ function openPostModal() {
     const submitBtn = form.querySelector("[data-post-job-btn]");
     const closeBtns = root.querySelectorAll("button[data-close]");
     submitBtn.disabled = true;
-    submitBtn.textContent = "Posting…";
+    submitBtn.textContent = isEdit ? "Saving…" : "Posting…";
     closeBtns.forEach(x => { x.disabled = true; });
     if (aiBtn) aiBtn.disabled = true;
 
     const fd = new FormData(e.target);
     const payload = Object.fromEntries(fd);
     payload.required_skills = (payload.required_skills || "").split(",").map(s => s.trim()).filter(Boolean);
-    payload.client_request_id = clientRequestId; // same id on retry of this modal
+    if (!isEdit) payload.client_request_id = clientRequestId; // same id on retry of this modal
 
     try {
-      await jobsVM.create(payload);
-      toast.success("Job submitted! It will go live after admin approval.");
+      if (isEdit) {
+        await jobsVM.update(editJob.id, payload); // PATCH /api/jobs/{id}
+        toast.success("Job updated — it will go live after admin approval.");
+      } else {
+        await jobsVM.create(payload);
+        toast.success("Job submitted! It will go live after admin approval.");
+      }
       isPosting = false;
-      close(true);
-      window.dispatchEvent(new Event("hashchange"));
+      if (isModalCurrent(modalEl)) close(true); // only close if same modal still open
+      if (onDashboard()) window.dispatchEvent(new Event("hashchange"));
     } catch (err) {
-      toast.error(err.message);
       isPosting = false;            // allow retry only after a real failure
-      submitBtn.disabled = false;
-      submitBtn.textContent = "Post job";
-      closeBtns.forEach(x => { x.disabled = false; });
-      if (aiBtn) aiBtn.disabled = false;
+      if (isModalCurrent(modalEl)) {
+        toast.error(err.message);
+        submitBtn.disabled = false;
+        submitBtn.textContent = isEdit ? "Save changes" : "Post job";
+        closeBtns.forEach(x => { x.disabled = false; });
+        if (aiBtn) aiBtn.disabled = false;
+      }
     }
   });
 }
@@ -358,6 +390,10 @@ async function openApplicants(jobId, jobs) {
   }
   if (seq !== applicantsSeq) return; // a newer applicants request superseded this one
   if (!onDashboard()) return; // navigated away while loading: no modal popup
+  if (anyModalOpen()) { // another dialog (e.g. Post-a-job draft) opened meanwhile: never overwrite it
+    toast.info("Applicants are ready — close the current dialog and tap View applicants again.");
+    return;
+  }
   const root = document.getElementById("modal-root");
 
   currentApplicants = apps;
@@ -416,25 +452,33 @@ async function openApplicants(jobId, jobs) {
       </div>
     </div>`;
 
+  const modalEl = currentModalEl();
   root.querySelectorAll("[data-close]").forEach(el => el.addEventListener("click", close));
   root.querySelector("[data-modal]").addEventListener("click", e => e.stopPropagation());
-  function close() { applicantsSeq++; root.innerHTML = ""; clearApplicantsCache(); }
+  function close() {
+    applicantsSeq++;
+    if (isModalCurrent(modalEl)) root.innerHTML = "";
+    clearApplicantsCache();
+  }
 
   root.querySelector("[data-auto-shortlist]")?.addEventListener("click", async (e) => {
-    const btn = e.target;
+    const btn = e.currentTarget;
+    if (btn.disabled) return;
     const originalText = btn.textContent;
     btn.disabled = true;
     btn.textContent = "✨ Shortlisting…";
-    
+
     try {
       const res = await employerVM.autoShortlist(jobId);
       toast.success(res?.message || `${res?.shortlisted ?? 0} new applicant(s) shortlisted.`);
-      close();
-      openApplicants(jobId, jobs);
+      // Reopen refreshed list ONLY if this applicants modal is still open.
+      if (isModalCurrent(modalEl)) { close(); openApplicants(jobId, jobs); }
     } catch (err) {
-      toast.error(err.message);
-      btn.disabled = false;
-      btn.textContent = originalText;
+      if (isModalCurrent(modalEl)) {
+        toast.error(err.message);
+        btn.disabled = false;
+        btn.textContent = originalText;
+      }
     }
   });
 
@@ -493,13 +537,13 @@ function openProfileModal(a) {
           <div class="card" style="padding:1rem">
             <div class="stat__label">Email</div>
             <div style="margin-top:.25rem;font-size:.92rem;word-break:break-all">
-              ${a.student_email ? `<a href="mailto:${escape(a.student_email)}" style="color:var(--brand-600)">${escape(a.student_email)}</a>` : "—"}
+              ${a.student_email ? `<a href="mailto:${escape(encodeURIComponent(a.student_email))}" style="color:var(--brand-600)">${escape(a.student_email)}</a>` : "—"}
             </div>
           </div>
           <div class="card" style="padding:1rem">
             <div class="stat__label">Phone</div>
             <div style="margin-top:.25rem;font-size:.92rem">
-              ${a.student_phone ? `<a href="tel:${escape(a.student_phone)}" style="color:var(--brand-600)">${escape(a.student_phone)}</a>` : "—"}
+              ${a.student_phone ? `<a href="tel:${escape(encodeURIComponent(a.student_phone))}" style="color:var(--brand-600)">${escape(a.student_phone)}</a>` : "—"}
             </div>
           </div>
           <div class="card" style="padding:1rem">
@@ -517,7 +561,7 @@ function openProfileModal(a) {
           <div style="margin-top:.25rem;font-size:.92rem">${escape(a.student_education || "—")}</div>
         </div>
 
-        ${a.student_skills && a.student_skills.length ? `
+        ${Array.isArray(a.student_skills) && a.student_skills.length ? `
           <h4 class="mt-6 mb-2" style="font-size:.95rem">Skills</h4>
           <div class="chip-list">
             ${a.student_skills.map(s => `<span class="chip">${escape(s)}</span>`).join("")}
@@ -548,9 +592,11 @@ function openProfileModal(a) {
       </div>
     </div>`;
 
+  const modalEl = currentModalEl();
+  const stillOpen = () => isModalCurrent(modalEl);
   root.querySelectorAll("[data-close]").forEach(el => el.addEventListener("click", close));
   root.querySelector("[data-modal]").addEventListener("click", e => e.stopPropagation());
-  function close() { root.innerHTML = ""; clearApplicantsCache(); }
+  function close() { if (stillOpen()) root.innerHTML = ""; clearApplicantsCache(); }
 
   // Resume opens through the guarded backend endpoint (employer must own
   // the job this student applied to). No storage link is ever shown.
@@ -583,6 +629,7 @@ function openProfileModal(a) {
       const win = window.open("", "_blank");
       try {
         const blob = await fetchResume(resumeBtn);
+        if (!stillOpen()) { if (win) win.close(); return; } // closed during fetch: cancel open/download
         if ((blob.type || "").includes("wordprocessingml")) {
           // Browsers cannot preview DOCX — download it instead of feeding
           // it to the PDF viewer (which fails to load).
@@ -605,7 +652,7 @@ function openProfileModal(a) {
         }
       } catch (err) {
         if (win) win.close();
-        toast.error(err.message || "Could not open the resume");
+        if (stillOpen()) toast.error(err.message || "Could not open the resume");
       }
     });
   }
@@ -613,9 +660,11 @@ function openProfileModal(a) {
   if (downloadBtn) {
     downloadBtn.addEventListener("click", async () => {
       try {
-        downloadBlob(await fetchResume(downloadBtn));
+        const blob = await fetchResume(downloadBtn);
+        if (!stillOpen()) return; // closed during fetch: cancel download
+        downloadBlob(blob);
       } catch (err) {
-        toast.error(err.message || "Could not download the resume");
+        if (stillOpen()) toast.error(err.message || "Could not download the resume");
       }
     });
   }

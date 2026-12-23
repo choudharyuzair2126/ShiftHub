@@ -94,9 +94,9 @@ def _clean_skills(v):
     if isinstance(v, str):
         v = [s.strip() for s in v.split(",")]
     out = []
-    for item in v:
-        if isinstance(item, str) and item.strip():
-            out.append(item.strip()[:60])
+    for item in list(v)[:100]:  # cap input list before processing
+        if isinstance(item, str) and item[:200].strip():
+            out.append(item[:200].strip()[:60])
     return out[:30]
 
 def _none_to_str(v):
@@ -111,6 +111,18 @@ def _none_to_bool(v):
 
 def _none_to_float(v):
     return 0.0 if v is None else v
+
+
+def _none_to_int(v):
+    return 0 if v is None else v
+
+
+_EPOCH = datetime(1970, 1, 1)
+
+
+def _none_to_dt(v):
+    """Legacy NULL created_at must not 500 Out schemas."""
+    return _EPOCH if v is None else v
 
 
 class UserRegister(BaseModel):
@@ -145,6 +157,7 @@ class UserOut(BaseModel):
     is_suspended: bool = False
     has_resume: bool = False
     created_at: datetime
+    _created = field_validator("created_at", mode="before")(_none_to_dt)
 
     @field_validator("skills", mode="before")
     @classmethod
@@ -167,7 +180,7 @@ class UserUpdate(BaseModel):
     city: Optional[str] = Field(default=None, max_length=80)
     phone: Optional[str] = Field(default=None, max_length=30)
     bio: Optional[str] = Field(default=None, max_length=2000)
-    skills: Optional[List[str]] = None
+    skills: Optional[List[str]] = Field(default=None, max_length=100)
     education: Optional[str] = Field(default=None, max_length=255)
     experience: Optional[str] = Field(default=None, max_length=255)
     company_name: Optional[str] = Field(default=None, max_length=120)
@@ -189,7 +202,7 @@ class JobCreate(BaseModel):
     address: Optional[str] = Field(default="", max_length=200)
     pay: Optional[str] = Field(default="", max_length=60)
     job_type: Optional[str] = Field(default="Part-time", max_length=40)
-    required_skills: Optional[List[str]] = []
+    required_skills: Optional[List[str]] = Field(default=[], max_length=100)
     shift: Optional[str] = Field(default="", max_length=60)
     # Idempotency key sent by the frontend so a double-click/retry of the
     # same submission returns the same job instead of creating a copy.
@@ -203,6 +216,37 @@ class JobCreate(BaseModel):
     _check_job_type = field_validator("job_type")(_job_type_checked)
     _check_pay = field_validator("pay")(_pay_checked)
     _check_skills = field_validator("required_skills")(_clean_skills)
+
+class JobUpdate(BaseModel):
+    """Employer job edit: every field optional (partial update), provided
+    fields get exactly the create-time validation."""
+    title: Optional[str] = Field(default=None, min_length=1, max_length=150)
+    description: Optional[str] = Field(default=None, min_length=1, max_length=10000)
+    category: Optional[str] = Field(default=None, max_length=60)
+    city: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    address: Optional[str] = Field(default=None, max_length=200)
+    pay: Optional[str] = Field(default=None, max_length=60)
+    job_type: Optional[str] = Field(default=None, max_length=40)
+    required_skills: Optional[List[str]] = Field(default=None, max_length=100)
+    shift: Optional[str] = Field(default=None, max_length=60)
+    client_request_id: Optional[str] = Field(default=None, max_length=64)
+
+    _check_description = field_validator("description")(
+        lambda v: v if v is None else _non_empty(v))
+    _check_title = field_validator("title")(
+        lambda v: v if v is None else validate_title(v))
+    _check_city = field_validator("city")(
+        lambda v: v if v is None else _city_required(v))
+    _check_address = field_validator("address")(
+        lambda v: v if v is None else _address_checked(v))
+    _check_category = field_validator("category")(
+        lambda v: v if v is None else _category_checked(v))
+    _check_job_type = field_validator("job_type")(
+        lambda v: v if v is None else _job_type_checked(v))
+    _check_pay = field_validator("pay")(
+        lambda v: v if v is None else _pay_checked(v))
+    _check_skills = field_validator("required_skills")(_clean_skills)
+
 
 class JobDraftRequest(BaseModel):
     title: str = Field(min_length=1, max_length=150)
@@ -246,6 +290,7 @@ class JobOut(BaseModel):
     moderation_status: str = "approved"
     rejection_reason: str = ""
     created_at: datetime
+    _created = field_validator("created_at", mode="before")(_none_to_dt)
     employer_id: int
     employer_name: Optional[str] = None
     company_name: Optional[str] = None
@@ -263,7 +308,8 @@ class JobOut(BaseModel):
     )(_none_to_str)
     _mod_status = field_validator("moderation_status", mode="before")(
         lambda v: "approved" if not v else v)
-    _bool_fields = field_validator("is_active", mode="before")(_none_to_bool)
+    _active = field_validator("is_active", mode="before")(
+        lambda v: True if v is None else v)
 
     class Config:
         from_attributes = True
@@ -279,6 +325,7 @@ class ApplicationOut(BaseModel):
     status: str
     match_score: float
     created_at: datetime
+    _created = field_validator("created_at", mode="before")(_none_to_dt)
     
     job_title: Optional[str] = None
     job_city: Optional[str] = None
@@ -333,6 +380,7 @@ class MessageOut(BaseModel):
     content: str
     is_read: bool
     created_at: datetime
+    _created = field_validator("created_at", mode="before")(_none_to_dt)
     sender_name: Optional[str] = None
 
     _str_fields = field_validator("content", mode="before")(_none_to_str)
@@ -349,9 +397,12 @@ class NotificationOut(BaseModel):
     content: str
     is_read: bool
     created_at: datetime
+    _created = field_validator("created_at", mode="before")(_none_to_dt)
 
     _str_fields = field_validator("title", "content", mode="before")(_none_to_str)
     _bool_fields = field_validator("is_read", mode="before")(_none_to_bool)
+    _type = field_validator("type", mode="before")(
+        lambda v: "info" if not v else v)
 
     class Config:
         from_attributes = True
@@ -369,9 +420,12 @@ class VerificationFileOut(BaseModel):
     size_bytes: int
     original_size_bytes: int
     created_at: datetime
+    _created = field_validator("created_at", mode="before")(_none_to_dt)
 
     _str_fields = field_validator(
         "kind", "original_name", "content_type", mode="before")(_none_to_str)
+    _int_fields = field_validator(
+        "size_bytes", "original_size_bytes", mode="before")(_none_to_int)
 
     class Config:
         from_attributes = True
@@ -391,12 +445,14 @@ class VerificationRequestOut(BaseModel):
     reviewed_by: Optional[int] = None
     reviewed_at: Optional[datetime] = None
     created_at: datetime
+    _created = field_validator("created_at", mode="before")(_none_to_dt)
     files: List[VerificationFileOut] = []
     # Enriched for the admin queue
     user_name: Optional[str] = None
     user_email: Optional[str] = None
     user_city: Optional[str] = None
     user_phone: Optional[str] = None
+    status_note: str = ""
 
     _str_fields = field_validator(
         "role", "organization", "business_type", "address",
@@ -444,6 +500,7 @@ class AdminUserOut(BaseModel):
     verification_status: str = "unverified"
     is_suspended: bool = False
     created_at: datetime
+    _created = field_validator("created_at", mode="before")(_none_to_dt)
     jobs_count: int = 0
     applications_count: int = 0
 
@@ -458,15 +515,52 @@ class AdminUserOut(BaseModel):
     class Config:
         from_attributes = True
 
+class AdminVerificationSummary(BaseModel):
+    status: str = ""
+    organization: str = ""
+    document_type: str = ""
+    submitted_at: Optional[datetime] = None
+    note: str = ""
+
+    _str_fields = field_validator("status", "organization", "document_type", mode="before")(_none_to_str)
+
+
+class AdminUserDetailOut(AdminUserOut):
+    """Complete profile for the admin View-profile modal. Deliberately
+    has NO password_hash / verify_token / reset_token / resume_path —
+    resume access goes through the guarded streaming endpoint and the
+    payload only carries has_resume."""
+    bio: str = ""
+    skills: List[str] = []
+    education: str = ""
+    experience: str = ""
+    email_verified: bool = False
+    has_resume: bool = False
+    jobs_pending: int = 0
+    jobs_approved: int = 0
+    jobs_rejected: int = 0
+    latest_verification: Optional[AdminVerificationSummary] = None
+
+    _detail_str = field_validator("bio", "education", "experience", mode="before")(_none_to_str)
+    _skills = field_validator("skills", mode="before")(
+        lambda v: _clean_skills(v) or [])
+
+
 class AdminJobOut(JobOut):
     applicant_count: int = 0
     employer_email: Optional[str] = None
 
 
 class AdminJobRejectRequest(BaseModel):
-    reason: str = Field(min_length=3, max_length=1000)
+    reason: str = Field(max_length=1000)
 
-    _check_reason = field_validator("reason")(_non_empty)
+    @field_validator("reason")
+    @classmethod
+    def _reason_stripped_length(cls, v):
+        v = (v or "").strip()  # padding must not satisfy the minimum
+        if len(v) < 3:
+            raise ValueError("A rejection reason of at least 3 characters is required")
+        return v
 
 class AdminApplicationOut(BaseModel):
     id: int
@@ -478,6 +572,7 @@ class AdminApplicationOut(BaseModel):
     status: str
     match_score: float
     created_at: datetime
+    _created = field_validator("created_at", mode="before")(_none_to_dt)
 
     _str_fields = field_validator("status", mode="before")(_none_to_str)
     _float_fields = field_validator("match_score", mode="before")(_none_to_float)
@@ -496,7 +591,9 @@ def _contact_text_checked(v):
     letters and not be keyboard mash. Deliberately looser than the
     address check — a real message may repeat words ("very very")."""
     v = (v or "").strip()
-    letters = re.sub(r"[^\w]|[\d_]", "", v, flags=re.UNICODE).lower()  # Urdu names ok
+    # Standalone word 'qwerty' is a real word (keyboard layout), not mash.
+    checked = re.sub(r"(?i)\bqwerty\b", " ", v)
+    letters = re.sub(r"[^\w]|[\d_]", "", checked, flags=re.UNICODE).lower()  # Urdu names ok
     if not letters or any(m in letters for m in _KEYBOARD_MASH):
         raise ValueError("Please enter real text — random letters are not accepted.")
     return v
@@ -535,7 +632,11 @@ class ContactMessageOut(BaseModel):
     message: str
     user_id: Optional[int] = None
     is_read: bool = False
+    # True when the claimed email does not belong to the logged-in sender,
+    # or an anonymous sender claimed a registered user's email.
+    email_mismatch: bool = False
     created_at: datetime
+    _created = field_validator("created_at", mode="before")(_none_to_dt)
 
     _str_fields = field_validator(
         "name", "email", "subject", "message", mode="before")(_none_to_str)
@@ -554,6 +655,7 @@ class AuditLogOut(BaseModel):
     target_id: Optional[int] = None
     details: str
     created_at: datetime
+    _created = field_validator("created_at", mode="before")(_none_to_dt)
 
     _str_fields = field_validator(
         "action", "target_type", "details", mode="before")(_none_to_str)

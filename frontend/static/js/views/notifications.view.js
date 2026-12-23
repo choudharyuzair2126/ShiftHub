@@ -96,6 +96,9 @@ export function bindNotificationEvents() {
 
           list.querySelectorAll("[data-notif-id]").forEach(el => {
             el.addEventListener("click", async () => {
+              if (el.dataset.handling === "1") return; // double-click: one mark-read, one navigation
+              el.dataset.handling = "1";
+              el.style.pointerEvents = "none";
               const notifId = Number(el.dataset.notifId);
               const appId = el.dataset.appId;
               const type = el.dataset.type;

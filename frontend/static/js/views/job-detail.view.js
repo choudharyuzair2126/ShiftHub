@@ -4,18 +4,26 @@ import { studentVM } from "../viewmodels/employer.vm.js";
 import { session } from "../core/store.js";
 import { api } from "../core/api.js";
 import { toast } from "../core/toast.js";
+import { currentModalEl, isModalCurrent, currentPath } from "../core/modal.js";
+
+function notFoundCTAs() {
+  const u = session.user;
+  if (u?.role === "admin") return `<a href="#/admin" class="btn btn--primary mt-4">Open Admin Panel</a>`;
+  if (u) return `<a href="#/jobs" class="btn btn--primary mt-4">Browse jobs</a> <a href="#/dashboard" class="btn btn--ghost mt-4">Go to Dashboard</a>`;
+  return `<a href="#/jobs" class="btn btn--primary mt-4">Browse jobs</a> <a href="#/" class="btn btn--ghost mt-4">Go home</a>`;
+}
 
 export async function jobDetailView(ctx) {
   const id = Number(ctx.params.id);
   if (!id || Number.isNaN(id)) {
-    return `<div class="container section"><div class="empty"><div class="empty__icon">🔍</div><h3>Invalid job</h3><p>The job you're looking for doesn't exist.</p></div></div>`;
+    return `<div class="container section"><div class="empty"><div class="empty__icon">🔍</div><h3>Invalid job</h3><p>The job you're looking for doesn't exist.</p><div class="flex gap-2" style="justify-content:center;flex-wrap:wrap">${notFoundCTAs()}</div></div></div>`;
   }
 
   let job;
   try {
     job = await jobsVM.get(id);
   } catch (e) {
-    return `<div class="container section"><div class="empty"><div class="empty__icon">🔍</div><h3>Job not found</h3><p>${escape(e.message)}</p></div></div>`;
+    return `<div class="container section"><div class="empty"><div class="empty__icon">🔍</div><h3>Job not found</h3><p>${escape(e.message)}</p><div class="flex gap-2" style="justify-content:center;flex-wrap:wrap">${notFoundCTAs()}</div></div></div>`;
   }
 
   const isOwner = !!(session.user && Number(job.employer_id) === Number(session.user.id));
@@ -52,7 +60,7 @@ export async function jobDetailView(ctx) {
   return `
   <section class="section">
     <div class="container" style="max-width:960px">
-      <a href="#/jobs" class="text-sm">← Back to jobs</a>
+      ${isAdmin ? `<a href="#/admin" class="text-sm">← Back to Admin Panel</a>` : `<a href="#/jobs" class="text-sm">← Back to jobs</a>`}
       <div class="card mt-4" style="padding:2rem">
         <div class="card__head">
           <div>
@@ -156,19 +164,23 @@ function openApplyModal(job) {
     </div>`;
 
   let isSubmitting = false;
+  const modalEl = currentModalEl();
   const applyForm = root.querySelector("[data-apply-form]");
-  root.querySelectorAll("button[data-close]").forEach(el => el.addEventListener("click", () => close()));
-  root.querySelector(".modal-backdrop").addEventListener("click", (e) => {
-    if (e.target !== e.currentTarget) return;
+  function requestClose() {
     if (isSubmitting) return; // never close mid-submit
     const note = applyForm.querySelector('[name="cover_note"]')?.value.trim();
     if (note && !confirm("Discard your cover note?")) return;
     close();
+  }
+  root.querySelectorAll("button[data-close]").forEach(el => el.addEventListener("click", requestClose));
+  root.querySelector(".modal-backdrop").addEventListener("click", (e) => {
+    if (e.target !== e.currentTarget) return;
+    requestClose();
   });
   root.querySelector("[data-modal]").addEventListener("click", e => e.stopPropagation());
   function close(force = false) {
     if (isSubmitting && !force) return;
-    root.innerHTML = "";
+    if (isModalCurrent(modalEl)) root.innerHTML = ""; // only close THIS modal
   }
 
   applyForm.addEventListener("submit", async (e) => {
@@ -182,7 +194,8 @@ function openApplyModal(job) {
     try {
       await studentVM.apply(job.id, fd.get("cover_note"));
       toast.success("Application sent!");
-      const zone = document.getElementById("apply-zone");
+      const zone = currentPath() === `/jobs/${job.id}`
+        ? document.getElementById("apply-zone") : null;
       if (zone) {
         zone.innerHTML = `
           <button class="btn btn--lg" disabled
@@ -193,12 +206,14 @@ function openApplyModal(job) {
         `;
       }
       isSubmitting = false;
-      close(true);
+      if (isModalCurrent(modalEl)) close(true);
     } catch (err) {
       isSubmitting = false;
-      toast.error(err.message);
-      submitBtn.disabled = false;
-      submitBtn.textContent = "Send application";
+      if (isModalCurrent(modalEl)) {
+        toast.error(err.message);
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Send application";
+      }
     }
   });
 }

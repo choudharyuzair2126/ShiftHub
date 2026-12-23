@@ -2,6 +2,7 @@ import { session } from "../core/store.js";
 import { toast } from "../core/toast.js";
 import { compressImageFile, formatBytes } from "../core/image-compress.js";
 import { verificationVM, verificationBadge } from "../viewmodels/verification.vm.js";
+import { currentModalEl, isModalCurrent } from "../core/modal.js";
 
 // Card shown on student/employer dashboards. Render the placeholder, then
 // call bindVerificationCard() after the dashboard HTML is in the DOM.
@@ -18,6 +19,7 @@ export function updateIdentityStat(status) {
 }
 
 let verificationSeq = 0; // stale status responses must not overwrite newer ones
+export function clearVerificationState() { verificationSeq++; }
 export async function bindVerificationCard() {
   const mount = document.getElementById("verification-card");
   if (!mount || !session.user) return;
@@ -38,7 +40,7 @@ export async function bindVerificationCard() {
       try {
         await verificationVM.cancel();
         toast.success("Verification request cancelled");
-        bindVerificationCard();
+        if (btn.isConnected) bindVerificationCard();
       } catch (err) {
         toast.error(err.message);
         btn.disabled = false;
@@ -47,7 +49,9 @@ export async function bindVerificationCard() {
     });
   } catch (e) {
     if (seq === verificationSeq && mount.isConnected) {
-      mount.innerHTML = `<p class="text-danger">Could not load verification status.</p>`;
+      mount.innerHTML = `<p class="text-danger">Could not load verification status.</p>
+        <button class="btn btn--primary btn--sm mt-2" data-verify-retry>Try again</button>`;
+      mount.querySelector("[data-verify-retry]")?.addEventListener("click", () => bindVerificationCard());
     }
   }
 }
@@ -62,7 +66,7 @@ function cardHTML(data) {
   if (status === "verified") {
     body = `<p class="text-muted">Your ${isEmployer ? "business" : "student identity"} is verified. Students/employers can see your verified badge.</p>`;
   } else if (status === "pending") {
-    body = `<p class="text-muted">Your request is waiting for admin review. ${isEmployer ? "You can still post jobs, but students will see a “Not Verified” badge until approval." : ""}</p>
+    body = `<p class="text-muted">Your request is waiting for admin review. ${isEmployer ? "You can still post jobs, but students will see a “⚠ Not Verified — verification pending” badge until approval." : "Employers will see a “⚠ Not Verified — verification pending” badge until approval."}</p>
       <button class="btn btn--ghost btn--sm" data-verify-cancel>Cancel request</button>`;
   } else {
     body = `
@@ -117,17 +121,22 @@ function openVerifyModal(data) {
     [...verifyForm.querySelectorAll('input[type="file"]')].some(i => i.files.length > 0)
     || [...verifyForm.querySelectorAll("input:not([type=file]), textarea, select")]
       .some(el => el.name && el.value !== (initialValues[el.name] ?? ""));
-  root.querySelectorAll("button[data-close]").forEach(el => el.addEventListener("click", () => close()));
-  root.querySelector(".modal-backdrop").addEventListener("click", (e) => {
-    if (e.target !== e.currentTarget) return;
+  const modalEl = currentModalEl();
+  const ownerId = session.user?.id;
+  function requestClose() {
     if (isSubmitting) return; // never close mid-upload
     if (isDirty() && !confirm("Discard this verification request? Selected files will be lost.")) return;
     close();
+  }
+  root.querySelectorAll("button[data-close]").forEach(el => el.addEventListener("click", requestClose));
+  root.querySelector(".modal-backdrop").addEventListener("click", (e) => {
+    if (e.target !== e.currentTarget) return;
+    requestClose();
   });
   root.querySelector("[data-modal]").addEventListener("click", e => e.stopPropagation());
   function close(force = false) {
     if (isSubmitting && !force) return;
-    root.innerHTML = "";
+    if (isModalCurrent(modalEl)) root.innerHTML = ""; // only close THIS modal
   }
 
   const isHeic = (f) => /\.(heic|heif)$/i.test(f.name || "") || /image\/hei[cf]/i.test(f.type || "");
@@ -188,17 +197,21 @@ function openVerifyModal(data) {
       if (before) statusEl.textContent = `Photos compressed: ${formatBytes(before)} → ${formatBytes(after)}. Uploading…`;
 
       await verificationVM.submit(fd);
-      session.user.verification_status = "pending";
-      updateIdentityStat("pending");
+      if (session.user && Number(session.user.id) === Number(ownerId)) {
+        session.user.verification_status = "pending";
+        updateIdentityStat("pending");
+      }
       toast.success("Verification request submitted — admin will review it");
       isSubmitting = false;
-      close(true);
-      bindVerificationCard();
+      if (isModalCurrent(modalEl)) close(true); // only close if same modal still open
+      if (document.getElementById("verification-card")) bindVerificationCard();
     } catch (err) {
-      toast.error(err.message);
       isSubmitting = false;
-      btn.disabled = false;
-      btn.textContent = "Submit for review";
+      if (isModalCurrent(modalEl)) {
+        toast.error(err.message);
+        btn.disabled = false;
+        btn.textContent = "Submit for review";
+      }
     }
   });
 }

@@ -99,7 +99,9 @@ _LOOKUP.update({
 
 _CITY_SUFFIXES = {"cantt", "cantonment", "district", "city", "south", "north",
                   "east", "west", "sadar", "tehsil"}
-_CANONICAL_CITY_RE = re.compile(r"^[A-Za-z][A-Za-z '\-]*$")
+# Urdu (Arabic-script) city names are allowed; the AI check verifies them.
+_CANONICAL_CITY_RE = re.compile(r"^[A-Za-z\u0600-\u06FF][A-Za-z\u0600-\u06FF '\-]*$")
+_ARABIC_RE = re.compile(r"[\u0600-\u06FF]")
 
 
 def _normalize_city(value: str) -> str:
@@ -178,6 +180,9 @@ def validate_city(value: str) -> str:
 
 
 def _looks_like_gibberish(v: str) -> bool:
+    # Urdu-script city: not gibberish by Latin rules; AI check decides.
+    if _ARABIC_RE.search(v) and not re.search(r"[A-Za-z]{3,}", v):
+        return False
     letters = "".join(re.findall(r"[A-Za-z]", v)).lower()
     if len(letters) < 3:
         return True
@@ -211,11 +216,14 @@ def _ai_verified_city(v: str):
                 ttl = timedelta(days=180 if row.is_real else 30)
                 created = row.created_at or datetime.min
                 if datetime.utcnow() - created < ttl:
+                    if not row.is_real:
+                        return None
                     # Legacy cache rows predate the charset check; never
-                    # serve a canonical that would fail it today.
-                    if row.is_real and row.canonical and _CANONICAL_CITY_RE.fullmatch(row.canonical):
+                    # serve a canonical that would fail it today — but
+                    # re-ask the AI now instead of rejecting until TTL.
+                    if row.canonical and _CANONICAL_CITY_RE.fullmatch(row.canonical):
                         return row.canonical
-                    return None
+                    stale = (False, "")
                 stale = (bool(row.is_real), row.canonical or "")
                 if stale[1] and not _CANONICAL_CITY_RE.fullmatch(stale[1]):
                     stale = (False, "")
@@ -239,7 +247,9 @@ def _ai_verified_city(v: str):
     canonical = _normalize_city(canonical or "")[:80]
     if is_real and canonical and _CANONICAL_CITY_RE.fullmatch(canonical):
         ratio = difflib.SequenceMatcher(None, key, canonical.lower()).ratio()
-        if ratio < 0.55:
+        # Urdu input vs English canonical (or vice versa) has a low
+        # string ratio by script alone; don't reject on that.
+        if ratio < 0.55 and not _ARABIC_RE.search(key + canonical):
             is_real, canonical = False, ""
     else:
         is_real, canonical = False, ""
@@ -275,10 +285,17 @@ _OK_SHORT = {"st", "rd", "blk", "no", "nr", "opp", "main", "gt", "nh", "fc", "dc
 
 def looks_gibberish(text: str) -> bool:
     """Light random-alphabet check shared by address/title validation."""
-    words = re.findall(r"[A-Za-z]+", text or "")
-    letters = "".join(words).lower()
-    if not letters:
+    words = re.findall(r"[A-Za-z]+|[\u0600-\u06FF]+", text or "")
+    latin_words = [w for w in words if re.fullmatch(r"[A-Za-z]+", w)]
+    # 'qwerty' as a standalone word (e.g. "Qwerty keyboard trainer") is a
+    # real word, not keyboard mash; longer mash containing it still fails.
+    mash_words = [w for w in latin_words if w.lower() != "qwerty"]
+    letters = "".join(mash_words).lower()
+    if not words:
         return True
+    if not letters:
+        # Only Urdu words (fine) or only the word 'qwerty' (also a word).
+        return False
     if any(m in letters for m in _KEYBOARD_MASH):
         return True
     if re.search(r"(.)\1{3,}", letters):
@@ -287,7 +304,7 @@ def looks_gibberish(text: str) -> bool:
         return True
     # Punctuation mash: a.s.d.f.g.h -> run of single-letter words.
     run = 0
-    for w in words:
+    for w in latin_words:
         run = run + 1 if len(w) == 1 else 0
         if run >= 3:
             return True
@@ -327,16 +344,20 @@ def validate_address(value: str) -> str:
         if not rest or not looks_gibberish(rest):
             return v
         bad()
-    words = re.findall(r"[A-Za-z]+", v)
+    words = re.findall(r"[A-Za-z]+|[\u0600-\u06FF]+", v)
+    latin_words = [w for w in words if re.fullmatch(r"[A-Za-z]+", w)]
     letters = "".join(words).lower()
     if len(words) < 2 or len(letters) < 5:
         bad()
     if looks_gibberish(v):
         bad()
-    vowel_ratio = sum(1 for c in letters if c in _VOWELS) / max(len(letters), 1)
-    if vowel_ratio < 0.18:
-        bad()
-    for w in words:
+    has_arabic = bool(_ARABIC_RE.search(v))
+    latin_letters = "".join(latin_words).lower()
+    if latin_letters and not has_arabic:
+        vowel_ratio = sum(1 for c in latin_letters if c in _VOWELS) / len(latin_letters)
+        if vowel_ratio < 0.18:
+            bad()
+    for w in latin_words:
         wl = w.lower()
         if len(wl) >= 4 and wl not in _OK_SHORT and not any(c in _VOWELS for c in wl):
             bad()

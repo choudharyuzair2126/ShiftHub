@@ -5,18 +5,41 @@ import { jobsVM } from "../viewmodels/jobs.vm.js";
 const state = { filters: { city: "", category: "", q: "" }, jobs: [], loading: true, error: "" };
 let searchSeq = 0;
 
+// Logout / session change: filters and results must not carry over.
+export function clearJobsState() {
+  searchSeq++;
+  state.filters = { city: "", category: "", q: "" };
+  state.jobs = [];
+  state.loading = true;
+  state.error = "";
+}
+
 export async function jobsView() {
+  const seq = ++searchSeq; // a filter submit during load supersedes this
   state.loading = true;
   state.error = "";
   const root = document.getElementById("view-root");
-  if (root) root.innerHTML = layout();
+  if (root) { root.innerHTML = layout(); bindJobs(); } // bind NOW (H3): form must never native-submit during load
   try {
-    state.jobs = await jobsVM.list(state.filters);
+    const jobs = await jobsVM.list(state.filters);
+    if (seq === searchSeq) state.jobs = jobs;
   } catch (err) {
-    state.jobs = [];
-    state.error = err.message || "Could not load jobs. Please try again.";
+    if (seq === searchSeq) {
+      state.jobs = [];
+      state.error = err.message || "Could not load jobs. Please try again.";
+    }
   }
-  state.loading = false;
+  if (seq === searchSeq) {
+    state.loading = false;
+    // Paint in place too: the boot path discards the returned HTML, so
+    // without this the skeleton (and its form) would stay forever.
+    const onJobs = window.location.hash.replace(/^#/, "").split("?")[0] === "/jobs";
+    const r = document.getElementById("view-root");
+    if (onJobs && r && r.isConnected && document.querySelector("[data-filter-form]")) {
+      r.innerHTML = layout();
+      bindJobs();
+    }
+  }
   return layout();
 }
 
@@ -31,7 +54,7 @@ function layout() {
           <p class="text-muted">Filter by city, category, or keyword to find your best match.</p>
         </div>
         <div class="card" style="padding:1rem">
-          <form data-filter-form class="grid jobs-filter" style="gap:.75rem;align-items:end">
+          <form data-filter-form onsubmit="return false" class="grid jobs-filter" style="gap:.75rem;align-items:end">
             <div class="field" style="margin:0">
               <label>Search</label>
               <input class="input" name="q" placeholder="Job title…" value="${escape(state.filters.q)}" />
@@ -72,7 +95,7 @@ export function bindJobs() {
     // the Search button must not pop the mobile keyboard back open.
     const focusName = document.activeElement?.name || null;
     const fd = new FormData(form);
-    state.filters = { q: fd.get("q") || "", city: fd.get("city") || "", category: fd.get("category") || "" };
+    state.filters = { q: (fd.get("q") || "").trim(), city: (fd.get("city") || "").trim(), category: fd.get("category") || "" };
     state.loading = true;
     state.error = "";
     const root = document.getElementById("view-root");

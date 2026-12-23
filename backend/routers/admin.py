@@ -5,20 +5,24 @@ not just hidden in the frontend). Every action is written to the audit log.
 from datetime import datetime
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
 from sqlalchemy import func, or_, update
 from sqlalchemy.orm import Session
 
 from ..database import get_db
+from ..ratelimit import rate_limit
 from ..deps import require_role
 from ..models import (
     AdminAuditLog, Application, ContactMessage, Job, Notification, User, VerificationRequest,
 )
 from ..schemas import (
     AdminApplicationOut, AdminJobOut, AdminJobRejectRequest, AdminRejectRequest, AdminSuspendRequest,
-    AdminUserOut, AdminVerificationOverride, AuditLogOut, ContactMessageOut, VerificationRequestOut,
+    AdminUserDetailOut, AdminUserOut, AdminVerificationOverride, AdminVerificationSummary,
+    AuditLogOut, ContactMessageOut, VerificationRequestOut,
 )
 from ..services import verification_storage as storage
+from ..services.cloudinary_service import fetch_resume_bytes
 from .verification import request_out
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -36,7 +40,7 @@ def notify(db: Session, user_id: int, title: str, content: str, type_: str = "ad
     db.add(Notification(user_id=user_id, type=type_, title=title, content=content))
 
 
-@router.get("/stats")
+@router.get("/stats", dependencies=[Depends(rate_limit("admin-list", 600, per_user=True))])
 def stats(admin: User = Depends(require_role("admin")), db: Session = Depends(get_db)):
     def count(model, *conds):
         q = db.query(func.count(model.id))
@@ -54,16 +58,22 @@ def stats(admin: User = Depends(require_role("admin")), db: Session = Depends(ge
         "suspended_users": count(User, User.is_suspended == True),  # noqa: E712
         "total_jobs": count(Job),
         "pending_jobs": count(Job, Job.moderation_status == "pending"),
-        "active_jobs": count(Job, Job.is_active == True,  # noqa: E712
+        "active_jobs": count(Job, or_(Job.is_active == True, Job.is_active.is_(None)),  # noqa: E712
                              or_(Job.moderation_status == "approved",
-                                 Job.moderation_status.is_(None))),
+                                 Job.moderation_status.is_(None),
+                                 Job.moderation_status == "")),
         "total_applications": count(Application),
-        "unread_contact_messages": count(ContactMessage, ContactMessage.is_read == False),  # noqa: E712
+        "unread_contact_messages": count(
+            ContactMessage,
+            or_(ContactMessage.is_read == False,  # noqa: E712
+                ContactMessage.is_read.is_(None))),
     }
 
 
-@router.get("/verifications", response_model=List[VerificationRequestOut])
+@router.get("/verifications", response_model=List[VerificationRequestOut],
+            dependencies=[Depends(rate_limit("admin-list", 600, per_user=True))])
 def list_verifications(status: str = "pending",
+                       offset: int = Query(0, ge=0),
                        admin: User = Depends(require_role("admin")),
                        db: Session = Depends(get_db)):
     # 'uploading' requests are in-flight submissions whose files may not
@@ -71,7 +81,9 @@ def list_verifications(status: str = "pending",
     q = db.query(VerificationRequest).filter(VerificationRequest.status != "uploading")
     if status and status != "all":
         q = q.filter(VerificationRequest.status == status)
-    rows = q.order_by(VerificationRequest.created_at.desc()).limit(200).all()
+    rows = (q.order_by(VerificationRequest.created_at.desc(),
+                       VerificationRequest.id.desc())
+            .offset(offset).limit(200).all())
     return [request_out(r, db, enrich=True) for r in rows]
 
 
@@ -126,6 +138,33 @@ def reject(request_id: int, data: AdminRejectRequest,
     reason = (data.reason or "").strip()
     if len(reason) < 3:
         raise HTTPException(400, "A rejection reason of at least 3 characters is required")
+    existing = db.get(VerificationRequest, request_id)
+    if existing and existing.status == "rejected":
+        if (existing.rejection_reason or "").strip() == reason:
+            return request_out(existing, db, enrich=True)  # same reason: no-op
+        claimed = db.execute(
+            update(VerificationRequest)
+            .where(VerificationRequest.id == request_id,
+                   VerificationRequest.status == "rejected",
+                   VerificationRequest.rejection_reason == existing.rejection_reason)
+            .values(rejection_reason=reason, reviewed_by=admin.id,
+                    reviewed_at=datetime.utcnow()))
+        if claimed.rowcount == 0:
+            db.rollback()
+            raise HTTPException(409, "This request changed meanwhile; please reload")
+        user = db.get(User, existing.user_id)
+        if user:
+            user.verification_status = "rejected"
+            notify(db, user.id, "Verification rejected",
+                   f"Your verification request was rejected. Reason: {reason}. "
+                   "You can submit again with clearer photos/documents.",
+                   "verification")
+        audit(db, admin, "verification_rejected", "verification_request",
+              existing.id,
+              f"Updated rejection reason for user {existing.user_id}: {reason}")
+        db.commit()
+        db.refresh(existing)
+        return request_out(existing, db, enrich=True)
     req = _claim_review(request_id, admin, "rejected", reason, db)
     user = db.get(User, req.user_id)
     if user:
@@ -140,8 +179,9 @@ def reject(request_id: int, data: AdminRejectRequest,
     return request_out(req, db, enrich=True)
 
 
-@router.get("/users", response_model=List[AdminUserOut])
+@router.get("/users", response_model=List[AdminUserOut], dependencies=[Depends(rate_limit("admin-list", 600, per_user=True))])
 def list_users(q: Optional[str] = None, role: Optional[str] = None,
+               offset: int = Query(0, ge=0),
                admin: User = Depends(require_role("admin")),
                db: Session = Depends(get_db)):
     query = db.query(User)
@@ -151,7 +191,8 @@ def list_users(q: Optional[str] = None, role: Optional[str] = None,
         like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         query = query.filter(or_(User.full_name.ilike(like, escape="\\"), User.email.ilike(like, escape="\\"),
                                  User.company_name.ilike(like, escape="\\")))
-    rows = query.order_by(User.created_at.desc()).limit(200).all()
+    rows = (query.order_by(User.created_at.desc(), User.id.desc())
+            .offset(offset).limit(200).all())
     out = []
     for u in rows:
         item = AdminUserOut.model_validate(u)
@@ -161,6 +202,82 @@ def list_users(q: Optional[str] = None, role: Optional[str] = None,
         )
         out.append(item)
     return out
+
+
+@router.get("/users/{user_id}", response_model=AdminUserDetailOut)
+def user_detail(user_id: int, admin: User = Depends(require_role("admin")),
+                db: Session = Depends(get_db)):
+    """Complete student/employer profile for the admin panel. Secrets
+    (password hash, tokens) and the resume storage path are never in
+    the payload — see AdminUserDetailOut."""
+    u = db.get(User, user_id)
+    if not u:
+        raise HTTPException(404, "User not found")
+    item = AdminUserDetailOut.model_validate(u)
+    item.email_verified = bool(u.is_verified)
+    item.has_resume = bool(u.resume_path)
+    item.applications_count = (
+        db.query(func.count(Application.id)).filter(Application.student_id == u.id).scalar() or 0
+    )
+    item.jobs_count = db.query(func.count(Job.id)).filter(Job.employer_id == u.id).scalar() or 0
+    for status, attr in (("pending", "jobs_pending"), ("approved", "jobs_approved"),
+                         ("rejected", "jobs_rejected")):
+        cond = Job.moderation_status == status
+        if status == "approved":  # legacy NULL/'' counts as approved
+            cond = or_(cond, Job.moderation_status.is_(None),
+                       Job.moderation_status == "")
+        setattr(item, attr, db.query(func.count(Job.id))
+                .filter(Job.employer_id == u.id, cond).scalar() or 0)
+    latest = (db.query(VerificationRequest)
+              .filter(VerificationRequest.user_id == u.id)
+              .order_by(VerificationRequest.created_at.desc(), VerificationRequest.id.desc())
+              .first())
+    if latest:
+        item.latest_verification = AdminVerificationSummary(
+            status=latest.status or "", organization=latest.organization or "",
+            document_type=latest.document_type or "", submitted_at=latest.created_at,
+            note=("Upload in progress — not yet submitted for admin review"
+                  if latest.status == "uploading" else ""))
+    return item
+
+
+@router.get("/users/{user_id}/resume",
+            dependencies=[Depends(rate_limit("admin-resume", 60, per_user=True))])
+def user_resume(user_id: int, admin: User = Depends(require_role("admin")),
+                db: Session = Depends(get_db)):
+    """Admin-only resume streaming, same guarded logic as the applicant
+    endpoint: real type sniffed from bytes (DOCX downloads, PDF opens),
+    storage link never sent to the browser."""
+    u = db.get(User, user_id)
+    if not u or not u.resume_path:
+        raise HTTPException(404, "No resume uploaded")
+    resume_path, target_id, admin_id = u.resume_path, u.id, admin.id
+    db.close()  # M4: release session before network fetch
+    try:
+        data, ext = fetch_resume_bytes(resume_path)
+    except Exception:
+        raise HTTPException(502, "Could not load the resume right now")
+    if not data:
+        raise HTTPException(404, "No resume uploaded")
+    db.add(AdminAuditLog(
+        admin_id=admin_id, action="user_resume_viewed", target_type="user",
+        target_id=target_id,
+        details=f"Admin viewed resume of user {target_id}"))  # no email
+    db.commit()
+    media = (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        if ext == ".docx" else "application/pdf"
+    )
+    return Response(
+        content=data,
+        media_type=media,
+        headers={
+            "Content-Disposition": f'inline; filename="resume{ext}"',
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox",
+        },
+    )
 
 
 @router.patch("/users/{user_id}/suspend")
@@ -174,7 +291,18 @@ def suspend_user(user_id: int, data: AdminSuspendRequest,
         raise HTTPException(400, "You cannot suspend your own account")
     if user.role == "admin":
         raise HTTPException(400, "Admin accounts cannot be suspended")
+    if bool(user.is_suspended) == bool(data.suspended):
+        if not data.suspended:
+            # Repeated reactivate still clears any lockout (H1), but no
+            # duplicate notification/audit for a same-state call.
+            user.failed_login_attempts = 0
+            user.lockout_until = None
+            db.commit()
+        return {"ok": True, "is_suspended": bool(user.is_suspended)}
     user.is_suspended = data.suspended
+    if not data.suspended:
+        user.failed_login_attempts = 0
+        user.lockout_until = None
     if data.suspended:
         notify(db, user.id, "Account suspended",
                (data.reason or "").strip() or "Your account has been suspended by an admin.")
@@ -196,7 +324,6 @@ def override_verification(user_id: int, data: AdminVerificationOverride,
     user = db.get(User, user_id)
     if not user:
         raise HTTPException(404, "User not found")
-    user.verification_status = data.status
     file_metas = []
     # Include in-flight 'uploading' requests: if we ignore them, the submit
     # can flip to pending afterwards and overwrite this override. The
@@ -208,6 +335,9 @@ def override_verification(user_id: int, data: AdminVerificationOverride,
                 VerificationRequest.status.in_(("pending", "uploading")))
         .first()
     )
+    if not pending and (user.verification_status or "unverified") == data.status:
+        return {"ok": True, "verification_status": user.verification_status}
+    user.verification_status = data.status
     if pending:
         # An uploading request has incomplete files, so it can never be
         # approved — it is cancelled either way; only a real pending
@@ -255,17 +385,23 @@ def override_verification(user_id: int, data: AdminVerificationOverride,
     return {"ok": True, "verification_status": user.verification_status}
 
 
-@router.get("/jobs", response_model=List[AdminJobOut])
+@router.get("/jobs", response_model=List[AdminJobOut], dependencies=[Depends(rate_limit("admin-list", 600, per_user=True))])
 def list_jobs(q: Optional[str] = None,
               status: Optional[str] = None,
+              offset: int = Query(0, ge=0),
               admin: User = Depends(require_role("admin")),
               db: Session = Depends(get_db)):
     query = db.query(Job)
-    if status in ("pending", "approved", "rejected"):
+    if status == "approved":
+        query = query.filter(or_(Job.moderation_status == "approved",
+                                 Job.moderation_status.is_(None),
+                                 Job.moderation_status == ""))
+    elif status in ("pending", "rejected"):
         query = query.filter(Job.moderation_status == status)
     if q:
         query = query.filter(Job.title.ilike("%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%", escape="\\"))
-    rows = query.order_by(Job.created_at.desc()).limit(200).all()
+    rows = (query.order_by(Job.created_at.desc(), Job.id.desc())
+            .offset(offset).limit(200).all())
     out = []
     for j in rows:
         item = AdminJobOut.model_validate(j)
@@ -273,7 +409,7 @@ def list_jobs(q: Optional[str] = None,
         item.company_name = j.employer.company_name if j.employer else None
         item.employer_email = j.employer.email if j.employer else None
         item.employer_verification_status = (
-            j.employer.verification_status if j.employer else "unverified"
+            (j.employer.verification_status or "unverified") if j.employer else "unverified"
         )
         item.applicant_count = (
             db.query(func.count(Application.id)).filter(Application.job_id == j.id).scalar() or 0
@@ -291,11 +427,28 @@ def _claim_moderation(job_id: int, new_status: str, reason: str,
     job = db.get(Job, job_id)
     if not job:
         raise HTTPException(404, "Job not found")
-    current = job.moderation_status  # may be None for legacy rows
+    current = job.moderation_status  # may be None/'' for legacy rows
     if (current or "approved") == new_status:
-        return job, False  # idempotent: already there, no re-notify
+        if new_status == "rejected" and (job.rejection_reason or "").strip() != reason:
+            pass  # fall through: update reason + re-notify (claimed=True)
+        elif current != new_status:
+            # Repair legacy NULL/'' to 'approved' on approve, silently
+            # (job was already live; no duplicate notification/audit).
+            db.execute(update(Job).where(Job.id == job_id,
+                                         Job.moderation_status.is_(None)
+                                         if current is None
+                                         else Job.moderation_status == "")
+                       .values(moderation_status="approved", rejection_reason=""))
+            db.commit()
+            return db.get(Job, job_id), False
+        else:
+            return job, False  # idempotent: already there, no re-notify
     cond = (Job.moderation_status.is_(None) if current is None
             else Job.moderation_status == current)
+    if new_status == "rejected" and current == "rejected":
+        # Only the caller that still sees the old reason wins.
+        from sqlalchemy import and_
+        cond = and_(cond, Job.rejection_reason == job.rejection_reason)
     result = db.execute(
         update(Job).where(Job.id == job_id, cond)
         .values(moderation_status=new_status, rejection_reason=reason)
@@ -325,9 +478,9 @@ def approve_job(job_id: int, admin: User = Depends(require_role("admin")),
     job, claimed = _claim_moderation(job_id, "approved", "", db)
     if claimed:
         employer = db.get(User, job.employer_id)
-        if job.is_active and not (employer and employer.is_suspended):
+        if job.is_active is not False and not (employer and employer.is_suspended):
             content = f"Your job '{job.title}' was approved and is now live for students."
-        elif not job.is_active:
+        elif job.is_active is False:
             content = (f"Your job '{job.title}' was approved. It is currently "
                        f"closed, so students will see it once you reopen it.")
         else:
@@ -369,10 +522,13 @@ def reject_job(job_id: int, data: AdminJobRejectRequest,
 
 
 
-@router.get("/applications", response_model=List[AdminApplicationOut])
-def list_applications(admin: User = Depends(require_role("admin")),
+@router.get("/applications", response_model=List[AdminApplicationOut], dependencies=[Depends(rate_limit("admin-list", 600, per_user=True))])
+def list_applications(offset: int = Query(0, ge=0),
+                      admin: User = Depends(require_role("admin")),
                       db: Session = Depends(get_db)):
-    rows = db.query(Application).order_by(Application.created_at.desc()).limit(100).all()
+    rows = (db.query(Application)
+            .order_by(Application.created_at.desc(), Application.id.desc())
+            .offset(offset).limit(100).all())
     out = []
     for a in rows:
         item = AdminApplicationOut.model_validate(a)
@@ -387,10 +543,13 @@ def list_applications(admin: User = Depends(require_role("admin")),
     return out
 
 
-@router.get("/audit-logs", response_model=List[AuditLogOut])
-def audit_logs(admin: User = Depends(require_role("admin")),
+@router.get("/audit-logs", response_model=List[AuditLogOut], dependencies=[Depends(rate_limit("admin-list", 600, per_user=True))])
+def audit_logs(offset: int = Query(0, ge=0),
+               admin: User = Depends(require_role("admin")),
                db: Session = Depends(get_db)):
-    rows = db.query(AdminAuditLog).order_by(AdminAuditLog.created_at.desc()).limit(100).all()
+    rows = (db.query(AdminAuditLog)
+            .order_by(AdminAuditLog.created_at.desc(), AdminAuditLog.id.desc())
+            .offset(offset).limit(100).all())
     out = []
     for r in rows:
         item = AuditLogOut.model_validate(r)
@@ -399,12 +558,32 @@ def audit_logs(admin: User = Depends(require_role("admin")),
     return out
 
 
-@router.get("/contact-messages", response_model=List[ContactMessageOut])
-def list_contact_messages(admin: User = Depends(require_role("admin")),
+@router.get("/contact-messages", response_model=List[ContactMessageOut], dependencies=[Depends(rate_limit("admin-list", 600, per_user=True))])
+def list_contact_messages(offset: int = Query(0, ge=0),
+                          admin: User = Depends(require_role("admin")),
                           db: Session = Depends(get_db)):
-    return (db.query(ContactMessage)
+    rows = (db.query(ContactMessage)
             .order_by(ContactMessage.created_at.desc(), ContactMessage.id.desc())
-            .limit(200).all())
+            .offset(offset).limit(200).all())
+    # Impersonation flag: claimed email != logged-in sender's email, or an
+    # anonymous sender claimed a registered user's email.
+    emails = {(r.email or "").strip().lower() for r in rows}
+    registered = {}
+    if emails:
+        for u in db.query(User).filter(func.lower(User.email).in_(emails)).all():
+            registered.setdefault((u.email or "").strip().lower(), u.id)
+    out = []
+    for r in rows:
+        item = ContactMessageOut.model_validate(r)
+        claimed = (r.email or "").strip().lower()
+        if r.user_id:
+            sender = db.get(User, r.user_id)
+            item.email_mismatch = bool(
+                sender and (sender.email or "").strip().lower() != claimed)
+        else:
+            item.email_mismatch = claimed in registered
+        out.append(item)
+    return out
 
 
 @router.patch("/contact-messages/{message_id}/read")
@@ -414,9 +593,17 @@ def mark_contact_message_read(message_id: int,
     msg = db.get(ContactMessage, message_id)
     if not msg:
         raise HTTPException(404, "Contact message not found")
-    if not msg.is_read:
-        msg.is_read = True
+    # Conditional claim: only one parallel caller writes the audit entry.
+    claimed = db.execute(
+        update(ContactMessage)
+        .where(ContactMessage.id == message_id,
+               or_(ContactMessage.is_read == False,  # noqa: E712
+                   ContactMessage.is_read.is_(None)))
+        .values(is_read=True))
+    if claimed.rowcount:
         audit(db, admin, "contact_message_read", "contact_message", msg.id,
               f"{msg.subject} from {msg.email}")
         db.commit()
+    else:
+        db.rollback()
     return {"ok": True, "is_read": True}

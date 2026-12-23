@@ -130,6 +130,7 @@ tr:last-child td { border-bottom: none; }
   background: var(--c-surface); border-radius: var(--radius-xl);
   width: min(100%, 560px); max-height: 90vh; overflow: auto;
   padding: 1.5rem;
+  overflow-wrap: anywhere; word-break: break-word;
   box-shadow: var(--shadow-lg);
   animation: pop .25s ease;
 }

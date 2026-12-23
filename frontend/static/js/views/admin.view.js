@@ -3,6 +3,7 @@ import { toast } from "../core/toast.js";
 import { formatBytes } from "../core/image-compress.js";
 import { adminVM } from "../viewmodels/admin.vm.js";
 import { verificationVM, verificationBadge } from "../viewmodels/verification.vm.js";
+import { currentModalEl, isModalCurrent } from "../core/modal.js";
 
 let activeTab = "verifications";
 let adminSeq = 0; // bumped per tab/filter/search load; stale responses are dropped
@@ -12,6 +13,19 @@ function revokeThumbnails() {
   thumbnailUrls.forEach(u => URL.revokeObjectURL(u));
   thumbnailUrls = [];
 }
+export function clearAdminState() {
+  adminSeq++; statsSeq++; profileSeq++;
+  activeTab = "verifications";
+  verificationFilter = "pending";
+  jobStatusFilter = "pending";
+  jobSearchQuery = "";
+  userSearch = { q: "", role: "" };
+  revokeThumbnails();
+}
+window.addEventListener("hashchange", () => {
+  const path = window.location.hash.replace(/^#/, "").split("?")[0];
+  if (path !== "/admin") revokeThumbnails(); // private photo URLs die on leaving admin
+});
 function disableRowButtons(btn) {
   const row = btn.closest(".card, tr") || btn.parentElement;
   const btns = row ? [...row.querySelectorAll("button")] : [btn];
@@ -39,7 +53,7 @@ async function openPrivateFile(fileId) {
 export async function adminDashboardView() {
   if (!session.user) { setTimeout(() => { window.location.hash = "#/login"; }, 0); return `<div class="container section"><p>Redirecting…</p></div>`; }
   if (session.user.role !== "admin") {
-    return `<div class="container section"><div class="empty"><div class="empty__icon">🔒</div><h3>Admin only</h3><p>This panel is only for ShiftHub admins.</p></div></div>`;
+    return `<div class="container section"><div class="empty"><div class="empty__icon">🔒</div><h3>Admin only</h3><p>This panel is only for ShiftHub admins.</p><div class="flex gap-2 mt-4" style="justify-content:center;flex-wrap:wrap"><a href="#/dashboard" class="btn btn--primary">Go to Dashboard</a><a href="#/jobs" class="btn btn--ghost">Browse jobs</a></div></div></div>`;
   }
   setTimeout(loadAdmin, 0);
   return `
@@ -61,6 +75,7 @@ async function loadAdmin() {
     if (btn.dataset.bound === "1") return; // loadAdmin refresh must not stack listeners
     btn.dataset.bound = "1";
     btn.addEventListener("click", () => {
+      revokeThumbnails(); // verification photos from previous tab are released
       activeTab = btn.dataset.adminTab;
       document.querySelectorAll("[data-admin-tab]").forEach(b =>
         b.className = `btn btn--sm ${b.dataset.adminTab === activeTab ? "btn--primary" : "btn--ghost"}`);
@@ -134,9 +149,9 @@ async function loadVerifications() {
 }
 
 async function renderVerifications(status) {
-  const seq = ++adminSeq;
   const list = document.getElementById("v-list");
-  if (!list) return;
+  if (!list) return; // absent (tab switched): do not bump seq / kill new tab's load
+  const seq = ++adminSeq;
   revokeThumbnails();
   try {
     const rows = await adminVM.verifications(status);
@@ -192,7 +207,7 @@ async function renderVerifications(status) {
       btn.addEventListener("click", async () => {
         if (btn.disabled) return;
         const reenable = disableRowButtons(btn); // approve AND reject
-        try { await adminVM.approve(Number(btn.dataset.approve)); toast.success("Verification approved"); loadAdmin(); }
+        try { await adminVM.approve(Number(btn.dataset.approve)); toast.success("Verification approved"); loadStats(); if (activeTab === "verifications") loadVerifications(); }
         catch (e) { toast.error(e.message); reenable(); }
       }));
     list.querySelectorAll("[data-reject]").forEach(btn =>
@@ -202,7 +217,7 @@ async function renderVerifications(status) {
         if (reason === null) return; // cancelled
         if (reason.trim().length < 3) { toast.error("Please enter a rejection reason of at least 3 characters."); return; }
         const reenable = disableRowButtons(btn);
-        try { await adminVM.reject(Number(btn.dataset.reject), reason.trim()); toast.success("Verification rejected"); loadAdmin(); }
+        try { await adminVM.reject(Number(btn.dataset.reject), reason.trim()); toast.success("Verification rejected"); loadStats(); if (activeTab === "verifications") loadVerifications(); }
         catch (e) { toast.error(e.message); reenable(); }
       }));
   } catch (e) {
@@ -234,9 +249,9 @@ async function loadUsers() {
 }
 
 async function renderUsers(q, role) {
-  const seq = ++adminSeq;
   const list = document.getElementById("user-list");
-  if (!list) return;
+  if (!list) return; // absent (tab switched): do not bump seq / kill new tab's load
+  const seq = ++adminSeq;
   try {
     const rows = await adminVM.users(q, role);
     if (seq !== adminSeq || !list.isConnected) return;
@@ -248,12 +263,15 @@ async function renderUsers(q, role) {
         <td>${verificationBadge(u.verification_status, u.role === "student" ? "student" : "employer")}</td>
         <td>${escape(u.jobs_count)} / ${escape(u.applications_count)}</td>
         <td><div class="flex gap-2" style="flex-wrap:wrap">
+          <button class="btn btn--soft btn--sm" data-user-view="${escape(u.id)}">👁 View profile</button>
           ${u.role !== "admin" ? `
             <button class="btn btn--ghost btn--sm" data-suspend="${escape(u.id)}" data-state="${u.is_suspended}">${u.is_suspended ? "Reactivate" : "Suspend"}</button>
             <button class="btn btn--soft btn--sm" data-verify-toggle="${escape(u.id)}" data-state="${u.verification_status}">${u.verification_status === "verified" ? "Unverify" : "Verify"}</button>` : ""}
         </div></td></tr>`).join("")}
       </tbody></table></div>` : `<div class="empty"><p>No users found.</p></div>`;
 
+    list.querySelectorAll("[data-user-view]").forEach(btn =>
+      btn.addEventListener("click", () => openAdminUserModal(Number(btn.dataset.userView))));
     list.querySelectorAll("[data-suspend]").forEach(btn =>
       btn.addEventListener("click", async () => {
         if (btn.disabled) return;
@@ -261,7 +279,7 @@ async function renderUsers(q, role) {
         const reason = suspend ? (prompt("Reason for suspension (optional):") || "") : "";
         if (!confirm(suspend ? "Suspend this user? They will not be able to log in." : "Reactivate this user?")) return;
         const reenable = disableRowButtons(btn);
-        try { await adminVM.suspend(Number(btn.dataset.suspend), suspend, reason); toast.success("User updated"); renderUsers(q, role); } // keep search/filter
+        try { await adminVM.suspend(Number(btn.dataset.suspend), suspend, reason); toast.success("User updated"); if (activeTab === "users") renderUsers(q, role); } // keep search/filter; only if tab still active
         catch (e) { toast.error(e.message); reenable(); }
       }));
     list.querySelectorAll("[data-verify-toggle]").forEach(btn =>
@@ -269,10 +287,146 @@ async function renderUsers(q, role) {
         if (btn.disabled) return;
         const next = btn.dataset.state === "verified" ? "unverified" : "verified";
         const reenable = disableRowButtons(btn);
-        try { await adminVM.setVerification(Number(btn.dataset.verifyToggle), next); toast.success("Verification updated"); renderUsers(q, role); }
+        try { await adminVM.setVerification(Number(btn.dataset.verifyToggle), next); toast.success("Verification updated"); if (activeTab === "users") renderUsers(q, role); }
         catch (e) { toast.error(e.message); reenable(); }
       }));
   } catch (e) { if (seq === adminSeq && list.isConnected) list.innerHTML = `<p class="text-danger">${escape(e.message)}</p>`; }
+}
+
+
+// Complete user profile modal (admin only). Sequence-guarded: clicking
+// two users fast can never show the first user's profile over the second.
+let profileSeq = 0;
+async function openAdminUserModal(userId) {
+  const seq = ++profileSeq;
+  const root = document.getElementById("modal-root");
+  if (!root) return;
+  root.innerHTML = `
+    <div class="modal-backdrop" data-close>
+      <div class="modal" data-modal style="width:min(100%,720px);max-height:90vh;overflow:auto;text-align:left">
+        <div class="modal__head"><h3 style="margin:0">User profile</h3>
+          <button class="btn btn--icon btn--ghost" data-close>✕</button></div>
+        <p class="text-muted">Loading profile…</p>
+      </div>
+    </div>`;
+  let modalEl = currentModalEl();
+  const close = () => { profileSeq++; if (isModalCurrent(modalEl)) root.innerHTML = ""; };
+  root.querySelectorAll("[data-close]").forEach(el => el.addEventListener("click", close));
+  root.querySelector("[data-modal]").addEventListener("click", e => e.stopPropagation());
+  let u;
+  try {
+    u = await adminVM.userDetail(userId);
+  } catch (e) {
+    if (seq === profileSeq && isModalCurrent(modalEl)) { toast.error(e.message); close(); }
+    return;
+  }
+  if (seq !== profileSeq || !isModalCurrent(modalEl)) return; // superseded/closed/replaced
+  const row = (label, value) =>
+    `<div><b>${escape(label)}:</b> ${value ? escape(value) : "—"}</div>`;
+  const lv = u.latest_verification;
+  root.innerHTML = `
+    <div class="modal-backdrop" data-close>
+      <div class="modal" data-modal style="width:min(100%,720px);max-height:90vh;overflow:auto;text-align:left">
+        <div class="modal__head">
+          <div>
+            <h3 style="margin:0">${escape(u.full_name)}</h3>
+            <div class="mt-2 flex gap-2" style="flex-wrap:wrap">
+              <span class="badge badge--slate">${escape(u.role)}</span>
+              ${verificationBadge(u.verification_status, u.role === "student" ? "student" : "employer")}
+              <span class="badge ${u.email_verified ? "badge--mint" : "badge--amber"}">${u.email_verified ? "Email verified" : "Email not verified"}</span>
+              ${u.is_suspended ? `<span class="badge badge--rose">SUSPENDED</span>` : ""}
+            </div>
+          </div>
+          <button class="btn btn--icon btn--ghost" data-close>✕</button>
+        </div>
+        <div class="text-sm" style="display:grid;gap:.4rem">
+          ${row("Email", u.email)}
+          ${row("Phone", u.phone)}
+          ${row("City", u.city)}
+          ${u.role === "employer" ? row("Company", u.company_name) : ""}
+          ${row("Education", u.education)}
+          ${row("Experience", u.experience)}
+          ${row("Skills", (Array.isArray(u.skills) ? u.skills : []).join(", "))}
+          <div><b>Bio:</b> ${u.bio ? `<span style="white-space:pre-wrap">${escape(u.bio)}</span>` : "—"}</div>
+          ${u.role === "student" ? `<div><b>Applications:</b> ${escape(u.applications_count ?? 0)}</div>` : ""}
+          ${u.role === "employer" ? `<div><b>Jobs:</b> ${escape(u.jobs_count ?? 0)} total · ${escape(u.jobs_approved ?? 0)} published · ${escape(u.jobs_pending ?? 0)} pending · ${escape(u.jobs_rejected ?? 0)} rejected</div>` : ""}
+          ${lv ? `<div><b>Latest verification:</b> ${escape(lv.status)}${lv.organization ? ` · ${escape(lv.organization)}` : ""}${lv.document_type ? ` · ${escape(lv.document_type)}` : ""}${lv.submitted_at ? ` · submitted ${escape(new Date(lv.submitted_at).toLocaleString())}` : ""}</div>`
+               : `<div><b>Latest verification:</b> —</div>`}
+          <div><b>Joined:</b> ${escape(new Date(u.created_at).toLocaleString())}</div>
+          <div><b>Resume:</b> ${u.has_resume ? "Uploaded" : "—"}</div>
+        </div>
+        <div class="flex gap-2 mt-4" style="flex-wrap:wrap">
+          ${u.has_resume ? `
+            <button class="btn btn--primary btn--sm" data-profile-open-resume>📄 Open Resume</button>
+            <button class="btn btn--ghost btn--sm" data-profile-download-resume>⬇ Download CV</button>` : ""}
+          <button class="btn btn--ghost btn--sm" data-close>Close</button>
+        </div>
+      </div>
+    </div>`;
+  modalEl = currentModalEl();
+  const stillOpen = () => isModalCurrent(modalEl);
+  root.querySelectorAll("[data-close]").forEach(el => el.addEventListener("click", close));
+  root.querySelector("[data-modal]").addEventListener("click", e => e.stopPropagation());
+
+  // Same guarded resume flow as the employer dashboard: authenticated
+  // blob, both buttons disabled during fetch, DOCX downloads, popup
+  // blocking reported instead of silently failing.
+  async function fetchProfileResume() {
+    const btns = [root.querySelector("[data-profile-open-resume]"),
+                  root.querySelector("[data-profile-download-resume]")].filter(Boolean);
+    btns.forEach(x => { x.disabled = true; });
+    try { return await adminVM.userResumeBlob(u.id); }
+    finally { btns.forEach(x => { x.disabled = false; }); }
+  }
+  function downloadProfileBlob(blob) {
+    const isDocx = (blob.type || "").includes("wordprocessingml");
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = isDocx ? "resume.docx" : "resume.pdf";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+  root.querySelector("[data-profile-open-resume]")?.addEventListener("click", async (e) => {
+    if (e.currentTarget.disabled) return;
+    const win = window.open("", "_blank");
+    try {
+      const blob = await fetchProfileResume();
+      if (!stillOpen()) { if (win) win.close(); return; } // closed during fetch: cancel open/download
+      if ((blob.type || "").includes("wordprocessingml")) {
+        if (win) win.close();
+        downloadProfileBlob(blob);
+        toast.success("CV is a Word file — downloaded instead");
+        return;
+      }
+      const pdfBlob = blob.type === "application/pdf"
+        ? blob : new Blob([blob], { type: "application/pdf" });
+      const url = URL.createObjectURL(pdfBlob);
+      if (win && !win.closed) {
+        win.location.href = url;
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      } else if (window.open(url, "_blank")) {
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      } else {
+        URL.revokeObjectURL(url);
+        toast.error("Popup blocked — please allow popups for this site, or use Download CV instead.");
+      }
+    } catch (err) {
+      if (win) win.close();
+      if (stillOpen()) toast.error(err.message || "Could not open the resume");
+    }
+  });
+  root.querySelector("[data-profile-download-resume]")?.addEventListener("click", async (e) => {
+    if (e.currentTarget.disabled) return;
+    try {
+      const blob = await fetchProfileResume();
+      if (!stillOpen()) return; // closed during fetch: cancel download
+      downloadProfileBlob(blob);
+    }
+    catch (err) { if (stillOpen()) toast.error(err.message || "Could not download the resume"); }
+  });
 }
 
 // ---------------------------------------------------------------- jobs
@@ -307,9 +461,9 @@ function moderationBadge(j) {
 }
 
 async function renderJobs(q) {
-  const seq = ++adminSeq;
   const list = document.getElementById("job-list");
-  if (!list) return;
+  if (!list) return; // absent (tab switched): do not bump seq / kill new tab's load
+  const seq = ++adminSeq;
   try {
     const rows = await adminVM.jobs(q, jobStatusFilter);
     if (seq !== adminSeq || !list.isConnected) return;
@@ -351,7 +505,7 @@ async function adminApproveJob(btn, id, closeModal) {
     await adminVM.approveJob(id);
     toast.success("Job approved — students can see it now");
     if (closeModal) closeModal();
-    loadStats(); renderJobs(currentJobQuery());
+    loadStats(); if (activeTab === "jobs") renderJobs(currentJobQuery());
   } catch (e) { toast.error(e.message); reenable(); }
 }
 async function adminRejectJob(btn, id, closeModal) {
@@ -364,7 +518,7 @@ async function adminRejectJob(btn, id, closeModal) {
     await adminVM.rejectJob(id, reason.trim());
     toast.success("Job rejected");
     if (closeModal) closeModal();
-    loadStats(); renderJobs(currentJobQuery());
+    loadStats(); if (activeTab === "jobs") renderJobs(currentJobQuery());
   } catch (e) { toast.error(e.message); reenable(); }
 }
 
@@ -392,7 +546,7 @@ function openAdminJobModal(j) {
           ${row("Pay", j.pay || "Negotiable")}
           ${row("City", j.city)}
           ${row("Address", j.address)}
-          ${row("Skills", (j.required_skills || []).join(", "))}
+          ${row("Skills", (Array.isArray(j.required_skills) ? j.required_skills : []).join(", "))}
           <div><b>State:</b> ${j.is_active ? "Open" : "Closed by employer"} · <b>Moderation:</b> ${escape(j.moderation_status || "approved")}</div>
           <div><b>Applicants:</b> ${escape(j.applicant_count ?? 0)}</div>
           <div><b>Posted:</b> ${escape(new Date(j.created_at).toLocaleString())}</div>
@@ -407,7 +561,8 @@ function openAdminJobModal(j) {
         </div>
       </div>
     </div>`;
-  const close = () => { root.innerHTML = ""; };
+  const modalEl = currentModalEl();
+  const close = () => { if (isModalCurrent(modalEl)) root.innerHTML = ""; };
   root.querySelectorAll("[data-close]").forEach(el => el.addEventListener("click", close));
   root.querySelector("[data-modal]").addEventListener("click", e => e.stopPropagation());
   root.querySelector("[data-modal-approve]")?.addEventListener("click", (e) => adminApproveJob(e.currentTarget, j.id, close));
@@ -426,7 +581,7 @@ async function loadContactMessages() {
         <div class="card__head">
           <div>
             <div class="card__title">${escape(m.subject)} ${m.is_read ? "" : '<span class="badge badge--amber">Unread</span>'}</div>
-            <div class="text-muted text-sm">${escape(m.name)} · <a href="mailto:${escape(m.email)}">${escape(m.email)}</a>${m.user_id ? ` · user #${escape(m.user_id)}` : " · guest"}</div>
+            <div class="text-muted text-sm">${escape(m.name)} · <a href="mailto:${escape(encodeURIComponent(m.email))}">${escape(m.email)}</a>${m.user_id ? ` · user #${escape(m.user_id)}` : " · guest"}</div>
           </div>
           <span class="text-xs text-muted">${escape(new Date(m.created_at).toLocaleString())}</span>
         </div>

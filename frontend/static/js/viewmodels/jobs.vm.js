@@ -3,9 +3,11 @@ import { Job } from "../models/job.model.js";
 
 export const jobsVM = {
   async list(filters = {}) {
-    const qs = new URLSearchParams(
-      Object.fromEntries(Object.entries(filters).filter(([, v]) => v))
-    ).toString();
+    const cleaned = Object.fromEntries(
+      Object.entries(filters)
+        .map(([k, v]) => [k, typeof v === "string" ? v.trim() : v])
+        .filter(([, v]) => v));
+    const qs = new URLSearchParams(cleaned).toString();
     const data = await api.get(`/api/jobs${qs ? "?" + qs : ""}`, { auth: false });
     return data.map(Job.from);
   },
@@ -24,6 +26,12 @@ export const jobsVM = {
   async mine() {
     const data = await api.get("/api/jobs/employer/mine");
     return data.map(Job.from);
+  },
+  async update(id, payload) {
+    // NOTE: backend has no PATCH /api/jobs/{id} yet (only toggle/resubmit/
+    // delete) — this is wired ready for it; see audit report.
+    const data = await api.patch(`/api/jobs/${id}`, payload);
+    return Job.from(data);
   },
   async remove(id) {
     await api.del(`/api/jobs/${id}`);

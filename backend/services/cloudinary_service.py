@@ -56,7 +56,9 @@ def upload_resume(data: bytes, user_id: int, ext: str = ".pdf") -> str:
         overwrite=False,
         invalidate=True,
     )
-    stored = result.get("public_id", "")
+    stored = (result or {}).get("public_id", "")
+    if not stored:
+        raise RuntimeError("Resume upload failed (no public_id returned)")
     # Keep the extension so signed URLs download with the right type.
     return f"{stored}{ext}" if stored and not stored.endswith(ext) else stored
 

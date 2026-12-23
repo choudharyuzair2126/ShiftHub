@@ -99,9 +99,12 @@ def store_file(data: bytes, original_name: str, content_type: str,
             overwrite=False,
             invalidate=True,
         )
+        public_id = (result or {}).get("public_id", "")
+        if not public_id:
+            raise RuntimeError("Verification file storage failed (no public_id returned)")
         return {
             "provider": "cloudinary",
-            "storage_key": result.get("public_id", ""),
+            "storage_key": public_id,
             "resource_type": resource_type,
             "content_type": "image/jpeg" if is_image else content_type,
             "size_bytes": len(data),

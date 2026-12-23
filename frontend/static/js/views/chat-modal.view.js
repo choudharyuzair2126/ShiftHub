@@ -1,6 +1,7 @@
 import { api } from "../core/api.js";
 import { session } from "../core/store.js";
 import { toast } from "../core/toast.js";
+import { currentModalEl, isModalCurrent } from "../core/modal.js";
 
 let pollInterval = null;
 let chatGeneration = 0; // bumped on open/close so stale async work dies
@@ -31,7 +32,11 @@ export async function openChatModal(appId, otherPersonName = null, jobTitle = nu
         <div class="text-muted">Loading chat…</div>
       </div>
     </div>`;
-    
+  const loadingEl = currentModalEl();
+  root.querySelector(".modal-backdrop")?.addEventListener("click", (e) => {
+    if (e.target === e.currentTarget) closeChatModal(); // Escape/backdrop cancels load
+  });
+
   if (!otherPersonName || !jobTitle) {
      try {
         const appData = await api.get(`/api/applications/${appId}`);
@@ -42,7 +47,7 @@ export async function openChatModal(appId, otherPersonName = null, jobTitle = nu
         otherPersonName = "Chat";
         jobTitle = "Job Application";
      }
-     if (gen !== chatGeneration) return; // closed/replaced while loading
+     if (gen !== chatGeneration || !isModalCurrent(loadingEl)) return; // closed/replaced while loading
   }
 
   root.innerHTML = `

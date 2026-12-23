@@ -60,12 +60,28 @@ def _send_email_sync(to: str, subject: str, html: str, to_name: str = "") -> boo
 
 
 _email_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="shifthub-email")
+# ThreadPoolExecutor's internal queue is unbounded; bound pending work so a
+# mail-provider outage + request flood can't grow memory without limit.
+_email_slots = threading.BoundedSemaphore(100)
 
 
 def send_email(to: str, subject: str, html: str, to_name: str = "") -> bool:
-    """Queue the email on a bounded pool (max 4 threads) so requests never
-    block on Brevo/SMTP latency and threads can't spawn without limit."""
-    _email_pool.submit(_send_email_sync, to, subject, html, to_name)
+    """Queue the email on a bounded pool (max 4 threads, max 100 queued)
+    so requests never block on Brevo/SMTP latency. Excess mail is dropped
+    (logged) rather than queued forever."""
+    if not _email_slots.acquire(blocking=False):
+        print(f"⚠️  Email queue full; dropping email to <{to}> Subject: {subject}")
+        return False
+    def _run():
+        try:
+            _send_email_sync(to, subject, html, to_name)
+        finally:
+            _email_slots.release()
+    try:
+        _email_pool.submit(_run)
+    except Exception:
+        _email_slots.release()
+        return False
     return True
 
 
