@@ -12,13 +12,16 @@ from ..database import get_db
 from ..deps import get_current_user
 from ..models import User
 from ..ratelimit import cooldown_ok, rate_limit
-from ..schemas import ForgotPassword, ResetPassword, Token, UserLogin, UserRegister
+from ..schemas import (ConfirmEmailChange, ForgotPassword, ResetPassword,
+                       Token, UserLogin, UserRegister)
 from ..security import (
     create_token, hash_password, hash_token, new_token,
     password_needs_rehash, verify_password,
 )
 from ..serializers import user_out
-from ..services.email_service import reset_email, send_email, verification_email
+from ..services.email_service import (email_changed_notice_email,
+                                      reset_email, send_email,
+                                      verification_email)
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 settings = get_settings()
@@ -85,6 +88,17 @@ def register(data: UserRegister, db: Session = Depends(get_db)):
     except ValueError as e:
         raise HTTPException(422, str(e))
     if _user_by_email(db, data.email):
+        raise HTTPException(400, "Email already registered")
+    # An address another user is mid-change to (unexpired pending) is
+    # also taken, so their confirmation cannot collide with this signup.
+    now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+    pending_taken = db.query(User.id).filter(
+        func.lower(func.coalesce(User.pending_email, ""))
+        == str(data.email).strip().lower(),
+        User.email_change_expires.isnot(None),
+        User.email_change_expires > now_naive,
+    ).first()
+    if pending_taken:
         raise HTTPException(400, "Email already registered")
 
     u = User(
@@ -220,6 +234,76 @@ def resend_verification(user: User = Depends(get_current_user), db: Session = De
     _send_verification(user)
     db.commit()
     return {"ok": True, "message": "Verification email sent"}
+
+
+@router.post("/confirm-email-change", response_model=Token,
+             dependencies=[Depends(rate_limit("confirm-email-change", 10))])
+def confirm_email_change(data: ConfirmEmailChange,
+                         db: Session = Depends(get_db)):
+    """Public: the token (sent to the NEW address) identifies the user.
+    Swaps the email, marks it verified, revokes old sessions
+    (token_version bump) and returns a fresh token + user. The old
+    address is notified. Single-use: the claim only lands while this
+    exact token hash is still stored."""
+    token_hash = hash_token(data.token.strip())
+    u = db.query(User).filter(User.email_change_token == token_hash).first()
+    if not u or not (u.pending_email or "").strip():
+        raise HTTPException(400, "Invalid or expired email-change link")
+    expires = _aware(getattr(u, "email_change_expires", None))
+    if expires is None or expires < datetime.now(timezone.utc):
+        raise HTTPException(
+            400, "Email-change link expired. Please request a new one.")
+    new_email = u.pending_email.strip().lower()
+    old_email, name = u.email, u.full_name
+    # Someone may have taken the address since the request (registered,
+    # or another pending change confirmed first): refuse, and clear the
+    # now-useless pending state so the user can start over.
+    now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
+    clash = db.query(User.id).filter(
+        User.id != u.id,
+        (func.lower(User.email) == new_email)
+        | ((func.lower(func.coalesce(User.pending_email, "")) == new_email)
+           & (User.email_change_expires.isnot(None))
+           & (User.email_change_expires > now_naive)),
+    ).first()
+    if clash:
+        db.execute(update(User).where(
+            User.id == u.id, User.email_change_token == token_hash)
+            .values(pending_email="", email_change_token="",
+                    email_change_expires=None))
+        db.commit()
+        raise HTTPException(
+            409, "That email is already in use. "
+                 "Please request a change to a different address.")
+    claimed = db.execute(
+        update(User)
+        .where(User.id == u.id, User.email_change_token == token_hash)
+        .values(
+            email=new_email,
+            is_verified=True,
+            pending_email="",
+            email_change_token="",
+            email_change_expires=None,
+            token_version=func.coalesce(User.token_version, 0) + 1,
+        )
+    )
+    if claimed.rowcount == 0:  # replay / cancelled meanwhile
+        db.rollback()
+        raise HTTPException(400, "Invalid or expired email-change link")
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "That email is already in use")
+    u = db.get(User, u.id)
+    try:
+        send_email(to=old_email, to_name=name,
+                   subject="Your ShiftHub email was changed",
+                   html=email_changed_notice_email(name, new_email))
+    except Exception as e:  # send_email queues; guard anyway
+        print(f"⚠️  Email-changed notice queue failed: "
+              f"{type(e).__name__}: {e}")
+    return _token_response(u)
 
 
 @router.post("/forgot-password",

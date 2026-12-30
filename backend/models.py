@@ -1,7 +1,33 @@
-from datetime import datetime
-from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, Float, Boolean, JSON, Index, UniqueConstraint, text
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import Column, Date, Integer, String, Text, DateTime, ForeignKey, Float, Boolean, JSON, Index, UniqueConstraint, text
 from sqlalchemy.orm import relationship
 from .database import Base
+
+PKT = ZoneInfo("Asia/Karachi")
+
+
+def pkt_today() -> date:
+    """Today in Asia/Karachi — the timezone job deadlines live in."""
+    return datetime.now(PKT).date()
+
+
+def deadline_is_expired(deadline) -> bool:
+    """A deadline expires at END of that day Asia/Karachi, so the job
+    is still live throughout the deadline date itself. Legacy NULL
+    deadlines never expire. Accepts a date, datetime, or ISO string
+    (legacy rows) and treats anything unparseable as no deadline."""
+    if deadline is None or deadline == "":
+        return False
+    if isinstance(deadline, datetime):
+        deadline = deadline.date()
+    elif isinstance(deadline, str):
+        try:
+            deadline = date.fromisoformat(deadline.strip()[:10])
+        except ValueError:
+            return False
+    return pkt_today() > deadline
 
 
 class User(Base):
@@ -19,11 +45,22 @@ class User(Base):
     experience = Column(String(255), default="")
     resume_path = Column(String(500), default="")
     company_name = Column(String(120), default="")
+    # Profile picture storage key/URL; NULL/'' = no avatar. Never sent
+    # to the browser raw — payloads carry only has_avatar.
+    avatar_path = Column(String(500), nullable=True)
+    # Email notification preferences as JSON (same pattern as skills);
+    # NULL = all defaults on. Normalized in schemas.normalize_email_prefs.
+    email_prefs = Column(JSON, nullable=True)
     is_verified = Column(Boolean, default=False)
     verify_token = Column(String(64), default="")
     reset_token = Column(String(64), default="")
     reset_expires = Column(DateTime, nullable=True)
     verify_expires = Column(DateTime, nullable=True)
+    # Email change: the new address is only swapped in after the link
+    # sent to it is confirmed. Only the token hash is stored.
+    pending_email = Column(String(255), default="")
+    email_change_token = Column(String(64), default="")
+    email_change_expires = Column(DateTime, nullable=True)
     token_version = Column(Integer, default=0)
     failed_login_attempts = Column(Integer, default=0)
     lockout_until = Column(DateTime, nullable=True)
@@ -40,6 +77,11 @@ class User(Base):
     sent_messages = relationship("Message", back_populates="sender", cascade="all,delete")
     notifications = relationship("Notification", back_populates="user", cascade="all,delete")
     verification_requests = relationship("VerificationRequest", back_populates="user", foreign_keys="VerificationRequest.user_id", cascade="all,delete")
+    saved_jobs = relationship("SavedJob", back_populates="user", cascade="all,delete")
+
+    @property
+    def has_avatar(self) -> bool:
+        return bool((self.avatar_path or "").strip())
 
 
 class Job(Base):
@@ -63,11 +105,26 @@ class Job(Base):
     # Existing jobs predate moderation and are migrated as approved.
     moderation_status = Column(String(20), default="pending")
     rejection_reason = Column(Text, default="")
+    # Application deadline (date, Asia/Karachi end-of-day). NULL =
+    # no deadline (legacy jobs never expire).
+    deadline = Column(Date, nullable=True)
     client_request_id = Column(String(64), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     employer = relationship("User", back_populates="jobs")
     applications = relationship("Application", back_populates="job", cascade="all,delete")
+    saved_jobs = relationship("SavedJob", back_populates="job", cascade="all,delete")
+
+    @property
+    def is_expired(self) -> bool:
+        return deadline_is_expired(self.deadline)
+
+    @property
+    def employer_has_avatar(self) -> bool:
+        try:
+            return bool(self.employer and self.employer.has_avatar)
+        except Exception:  # detached/expired session — never 500 a list
+            return False
 
 
 class Application(Base):
@@ -81,6 +138,9 @@ class Application(Base):
     cover_note = Column(Text, default="")
     status = Column(String(30), default="pending")
     match_score = Column(Float, default=0.0)
+    # Interview scheduling (set by the employer; NULL = none scheduled).
+    interview_at = Column(DateTime, nullable=True)
+    interview_note = Column(String(500), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     job = relationship("Job", back_populates="applications")
@@ -88,6 +148,38 @@ class Application(Base):
     messages = relationship("Message", back_populates="application", cascade="all,delete")
     # ADDED: Cascade delete for notifications so deleting an application deletes its notifications
     notifications = relationship("Notification", back_populates="application", cascade="all,delete")
+    events = relationship("ApplicationEvent", back_populates="application",
+                          cascade="all,delete", order_by="ApplicationEvent.created_at, ApplicationEvent.id")
+
+    @property
+    def timeline(self):
+        """ApplicationOut.timeline source: [{event, created_at, note}]
+        oldest first. Empty (never an error) if events can't load."""
+        try:
+            return [{"event": e.event, "created_at": e.created_at,
+                     "note": e.note} for e in self.events]
+        except Exception:
+            return []
+
+
+class ApplicationEvent(Base):
+    """One entry in an application's timeline (applied / shortlisted /
+    interview_scheduled / hired / rejected / withdrawn / ...).
+    actor_id is nullable so history survives the actor's account
+    deletion (the cascade NULLs it)."""
+    __tablename__ = "application_events"
+    __table_args__ = (
+        Index("ix_application_events_application_id", "application_id"),
+    )
+    id = Column(Integer, primary_key=True)
+    application_id = Column(Integer, ForeignKey("applications.id"), nullable=False)
+    event = Column(String(60), nullable=False)
+    actor_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    note = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    application = relationship("Application", back_populates="events")
+    actor = relationship("User", foreign_keys=[actor_id])
 
 
 class Message(Base):
@@ -188,11 +280,32 @@ class CityCheck(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
+class SavedJob(Base):
+    """A student's bookmarked job. One row per (student, job)."""
+    __tablename__ = "saved_jobs"
+    __table_args__ = (
+        UniqueConstraint("user_id", "job_id", name="uq_saved_jobs_user_job"),
+        Index("ix_saved_jobs_user_id", "user_id"),
+        Index("ix_saved_jobs_job_id", "job_id"),
+    )
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    job_id = Column(Integer, ForeignKey("jobs.id"), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    user = relationship("User", back_populates="saved_jobs")
+    job = relationship("Job", back_populates="saved_jobs")
+
+
 class AdminAuditLog(Base):
-    """Every admin action, so moderation decisions are traceable."""
+    """Every admin action, so moderation decisions are traceable.
+    admin_id is nullable so audit history survives deletion of the
+    account that authored a row (e.g. an employer's job-deleted entry);
+    the account-deletion cascade sets it to NULL instead of deleting
+    the log row."""
     __tablename__ = "admin_audit_logs"
     id = Column(Integer, primary_key=True)
-    admin_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    admin_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     action = Column(String(60), nullable=False)
     target_type = Column(String(40), default="")
     target_id = Column(Integer, nullable=True)
@@ -213,6 +326,11 @@ class ContactMessage(Base):
     message = Column(Text, nullable=False)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     is_read = Column(Boolean, default=False)
+    # Latest admin reply (emailed to `email`); re-replying overwrites.
+    reply_text = Column(Text, default="")
+    replied_at = Column(DateTime, nullable=True)
+    replied_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     user = relationship("User", foreign_keys=[user_id])
+    replier = relationship("User", foreign_keys=[replied_by])

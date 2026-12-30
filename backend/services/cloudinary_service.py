@@ -222,3 +222,82 @@ def fetch_resume_bytes(stored: str, max_bytes: int = 15 * 1024 * 1024):
     if len(data) > max_bytes:
         raise ValueError("Resume file is too large")
     return data, _sniff_resume_ext(data)
+
+
+# ---------------------------------------------------------------------------
+# Avatars — private (authenticated) like resumes. The stored value is
+# "cloudinary:<public_id>" (see services/avatar_storage.py for the local
+# fallback and the prefix scheme); it is never sent to the browser, the
+# public GET /api/users/{id}/avatar endpoint streams the bytes.
+# ---------------------------------------------------------------------------
+
+AVATAR_FOLDER = "shifthub/avatars"
+
+
+def cloudinary_enabled() -> bool:
+    return _enabled()
+
+
+def upload_avatar(data: bytes, user_id: int) -> str:
+    """Upload already-compressed JPEG avatar bytes as an authenticated
+    image asset. Returns the public_id (no prefix). Raises RuntimeError
+    when Cloudinary is not configured — caller falls back to local."""
+    if not _enabled():
+        raise RuntimeError("Cloudinary is not configured")
+    public_id = f"user_{user_id}_{uuid.uuid4().hex}"
+    result = cloudinary.uploader.upload(
+        io.BytesIO(data),
+        resource_type="image",
+        type="authenticated",
+        folder=AVATAR_FOLDER,
+        public_id=public_id,
+        format="jpg",
+        overwrite=False,
+        invalidate=True,
+    )
+    stored = (result or {}).get("public_id", "")
+    if not stored:
+        raise RuntimeError("Avatar upload failed (no public_id returned)")
+    return stored
+
+
+def fetch_avatar_bytes(public_id: str, max_bytes: int = 1024 * 1024):
+    """Download an authenticated avatar server-side via a short-lived
+    signed URL (host allowlist + redirect check, same as resumes).
+    Returns bytes or None."""
+    if not public_id or not _enabled():
+        return None
+    url, _ = cloudinary.utils.cloudinary_url(
+        public_id,
+        resource_type="image",
+        type="authenticated",
+        sign_url=True,
+        expires_at=int(time.time()) + 300,
+        secure=True,
+    )
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https" or parsed.hostname != _ALLOWED_RESUME_HOST:
+        return None
+    req = urllib.request.Request(url, headers={"User-Agent": "ShiftHub"})
+    opener = urllib.request.build_opener(_AllowlistRedirectHandler)
+    with opener.open(req, timeout=30) as resp:
+        final_host = urllib.parse.urlparse(resp.geturl()).hostname or ""
+        if final_host != _ALLOWED_RESUME_HOST:
+            raise ValueError("Avatar fetch redirected to a disallowed host")
+        data = resp.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError("Avatar file is too large")
+    return data
+
+
+def delete_avatar(public_id: str) -> None:
+    """Best-effort removal of an authenticated avatar asset."""
+    if not _enabled() or not public_id:
+        return
+    try:
+        cloudinary.uploader.destroy(
+            public_id, resource_type="image", type="authenticated",
+            invalidate=True,
+        )
+    except Exception:
+        pass

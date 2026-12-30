@@ -9,6 +9,8 @@ import { homeView } from "./views/home.view.js";
 import { loginView, registerView, forgotView, resetView, verifyPendingView } from "./views/auth.view.js";
 import { jobsView, bindJobs, clearJobsState } from "./views/jobs.view.js";
 import { jobDetailView } from "./views/job-detail.view.js";
+import { employerProfileView } from "./views/employer-profile.view.js";
+import { avatarHtml } from "./views/avatar.view.js";
 import { studentDashboardView } from "./views/student-dashboard.view.js";
 import { employerDashboardView, clearApplicantsCache } from "./views/employer-dashboard.view.js";
 import { renderChatWidget, bindChatWidget } from "./views/chat-widget.view.js";
@@ -18,6 +20,7 @@ import { clearVerificationState } from "./views/verification.view.js";
 import { installModalGuards } from "./core/modal.js";
 import { aboutView, privacyView, contactView, bindContact } from "./views/info.view.js";
 import { suspendedView, bindSuspended } from "./views/suspended.view.js";
+import { confirmEmailChangeView } from "./views/account-sections.view.js";
 import { closeChatModal } from "./views/chat-modal.view.js";
 
 const router = new Router();
@@ -28,12 +31,14 @@ let renderSeq = 0;
 const isAdmin = () => session.user?.role === "admin";
 const isSuspended = () => !!session.user?.is_suspended;
 // Limited-access mode: suspended users may only open these pages.
-const SUSPENDED_PATHS = ["/suspended", "/about", "/contact", "/privacy"];
+// /confirm-email-change is public by token (signed-out or suspended
+// sessions included), so it must pass the suspended guard too.
+const SUSPENDED_PATHS = ["/suspended", "/about", "/contact", "/privacy", "/confirm-email-change"];
 // Admin only uses the Admin Panel: Jobs/Dashboard bounce there.
 const adminBlockedPath = (path) => isAdmin() && (path === "/dashboard" || path === "/jobs" || path.startsWith("/jobs/"));
 
-const PUBLIC_ROUTES = ["/", "/login", "/register", "/forgot", "/reset", "/verify", "/verify-pending", "/about", "/contact", "/privacy"];
-const isPublicPath = (path) => PUBLIC_ROUTES.includes(path) || path.startsWith("/jobs");
+const PUBLIC_ROUTES = ["/", "/login", "/register", "/forgot", "/reset", "/verify", "/verify-pending", "/about", "/contact", "/privacy", "/confirm-email-change"];
+const isPublicPath = (path) => PUBLIC_ROUTES.includes(path) || path.startsWith("/jobs") || path.startsWith("/employers/");
 
 const routes = {
   "/": homeView,
@@ -42,12 +47,14 @@ const routes = {
   "/forgot": forgotView,
   "/reset": resetView,
   "/verify-pending": verifyPendingView,
+  "/confirm-email-change": confirmEmailChangeView,
   "/about": aboutView,
   "/contact": contactView,
   "/privacy": privacyView,
   "/suspended": suspendedView,
   "/jobs": jobsView,
   "/jobs/:id": jobDetailView,
+  "/employers/:id": employerProfileView,
   "/dashboard": async (ctx) => {
     if (!session.user) { window.location.hash = "#/login"; return ""; }
     if (session.user.role === "admin") { window.location.hash = "#/admin"; return ""; }
@@ -156,7 +163,11 @@ function navHTML() {
 
         ${u ? `
           <div class="flex items-center gap-2">
-            <span class="text-sm text-soft" style="display:inline">${escape(u.full_name)}</span>
+            <a href="${isSuspended() ? "#/suspended" : u.role === "admin" ? "#/admin" : "#/dashboard"}"
+               class="flex items-center gap-2" style="color:inherit;text-decoration:none" title="${escape(u.full_name)}">
+              ${avatarHtml(u, { size: 32 })}
+              <span class="text-sm text-soft" style="display:inline">${escape(u.full_name)}</span>
+            </a>
             <button class="btn btn--ghost btn--sm" data-logout>Sign out</button>
           </div>
         ` : `

@@ -6,6 +6,7 @@ export class Application {
       shortlisted: "badge--sky",
       hired:       "badge--mint",
       rejected:    "badge--rose",
+      withdrawn:   "badge--slate",
     }[this.status] || "badge--slate";
   }
   static from(data) { return new Application(data); }

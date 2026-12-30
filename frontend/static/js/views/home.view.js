@@ -1,6 +1,9 @@
 import { api } from "../core/api.js";
 import { session } from "../core/store.js";
 import { verificationBadge } from "../viewmodels/verification.vm.js";
+import { saveJobButtonHTML, bindSaveJobButtons } from "./save-job.view.js";
+import { avatarHtml } from "./avatar.view.js";
+import { deadlineHtml, shareJobButtonHTML, bindShareJobButtons, employerLinkHTML } from "./jobs.view.js";
 
 // Role-aware CTAs (M1): admin only uses the panel; signed-in users go to
 // their dashboard; guests register.
@@ -144,21 +147,31 @@ function loadRealJobs() {
     api.get("/api/jobs?limit=3").then(jobs => {
       if (!jobsEl.isConnected) return;
       jobsEl.innerHTML = jobs.length ? jobs.map(j => `
-      <a class="mock-card" href="#/jobs/${escapeHtml(j.id)}" style="display:block;text-decoration:none;color:inherit">
+      <div class="mock-card" style="display:block">
         <div class="mock-row">
-          <div>
-            <div style="font-weight:700;font-family:var(--font-display)">${escapeHtml(j.title)}</div>
-            <div class="text-muted text-sm">${escapeHtml(j.company_name || j.employer_name || "Employer")} · ${escapeHtml(j.city)}${j.pay ? ` · ${escapeHtml(j.pay)}` : ""}</div>
-            <div class="mt-1">${verificationBadge(j.employer_verification_status)}</div>
+          <div style="display:flex;gap:.6rem;align-items:flex-start;min-width:0">
+            ${avatarHtml(j, { size: 36 })}
+            <div style="min-width:0">
+              <div style="font-weight:700;font-family:var(--font-display)"><a href="#/jobs/${escapeHtml(j.id)}" style="color:inherit;text-decoration:none">${escapeHtml(j.title)}</a></div>
+              <div class="text-muted text-sm">${employerLinkHTML(j)} · ${escapeHtml(j.city)}${j.pay ? ` · ${escapeHtml(j.pay)}` : ""}</div>
+              <div class="mt-1">${verificationBadge(j.employer_verification_status)}</div>
+              ${deadlineHtml(j) ? `<div class="mt-1">${deadlineHtml(j)}</div>` : ""}
+            </div>
           </div>
-          <span class="badge badge--brand">${escapeHtml(j.category || "General")}</span>
+          <div class="flex gap-2" style="align-items:center;flex-wrap:wrap;justify-content:flex-end">
+            <span class="badge badge--brand">${escapeHtml(j.category || "General")}</span>
+            ${saveJobButtonHTML(j)}
+            ${shareJobButtonHTML(j)}
+          </div>
         </div>
-      </a>`).join("")
+      </div>`).join("")
       : `<div class="mock-card">
            <div style="font-weight:700;font-family:var(--font-display)">No jobs posted yet</div>
            <div class="text-muted text-sm mt-1">Employers: post the first job and students will see it here after admin approval.</div>
            ${postJobCTA()}
          </div>`;
+      bindSaveJobButtons(jobsEl);
+      bindShareJobButtons(jobsEl);
     }).catch(() => {
       if (jobsEl.isConnected) jobsEl.innerHTML = `<div class="mock-card"><div class="text-muted text-sm">Could not load jobs right now. <a href="#/jobs">Browse jobs →</a></div></div>`;
     });

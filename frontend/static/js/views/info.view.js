@@ -84,6 +84,11 @@ const CONTACT_SUBJECTS = ["General", "Job problem", "Verification help",
 
 export function contactView() {
   const u = session.user;
+  let prefill = {};
+  try {
+    prefill = JSON.parse(sessionStorage.getItem("sh_contact_prefill") || "{}");
+    sessionStorage.removeItem("sh_contact_prefill");
+  } catch {}
   return pageShell("Contact Us", "Talk to the ShiftHub team",
     "Questions, a problem with a job, verification help, or a report — send us a message and we will get back to you by email.",
     `
@@ -102,13 +107,13 @@ export function contactView() {
         <div class="field">
           <label>Subject</label>
           <select class="select" name="subject" required>
-            ${CONTACT_SUBJECTS.map(s => `<option>${escape(s)}</option>`).join("")}
+            ${CONTACT_SUBJECTS.map(s => `<option ${s === prefill.subject ? "selected" : ""}>${escape(s)}</option>`).join("")}
           </select>
         </div>
         <div class="field">
           <label>Message</label>
           <textarea class="textarea" name="message" required minlength="10" maxlength="2000"
-                    placeholder="Write your message here (at least 10 characters)…"></textarea>
+                    placeholder="Write your message here (at least 10 characters)…">${escape(prefill.message || "")}</textarea>
           <div class="text-xs text-muted mt-1"><span id="contact-count">0</span> / 2000 characters</div>
         </div>
         <button class="btn btn--primary w-full mt-2" type="submit" data-contact-submit>Send message</button>

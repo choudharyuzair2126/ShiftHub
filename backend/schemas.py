@@ -1,9 +1,11 @@
+import json
 import re
-from datetime import datetime
-from typing import List, Optional
+from datetime import date, datetime, timedelta
+from typing import Dict, List, Optional
 from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 
 from .cities import validate_address, validate_city_fast, validate_title
+from .models import pkt_today
 
 
 def _city_optional(v):
@@ -26,6 +28,59 @@ def _address_checked(v):
 JOB_CATEGORIES = ["General", "Cafe", "Restaurant", "Retail", "Tutoring",
                   "Delivery", "Office", "Events"]
 JOB_TYPES = ["Part-time", "Full-time", "Internship", "Gig"]
+# Shift is free text on the job ("Evenings 5-9 PM"); these are the
+# allowlisted filter buckets for GET /api/jobs?shift=, matched as a
+# case-insensitive substring of the stored shift text.
+JOB_SHIFTS = ["Morning", "Afternoon", "Evening", "Night", "Flexible", "Weekend"]
+JOB_SORTS = ["newest", "oldest", "pay_high", "pay_low"]
+
+# Email notification preferences: NULL/missing keys mean ON.
+DEFAULT_EMAIL_PREFS = {"application_updates": True, "interview": True,
+                       "announcements": True}
+
+
+def normalize_email_prefs(v) -> Dict[str, bool]:
+    """Merge stored prefs (dict, JSON string, or NULL) over the
+    defaults. Unknown keys are dropped; only real booleans (or the
+    strings 'true'/'false') override a default."""
+    out = dict(DEFAULT_EMAIL_PREFS)
+    if isinstance(v, str):
+        try:
+            v = json.loads(v)
+        except (ValueError, TypeError):
+            v = None
+    if isinstance(v, dict):
+        for key in out:
+            val = v.get(key)
+            if isinstance(val, bool):
+                out[key] = val
+            elif isinstance(val, str) and val.strip().lower() in ("true", "false"):
+                out[key] = val.strip().lower() == "true"
+    return out
+
+
+def _deadline_checked(v):
+    """Optional application deadline: a date (ISO 'YYYY-MM-DD' string
+    from the frontend) from today (Asia/Karachi) to 90 days ahead.
+    None/'' = no deadline (on edit, explicit null clears it). The
+    endpoint re-checks the same window."""
+    if v is None or (isinstance(v, str) and not v.strip()):
+        return None
+    if isinstance(v, datetime):
+        v = v.date()
+    elif isinstance(v, str):
+        try:
+            v = date.fromisoformat(v.strip()[:10])
+        except ValueError:
+            raise ValueError("Deadline must be a date like 2026-01-31")
+    if not isinstance(v, date):
+        raise ValueError("Deadline must be a date like 2026-01-31")
+    today = pkt_today()
+    if v < today:
+        raise ValueError("Deadline cannot be in the past")
+    if v > today + timedelta(days=90):
+        raise ValueError("Deadline can be at most 90 days from today")
+    return v
 
 
 def _category_checked(v):
@@ -157,7 +212,13 @@ class UserOut(BaseModel):
     is_suspended: bool = False
     suspension_reason: str = ""
     suspended_at: Optional[datetime] = None
+    # Self-only payload (UserOut is never used for other users): the
+    # address an email change is waiting on, "" when none is pending.
+    pending_email: str = ""
     has_resume: bool = False
+    # Avatar storage path is never exposed; only whether one exists.
+    has_avatar: bool = False
+    email_prefs: Dict[str, bool] = Field(default_factory=lambda: dict(DEFAULT_EMAIL_PREFS))
     created_at: datetime
     _created = field_validator("created_at", mode="before")(_none_to_dt)
 
@@ -168,11 +229,15 @@ class UserOut(BaseModel):
 
     _str_fields = field_validator(
         "email", "full_name", "role", "city", "phone", "bio", "education",
-        "experience", "company_name", "suspension_reason", mode="before",
+        "experience", "company_name", "suspension_reason", "pending_email",
+        mode="before",
     )(_none_to_str)
     _vstatus = field_validator("verification_status", mode="before")(
         lambda v: "unverified" if v is None else v)
     _bool_fields = field_validator("is_verified", "is_suspended", mode="before")(_none_to_bool)
+    _prefs = field_validator("email_prefs", mode="before")(
+        lambda v: normalize_email_prefs(v))
+    _avatar = field_validator("has_avatar", mode="before")(_none_to_bool)
 
     class Config:
         from_attributes = True
@@ -206,6 +271,7 @@ class JobCreate(BaseModel):
     job_type: Optional[str] = Field(default="Part-time", max_length=40)
     required_skills: Optional[List[str]] = Field(default=[], max_length=100)
     shift: Optional[str] = Field(default="", max_length=60)
+    deadline: Optional[date] = None
     # Idempotency key sent by the frontend so a double-click/retry of the
     # same submission returns the same job instead of creating a copy.
     client_request_id: Optional[str] = Field(default=None, max_length=64)
@@ -218,6 +284,7 @@ class JobCreate(BaseModel):
     _check_job_type = field_validator("job_type")(_job_type_checked)
     _check_pay = field_validator("pay")(_pay_checked)
     _check_skills = field_validator("required_skills")(_clean_skills)
+    _check_deadline = field_validator("deadline", mode="before")(_deadline_checked)
 
 class JobUpdate(BaseModel):
     """Employer job edit: every field optional (partial update), provided
@@ -231,6 +298,9 @@ class JobUpdate(BaseModel):
     job_type: Optional[str] = Field(default=None, max_length=40)
     required_skills: Optional[List[str]] = Field(default=None, max_length=100)
     shift: Optional[str] = Field(default=None, max_length=60)
+    # Explicit null clears the deadline; omitting it leaves it unchanged
+    # (the edit endpoint distinguishes the two via exclude_unset).
+    deadline: Optional[date] = None
     client_request_id: Optional[str] = Field(default=None, max_length=64)
 
     _check_description = field_validator("description")(
@@ -248,6 +318,7 @@ class JobUpdate(BaseModel):
     _check_pay = field_validator("pay")(
         lambda v: v if v is None else _pay_checked(v))
     _check_skills = field_validator("required_skills")(_clean_skills)
+    _check_deadline = field_validator("deadline", mode="before")(_deadline_checked)
 
 
 class JobDraftRequest(BaseModel):
@@ -291,6 +362,9 @@ class JobOut(BaseModel):
     is_active: bool
     moderation_status: str = "approved"
     rejection_reason: str = ""
+    deadline: Optional[date] = None
+    is_expired: bool = False
+    employer_has_avatar: bool = False
     created_at: datetime
     _created = field_validator("created_at", mode="before")(_none_to_dt)
     employer_id: int
@@ -298,6 +372,10 @@ class JobOut(BaseModel):
     company_name: Optional[str] = None
     employer_verification_status: Optional[str] = "unverified"
     match_reason: Optional[str] = None # <--- NEW: Stores the AI reasoning
+    # True only for a signed-in student who saved this job.
+    is_saved: bool = False
+    # Set on the saved-jobs list: when the student saved it.
+    saved_at: Optional[datetime] = None
 
     @field_validator("required_skills", mode="before")
     @classmethod
@@ -312,12 +390,56 @@ class JobOut(BaseModel):
         lambda v: "approved" if not v else v)
     _active = field_validator("is_active", mode="before")(
         lambda v: True if v is None else v)
+    _expired = field_validator("is_expired", "employer_has_avatar",
+                               mode="before")(_none_to_bool)
+    _deadline = field_validator("deadline", mode="before")(
+        lambda v: None if v == "" else v)
 
     class Config:
         from_attributes = True
 
+
+class EmployerProfileOut(BaseModel):
+    """Public employer profile (GET /api/employers/{id}). Deliberately
+    NO email/phone — only what a student needs to judge the employer."""
+    id: int
+    company_name: str = ""
+    full_name: str = ""
+    city: str = ""
+    bio: str = ""
+    verification_status: str = "unverified"
+    member_since: datetime
+    _member_since = field_validator("member_since", mode="before")(_none_to_dt)
+    has_avatar: bool = False
+    jobs: List[JobOut] = []
+
+    _str_fields = field_validator(
+        "company_name", "full_name", "city", "bio", mode="before")(_none_to_str)
+    _vstatus = field_validator("verification_status", mode="before")(
+        lambda v: "unverified" if v is None else v)
+    _avatar = field_validator("has_avatar", mode="before")(_none_to_bool)
+
+
+class SavedJobsOut(BaseModel):
+    count: int
+    jobs: List[JobOut] = []
+    has_more: bool = False
+
+
 class ApplicationCreate(BaseModel):
     cover_note: Optional[str] = Field(default="", max_length=2000)
+
+class ApplicationTimelineItem(BaseModel):
+    event: str
+    created_at: datetime
+    _created = field_validator("created_at", mode="before")(_none_to_dt)
+    note: Optional[str] = None
+
+    _event = field_validator("event", mode="before")(_none_to_str)
+
+    class Config:
+        from_attributes = True
+
 
 class ApplicationOut(BaseModel):
     id: int
@@ -326,6 +448,9 @@ class ApplicationOut(BaseModel):
     cover_note: str
     status: str
     match_score: float
+    interview_at: Optional[datetime] = None
+    interview_note: Optional[str] = None
+    timeline: List[ApplicationTimelineItem] = []
     created_at: datetime
     _created = field_validator("created_at", mode="before")(_none_to_dt)
     
@@ -336,6 +461,7 @@ class ApplicationOut(BaseModel):
     company_name: Optional[str] = None
 
     student_name: Optional[str] = None
+    student_has_avatar: bool = False
     student_email: Optional[str] = None
     student_city: Optional[str] = None
     student_phone: Optional[str] = None
@@ -348,6 +474,8 @@ class ApplicationOut(BaseModel):
 
     _str_fields = field_validator("cover_note", "status", mode="before")(_none_to_str)
     _float_fields = field_validator("match_score", mode="before")(_none_to_float)
+    _timeline = field_validator("timeline", mode="before")(
+        lambda v: [] if v is None else v)
 
     class Config:
         from_attributes = True
@@ -362,6 +490,44 @@ class ChatRequest(BaseModel):
     history: Optional[List[ChatHistoryItem]] = Field(default=[], max_length=10)
 
     _check_message = field_validator("message")(_non_empty)
+
+class ChangePassword(BaseModel):
+    current_password: str = Field(min_length=1, max_length=200)
+    new_password: str = Field(min_length=8, max_length=200)
+
+class ChangeEmailRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=200)
+    new_email: EmailStr
+
+
+class ConfirmEmailChange(BaseModel):
+    token: str = Field(min_length=1, max_length=200)
+
+
+class DeleteAccountRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=200)
+
+
+class AdminDeleteUserRequest(BaseModel):
+    reason: Optional[str] = Field(default="", max_length=500)
+
+    @field_validator("reason", mode="before")
+    @classmethod
+    def _reason_stripped(cls, v):
+        return (v or "").strip() if isinstance(v, str) or v is None else v
+
+
+class ContactReplyRequest(BaseModel):
+    reply_text: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("reply_text")
+    @classmethod
+    def _reply_not_blank(cls, v):
+        v = (v or "").strip()
+        if not v:
+            raise ValueError("Reply must not be empty")
+        return v
+
 
 class ForgotPassword(BaseModel):
     email: EmailStr
@@ -518,6 +684,7 @@ class AdminUserOut(BaseModel):
     is_suspended: bool = False
     suspension_reason: str = ""
     suspended_at: Optional[datetime] = None
+    has_avatar: bool = False
     created_at: datetime
     _created = field_validator("created_at", mode="before")(_none_to_dt)
     jobs_count: int = 0
@@ -530,7 +697,8 @@ class AdminUserOut(BaseModel):
     )(_none_to_str)
     _vstatus = field_validator("verification_status", mode="before")(
         lambda v: "unverified" if v is None else v)
-    _bool_fields = field_validator("is_verified", "is_suspended", mode="before")(_none_to_bool)
+    _bool_fields = field_validator("is_verified", "is_suspended", "has_avatar",
+                                   mode="before")(_none_to_bool)
 
     class Config:
         from_attributes = True
@@ -588,6 +756,7 @@ class AdminApplicationOut(BaseModel):
     job_title: Optional[str] = None
     student_id: int
     student_name: Optional[str] = None
+    student_has_avatar: bool = False
     employer_name: Optional[str] = None
     status: str
     match_score: float
@@ -658,6 +827,10 @@ class ContactMessageOut(BaseModel):
     message: str
     user_id: Optional[int] = None
     is_read: bool = False
+    # Latest admin reply (re-replying overwrites these).
+    reply_text: str = ""
+    replied_at: Optional[datetime] = None
+    replied_by: Optional[int] = None
     # True when the claimed email does not belong to the logged-in sender,
     # or an anonymous sender claimed a registered user's email.
     email_mismatch: bool = False
@@ -665,8 +838,10 @@ class ContactMessageOut(BaseModel):
     _created = field_validator("created_at", mode="before")(_none_to_dt)
 
     _str_fields = field_validator(
-        "name", "email", "subject", "message", mode="before")(_none_to_str)
-    _bool_fields = field_validator("is_read", mode="before")(_none_to_bool)
+        "name", "email", "subject", "message", "reply_text",
+        mode="before")(_none_to_str)
+    _bool_fields = field_validator("is_read", "email_mismatch",
+                                   mode="before")(_none_to_bool)
 
     class Config:
         from_attributes = True
@@ -674,7 +849,8 @@ class ContactMessageOut(BaseModel):
 
 class AuditLogOut(BaseModel):
     id: int
-    admin_id: int
+    # NULL when the account that authored the row has been deleted.
+    admin_id: Optional[int] = None
     admin_name: Optional[str] = None
     action: str
     target_type: str

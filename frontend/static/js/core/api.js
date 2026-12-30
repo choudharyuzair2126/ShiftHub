@@ -8,6 +8,8 @@ let BASE = "";
 if (typeof window !== "undefined" && window.SHIFTHUB_API_BASE) {
   BASE = String(window.SHIFTHUB_API_BASE).replace(/\/+$/, ""); // strip all trailing slashes
 }
+// For building direct resource URLs (e.g. avatar <img> src) outside fetch.
+export const API_BASE = BASE;
 
 export const tokenStore = {
   get() { return localStorage.getItem("sh_token") || ""; },
@@ -16,7 +18,7 @@ export const tokenStore = {
 };
 
 let authRedirecting = false;
-const AUTH_PATHS = ["/login", "/register", "/forgot", "/reset", "/verify", "/verify-pending"];
+const AUTH_PATHS = ["/login", "/register", "/forgot", "/reset", "/verify", "/verify-pending", "/confirm-email-change"];
 function handleAuthFailure(status, path, detail) {
   const suspended = status === 403 && /suspended/i.test(String(detail || ""));
   if (status !== 401 && !suspended) return;
@@ -151,6 +153,27 @@ export const api = {
   get:    (p, o)       => request(p, { ...o, method: "GET" }),
   post:   (p, body, o) => request(p, { ...o, method: "POST", body }),
   patch:  (p, body, o) => request(p, { ...o, method: "PATCH", body }),
-  del:    (p, o)       => request(p, { ...o, method: "DELETE" }),
+  put:    (p, body, o) => request(p, { ...o, method: "PUT", body }),
+  // DELETE may carry an optional JSON body (e.g. admin delete-user
+  // reason); omit body entirely when there is nothing to send.
+  del:    (p, body, o) => request(p, { ...o, method: "DELETE", body }),
   upload: (p, formData, o) => request(p, { ...o, method: "POST", formData }),
+  // Job listing with filter/sort params passthrough: q, city, category,
+  // sort (newest|oldest|pay_high|pay_low), job_type, shift, min_pay,
+  // limit, offset. Empty values are dropped; 0 (offset) is kept.
+  listJobs: (params = {}, o) => {
+    const cleaned = Object.fromEntries(
+      Object.entries(params)
+        .map(([k, v]) => [k, typeof v === "string" ? v.trim() : v])
+        .filter(([, v]) => v !== "" && v !== null && v !== undefined && v !== false));
+    const qs = new URLSearchParams(cleaned).toString();
+    return request(`/api/jobs${qs ? "?" + qs : ""}`, { ...o, method: "GET" });
+  },
+  // Public employer profile: {id, company_name, full_name, city, bio,
+  // verification_status, member_since, has_avatar, jobs: [JobOut]}.
+  getEmployer: (id, o) =>
+    request(`/api/employers/${encodeURIComponent(id)}`, { ...o, method: "GET" }),
+  // Similar jobs for a job detail page: [JobOut].
+  similarJobs: (id, o) =>
+    request(`/api/jobs/${encodeURIComponent(id)}/similar`, { ...o, method: "GET" }),
 };

@@ -69,6 +69,11 @@ def _ensure_schema_columns():
             "lockout_until": "ALTER TABLE users ADD COLUMN lockout_until TIMESTAMP",
             "verify_expires": "ALTER TABLE users ADD COLUMN verify_expires TIMESTAMP",
             "token_version": "ALTER TABLE users ADD COLUMN token_version INTEGER DEFAULT 0",
+            "pending_email": "ALTER TABLE users ADD COLUMN pending_email VARCHAR(255) DEFAULT ''",
+            "email_change_token": "ALTER TABLE users ADD COLUMN email_change_token VARCHAR(64) DEFAULT ''",
+            "email_change_expires": "ALTER TABLE users ADD COLUMN email_change_expires TIMESTAMP",
+            "avatar_path": "ALTER TABLE users ADD COLUMN avatar_path VARCHAR(500)",
+            "email_prefs": "ALTER TABLE users ADD COLUMN email_prefs JSON",
         }
         for col, sql in additions.items():
             if col not in user_cols:
@@ -83,6 +88,7 @@ def _ensure_schema_columns():
             "role": "'student'", "city": "''", "phone": "''", "bio": "''",
             "education": "''", "experience": "''", "company_name": "''",
             "resume_path": "''", "skills": "'[]'", "suspension_reason": "''",
+            "pending_email": "''", "email_change_token": "''",
         }
         for col, default in coalesce.items():
             if col in user_cols or col in additions:
@@ -101,6 +107,7 @@ def _ensure_schema_columns():
             "is_active": "ALTER TABLE jobs ADD COLUMN is_active BOOLEAN DEFAULT TRUE",
             "moderation_status": "ALTER TABLE jobs ADD COLUMN moderation_status VARCHAR(20) DEFAULT 'approved'",
             "rejection_reason": "ALTER TABLE jobs ADD COLUMN rejection_reason TEXT DEFAULT ''",
+            "deadline": "ALTER TABLE jobs ADD COLUMN deadline DATE",
         }
         for col, sql in job_additions.items():
             if col not in job_cols:
@@ -124,6 +131,28 @@ def _ensure_schema_columns():
     app_cols = columns("applications")
     if app_cols is not None and "cv_analysis" not in app_cols:
         _run("ALTER TABLE applications ADD COLUMN cv_analysis TEXT DEFAULT ''")
+    if app_cols is not None:
+        app_additions = {
+            "interview_at": "ALTER TABLE applications ADD COLUMN interview_at TIMESTAMP",
+            "interview_note": "ALTER TABLE applications ADD COLUMN interview_note VARCHAR(500)",
+        }
+        for col, sql in app_additions.items():
+            if col not in app_cols:
+                _run(sql)
+    # application_events is a new table: create_all above makes it on
+    # existing DBs too. Backfill one 'applied' event per existing
+    # application (timestamped at its created_at) exactly once — the
+    # NOT EXISTS guard makes re-runs and later startups no-ops.
+    if inspector.has_table("application_events") and inspector.has_table("applications"):
+        _run("CREATE INDEX IF NOT EXISTS ix_application_events_application_id "
+             "ON application_events (application_id)")
+        _run(
+            "INSERT INTO application_events "
+            "(application_id, event, actor_id, note, created_at) "
+            "SELECT id, 'applied', student_id, NULL, "
+            "COALESCE(created_at, CURRENT_TIMESTAMP) FROM applications "
+            "WHERE NOT EXISTS (SELECT 1 FROM application_events)"
+        )
     # Remove legacy duplicate applications (keep the earliest) so the
     # unique index can be created on existing databases.
     _run(
@@ -154,7 +183,7 @@ def _ensure_schema_columns():
     for table in ("users", "jobs", "applications", "messages",
                   "notifications", "verification_requests",
                   "verification_files", "city_checks", "admin_audit_logs",
-                  "contact_messages"):
+                  "contact_messages", "saved_jobs", "application_events"):
         if inspector.has_table(table):
             cols = columns(table) or set()
             if "created_at" in cols:
@@ -170,6 +199,27 @@ def _ensure_schema_columns():
         for col in ("size_bytes", "original_size_bytes"):
             if col in (columns("verification_files") or set()):
                 _run(f"UPDATE verification_files SET {col}=0 WHERE {col} IS NULL")
+
+    # Contact-message admin replies (latest reply stored on the row).
+    contact_cols = columns("contact_messages")
+    if contact_cols is not None:
+        contact_additions = {
+            "reply_text": "ALTER TABLE contact_messages ADD COLUMN reply_text TEXT DEFAULT ''",
+            "replied_at": "ALTER TABLE contact_messages ADD COLUMN replied_at TIMESTAMP",
+            "replied_by": "ALTER TABLE contact_messages ADD COLUMN replied_by INTEGER REFERENCES users(id)",
+        }
+        for col, sql in contact_additions.items():
+            if col not in contact_cols:
+                _run(sql)
+        _run("UPDATE contact_messages SET reply_text='' WHERE reply_text IS NULL")
+
+    # Audit history must survive account deletion: the cascade sets
+    # admin_id to NULL. Postgres needs the NOT NULL dropped (SQLite has
+    # no ALTER COLUMN; there the cascade falls back to deleting just
+    # the deleted user's own audit rows).
+    if (engine.dialect.name == "postgresql"
+            and inspector.has_table("admin_audit_logs")):
+        _run("ALTER TABLE admin_audit_logs ALTER COLUMN admin_id DROP NOT NULL")
 
     if inspector.has_table("verification_requests"):
         # 'uploading' rows are in-flight submissions; any left at startup
@@ -338,6 +388,12 @@ app.add_middleware(
 # uploads/resumes/ are read server-side by fetch_resume_bytes).
 
 app.include_router(auth.router)
+# Saved-jobs list (paginated) + public employer profile live in
+# routers/jobs.py; the saved-jobs router must register BEFORE
+# users.router so it, not the older unpaginated handler, serves
+# GET /api/users/me/saved-jobs.
+app.include_router(jobs.saved_jobs_router)
+app.include_router(jobs.employers_router)
 app.include_router(users.router)
 app.include_router(jobs.router)
 app.include_router(applications.router)

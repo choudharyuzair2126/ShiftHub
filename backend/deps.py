@@ -18,6 +18,9 @@ oauth2 = OAuth2PasswordBearer(tokenUrl="/api/auth/login", auto_error=False)
 _SUSPENDED_ALLOWED = {
     ("GET", "/api/users/me"),
     ("POST", "/api/users/me/appeal"),
+    # A suspended user may still delete their own account.
+    ("POST", "/api/users/me/delete"),
+    ("DELETE", "/api/users/me/delete"),
     ("GET", "/api/verification/me"),
     ("POST", "/api/verification/submit"),
     ("POST", "/api/verification/cancel"),

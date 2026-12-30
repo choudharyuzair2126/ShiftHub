@@ -5,6 +5,10 @@ import { session } from "../core/store.js";
 import { api } from "../core/api.js";
 import { toast } from "../core/toast.js";
 import { currentModalEl, isModalCurrent, currentPath } from "../core/modal.js";
+import { saveJobButtonHTML, bindSaveJobButtons } from "./save-job.view.js";
+import { avatarHtml } from "./avatar.view.js";
+import { jobCardHTML, deadlineHtml, isJobExpired, formatDeadline,
+         shareJobButtonHTML, bindShareJobButtons, employerLinkHTML } from "./jobs.view.js";
 
 function notFoundCTAs() {
   const u = session.user;
@@ -33,6 +37,10 @@ export async function jobDetailView(ctx) {
     : (isOwner || isAdmin) && job.moderation_status === "rejected"
       ? `<p class="text-sm mt-2" style="color:var(--c-danger)">❌ This job was not approved${job.rejection_reason ? `: ${escape(job.rejection_reason)}` : ""}. Students cannot see it.</p>`
       : "";
+  const expired = isJobExpired(job);
+  // Similar jobs load alongside applications/match; any failure just
+  // hides the section.
+  const similarPromise = jobsVM.similar(id).catch(() => []);
   const loggedIn = !!session.user;
   const verified = !!(session.user && session.user.is_verified);
   const canApply = loggedIn && verified && session.user.role === "student";
@@ -41,19 +49,22 @@ export async function jobDetailView(ctx) {
   if (canApply) {
     try {
       const myApps = await studentVM.myApplications();
-      alreadyApplied = myApps.some(a => Number(a.job_id) === id);
+      alreadyApplied = myApps.some(a => Number(a.job_id) === id && a.status !== "withdrawn");
     } catch {
       alreadyApplied = false;
     }
   }
 
   let score = null;
-  if (canApply && !alreadyApplied) {
+  if (canApply && !alreadyApplied && !expired) {
     try {
       const data = await api.get(`/api/jobs/${id}/match`); // timeout + 401 handling included
       score = data.score;
     } catch {}
   }
+
+  const similar = (await similarPromise)
+    .filter(j => Number(j.id) !== id).slice(0, 4);
 
   setTimeout(() => bind(job, alreadyApplied, id), 0);
 
@@ -66,18 +77,23 @@ export async function jobDetailView(ctx) {
           <div>
             <div class="badge badge--brand mb-2">${escape(job.job_type)}</div>
             <h1 style="margin:.25rem 0">${escape(job.title)}</h1>
-            <div class="text-muted">${escape(job.company_name || job.employer_name || "Employer")} · 📍 ${escape(job.city)}</div>
+            <div style="display:flex;gap:.6rem;align-items:center;flex-wrap:wrap">
+              ${avatarHtml(job, { size: 40 })}
+              <span class="text-muted">${employerLinkHTML(job)} · 📍 ${escape(job.city)}</span>
+            </div>
             <div class="mt-2">${verificationBadge(job.employer_verification_status)}</div>
+            ${deadlineHtml(job) ? `<div class="mt-2">${deadlineHtml(job)}</div>` : ""}
             ${moderationBanner}
             ${job.employer_verification_status !== "verified" ? `<p class="text-sm" style="color:var(--accent-600)">⚠ This employer is not verified by ShiftHub yet. Apply carefully and do not pay any fee to anyone.</p>` : ""}
           </div>
           ${score != null ? `<div class="match" style="--p:${escape(score)};--sz:78px;font-size:1.05rem">${escape(score)}</div>` : ""}
         </div>
 
-        <div class="grid grid--3 mt-6" style="gap:.75rem">
+        <div class="grid mt-6" style="gap:.75rem;grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
           <div class="stat"><div class="stat__label">Pay</div><div class="stat__value" style="font-size:1.2rem">${escape(job.payLabel)}</div></div>
           <div class="stat"><div class="stat__label">Shift</div><div class="stat__value" style="font-size:1.2rem">${escape(job.shift || "Flexible")}</div></div>
           <div class="stat"><div class="stat__label">Category</div><div class="stat__value" style="font-size:1.2rem">${escape(job.category)}</div></div>
+          ${formatDeadline(job) ? `<div class="stat"><div class="stat__label">Apply by</div><div class="stat__value" style="font-size:1.2rem">${escape(formatDeadline(job))}</div></div>` : ""}
         </div>
 
         <h3 class="mt-6">Job description</h3>
@@ -90,15 +106,36 @@ export async function jobDetailView(ctx) {
           <div class="chip-list">${job.skillsList.map(s => `<span class="chip">${escape(s)}</span>`).join("")}</div>
         ` : ""}
 
-        <div class="mt-6" id="apply-zone">
-          ${renderApplyZone({ loggedIn, verified, canApply, alreadyApplied })}
+        <div class="mt-6 flex gap-2" style="align-items:flex-start;flex-wrap:wrap">
+          <div id="apply-zone">
+            ${renderApplyZone({ loggedIn, verified, canApply, alreadyApplied, expired })}
+          </div>
+          ${saveJobButtonHTML(job, { size: "lg" })}
+          ${shareJobButtonHTML(job, { size: "lg" })}
         </div>
+        ${!isOwner && !isAdmin ? `<div class="mt-4"><button class="btn btn--ghost btn--sm" data-report-job>🚩 Report this job / employer</button></div>` : ""}
       </div>
+
+      ${similar.length ? `
+        <h2 class="mt-6">Similar jobs</h2>
+        <div class="grid mt-4" style="grid-template-columns:repeat(auto-fit,minmax(240px,1fr))">
+          ${similar.map(jobCardHTML).join("")}
+        </div>` : ""}
     </div>
   </section>`;
 }
 
-function renderApplyZone({ loggedIn, verified, canApply, alreadyApplied }) {
+function renderApplyZone({ loggedIn, verified, canApply, alreadyApplied, expired }) {
+  if (expired && !alreadyApplied) {
+    return `
+      <button class="btn btn--lg" disabled
+              style="background:var(--c-bg-muted);color:var(--c-text-muted);border:1px solid var(--c-border);cursor:not-allowed;opacity:1;font-weight:700">
+        Applications closed
+      </button>
+      <div class="text-sm text-muted mt-2">This job's application deadline has passed.</div>
+    `;
+  }
+
   // Logged in but email not verified
   if (loggedIn && !verified) {
     return `
@@ -133,6 +170,17 @@ function bind(job, alreadyApplied, id) {
   // to the new page's Apply button.
   const path = window.location.hash.replace(/^#/, "").split("?")[0];
   if (path !== `/jobs/${id}`) return;
+  bindSaveJobButtons(document);
+  bindShareJobButtons(document);
+  document.querySelector("[data-report-job]")?.addEventListener("click", () => {
+    try {
+      sessionStorage.setItem("sh_contact_prefill", JSON.stringify({
+        subject: "Report a job/employer",
+        message: `I want to report the job "${job.title}" (job #${job.id}) by ${job.company_name || job.employer_name || "the employer"}. Reason: `,
+      }));
+    } catch {}
+    window.location.hash = "#/contact";
+  });
   const btn = document.querySelector("[data-apply]");
   if (!btn || !btn.isConnected || alreadyApplied) return;
   btn.addEventListener("click", () => openApplyModal(job));

@@ -7,10 +7,92 @@ import { studentVM } from "../viewmodels/employer.vm.js";
 import { toast } from "../core/toast.js";
 import { openChatModal } from "./chat-modal.view.js";
 import { verificationCardHTML, bindVerificationCard } from "./verification.view.js";
+import { changePasswordHTML, bindChangePassword } from "./change-password.view.js";
+import { avatarSectionHTML, bindAvatarSection, emailChangeHTML, bindEmailChange, emailPrefsHTML, bindEmailPrefs, dangerZoneHTML, bindDangerZone } from "./account-sections.view.js";
+import { saveJobButtonHTML, bindSaveJobButtons } from "./save-job.view.js";
+import { deadlineHtml } from "./jobs.view.js";
 import { verificationBadge } from "../viewmodels/verification.vm.js";
 import { currentModalEl, isModalCurrent, anyModalOpen } from "../core/modal.js";
 
 const skillsText = (u) => (Array.isArray(u?.skills) ? u.skills : []).join(", ");
+
+// Interview instants are always shown in Pakistan time.
+function formatInterviewPKT(value) {
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value || "");
+  return `${d.toLocaleString("en-PK", {
+    timeZone: "Asia/Karachi", weekday: "short", day: "numeric", month: "short",
+    year: "numeric", hour: "numeric", minute: "2-digit", hour12: true,
+  })} (PKT)`;
+}
+function localDateStr(date) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+// Expired check that tolerates both shapes: fields flat on the
+// application/saved job, or nested under application.job. is_expired
+// is authoritative; otherwise the deadline date decides (a job stays
+// open through its deadline day).
+function jobExpired(obj) {
+  const job = obj?.job && typeof obj.job === "object" ? obj.job : {};
+  for (const v of [obj?.is_expired, obj?.job_is_expired, job.is_expired]) {
+    if (typeof v === "boolean") return v;
+  }
+  const deadline = obj?.deadline || obj?.job_deadline || job.deadline || "";
+  const d = String(deadline).slice(0, 10);
+  return !!d && d < localDateStr(new Date());
+}
+const expiredBadge = (obj) => jobExpired(obj)
+  ? ` <span class="badge badge--rose">Expired</span>` : "";
+
+const TIMELINE_LABELS = {
+  applied: "Application submitted",
+  application_submitted: "Application submitted",
+  submitted: "Application submitted",
+  pending: "Application received",
+  shortlisted: "Shortlisted",
+  rejected: "Rejected",
+  hired: "Hired 🎉",
+  withdrawn: "Application withdrawn",
+  interview_scheduled: "Interview scheduled",
+  interview_rescheduled: "Interview rescheduled",
+  interview_cancelled: "Interview cancelled",
+  interview_canceled: "Interview cancelled",
+  status_changed: "Status updated",
+  cover_note_updated: "Cover note updated",
+};
+function timelineLabel(event) {
+  const key = String(event || "").toLowerCase();
+  if (TIMELINE_LABELS[key]) return TIMELINE_LABELS[key];
+  const pretty = key.replace(/[_-]+/g, " ").trim();
+  return pretty ? pretty.charAt(0).toUpperCase() + pretty.slice(1) : "Update";
+}
+function interviewRowHTML(a) {
+  if (!a.interview_at || a.status === "withdrawn" || a.status === "rejected") return "";
+  return `<tr><td colspan="5" style="padding-top:0">
+    <div class="card" style="background:var(--c-bg-soft);border:1px solid var(--brand-500,#0f766e);padding:.85rem 1rem">
+      <div style="font-weight:700">📅 Interview scheduled</div>
+      <div class="text-sm mt-1">${escape(formatInterviewPKT(a.interview_at))}</div>
+      ${a.interview_note ? `<div class="text-sm text-muted mt-1" style="white-space:pre-wrap;word-break:break-word">${escape(a.interview_note)}</div>` : ""}
+    </div>
+  </td></tr>`;
+}
+function timelineRowHTML(a) {
+  if (!Array.isArray(a.timeline) || !a.timeline.length) return "";
+  return `<tr data-timeline-row="${escape(a.id)}" style="display:none">
+    <td colspan="5" style="padding-top:0">${timelineHTML(a)}</td></tr>`;
+}
+function timelineHTML(a) {
+  const events = Array.isArray(a.timeline) ? a.timeline : [];
+  if (!events.length) return "";
+  return `<ol style="margin:0;padding-left:1.1rem;display:grid;gap:.35rem">
+    ${events.map(ev => `<li class="text-sm">
+      <b>${escape(timelineLabel(ev?.event))}</b>
+      ${ev?.created_at ? `<span class="text-xs text-muted"> · ${escape(formatInterviewPKT(ev.created_at))}</span>` : ""}
+      ${ev?.note ? `<div class="text-xs text-muted" style="white-space:pre-wrap;word-break:break-word">${escape(ev.note)}</div>` : ""}
+    </li>`).join("")}
+  </ol>`;
+}
 
 let dashboardSeq = 0;
 let lastCtx = null;
@@ -57,6 +139,11 @@ export async function studentDashboardView(ctx) {
         <div class="empty mt-2"><div class="text-muted">Loading your applications...</div></div>
       </div>
 
+      <h2 class="mt-6">Saved jobs <span class="text-muted" data-saved-count></span></h2>
+      <div id="saved-container" class="mt-2">
+        <div class="empty mt-2"><div class="text-muted">Loading your saved jobs...</div></div>
+      </div>
+
       <h2 class="mt-6">Recommended for you</h2>
       <div id="recommended-container" class="grid grid--3 mt-2">
         <!-- Skeleton Loaders for AI Recommendations -->
@@ -80,7 +167,161 @@ export async function studentDashboardView(ctx) {
 // Data Fetching & DOM Updating
 // ---------------------------------------------------------------------------
 
+// Saved jobs section. Closed / pending / rejected jobs stay listed
+// (badged, no detail link — students cannot open them) so they can
+// still be unsaved.
+let savedSeq = 0;
+const SAVED_PAGE_SIZE = 9;
+let savedState = { offset: 0, hasMore: false, loadingMore: false };
+async function fetchSavedPage(offset) {
+  // jobsVM.savedJobs() takes no pagination params, so call the API
+  // client directly with limit/offset.
+  const data = await api.get(
+    `/api/users/me/saved-jobs?limit=${SAVED_PAGE_SIZE}&offset=${offset}`);
+  const jobs = Array.isArray(data?.jobs) ? data.jobs : [];
+  const count = data?.count ?? jobs.length;
+  return {
+    count,
+    jobs,
+    hasMore: typeof data?.has_more === "boolean"
+      ? data.has_more : offset + jobs.length < count,
+  };
+}
+async function loadSavedJobs(seq = dashboardSeq) {
+  const mySeq = ++savedSeq;
+  savedState = { offset: 0, hasMore: false, loadingMore: false };
+  let data;
+  try {
+    data = await fetchSavedPage(0);
+  } catch (err) {
+    if (mySeq !== savedSeq || !isCurrent(seq)) return;
+    const c = document.getElementById("saved-container");
+    if (c) {
+      c.innerHTML = `<div class="empty mt-2"><p class="text-danger">Failed to load saved jobs.</p>
+        <button class="btn btn--primary btn--sm mt-2" data-saved-retry>Try again</button></div>`;
+      c.querySelector("[data-saved-retry]")?.addEventListener("click", () => loadSavedJobs(seq));
+    }
+    return;
+  }
+  if (mySeq !== savedSeq || !isCurrent(seq)) return;
+  const container = document.getElementById("saved-container");
+  if (!container) return;
+  document.querySelectorAll("[data-saved-count]").forEach(el => {
+    el.textContent = `(${data.count})`;
+  });
+  savedState.offset = data.jobs.length;
+  savedState.hasMore = data.hasMore;
+  container.innerHTML = data.jobs.length
+    ? `<div class="grid grid--3" data-saved-grid>${data.jobs.map(savedJobCard).join("")}</div>
+       <div class="flex mt-4" style="justify-content:center" data-saved-more-wrap>
+         ${data.hasMore ? `<button class="btn btn--ghost" data-saved-load-more>Load more saved jobs</button>` : ""}
+       </div>`
+    : savedEmptyHTML();
+  bindSaveJobButtons(container);
+  bindSavedLoadMore(container, seq);
+}
+
+function bindSavedLoadMore(container, seq) {
+  const btn = container.querySelector("[data-saved-load-more]");
+  if (!btn || btn.dataset.bound === "1") return;
+  btn.dataset.bound = "1";
+  btn.addEventListener("click", async () => {
+    if (btn.disabled || savedState.loadingMore || !savedState.hasMore) return;
+    savedState.loadingMore = true;
+    btn.disabled = true;
+    btn.textContent = "Loading…";
+    const mySeq = savedSeq; // a full reload meanwhile supersedes this page
+    try {
+      const data = await fetchSavedPage(savedState.offset);
+      if (mySeq !== savedSeq || !isCurrent(seq) || !container.isConnected) return;
+      const grid = container.querySelector("[data-saved-grid]");
+      if (!grid) return;
+      const seen = new Set([...grid.querySelectorAll("[data-saved-card]")]
+        .map(el => Number(el.dataset.savedCard)));
+      const fresh = data.jobs.filter(j => !seen.has(Number(j.id)));
+      grid.insertAdjacentHTML("beforeend", fresh.map(savedJobCard).join(""));
+      savedState.offset += data.jobs.length;
+      savedState.hasMore = data.hasMore && data.jobs.length > 0;
+      document.querySelectorAll("[data-saved-count]").forEach(el => {
+        el.textContent = `(${data.count})`;
+      });
+      bindSaveJobButtons(grid);
+      if (!savedState.hasMore) {
+        container.querySelector("[data-saved-more-wrap]")?.remove();
+      } else {
+        btn.disabled = false;
+        btn.textContent = "Load more saved jobs";
+      }
+    } catch (err) {
+      if (mySeq === savedSeq && container.isConnected) {
+        toast.error(err.message || "Could not load more saved jobs.");
+        btn.disabled = false;
+        btn.textContent = "Load more saved jobs";
+      }
+    } finally {
+      savedState.loadingMore = false;
+    }
+  });
+}
+
+function savedEmptyHTML() {
+  return `<div class="empty mt-2"><div class="empty__icon">🔖</div>
+    <p>No saved jobs yet. Tap “Save” on any job to keep it here.</p></div>`;
+}
+
+function savedJobCard(j) {
+  const approved = !j.moderation_status || j.moderation_status === "approved";
+  const viewable = j.is_active !== false && approved;
+  const badge = j.moderation_status === "rejected"
+    ? `<span class="badge badge--rose">Not approved</span>`
+    : j.moderation_status === "pending"
+      ? `<span class="badge badge--amber">Pending approval</span>`
+      : j.is_active === false
+        ? `<span class="badge badge--slate">Closed</span>` : "";
+  const title = viewable
+    ? `<a href="#/jobs/${escape(j.id)}" style="color:inherit;text-decoration:none">${escape(j.title)}</a>`
+    : escape(j.title);
+  return `
+  <div class="card" data-saved-card="${escape(j.id)}" style="display:flex;flex-direction:column;height:100%${viewable ? "" : ";opacity:.75"}">
+    <div class="card__head">
+      <div>
+        <div class="card__title">${title}</div>
+        <div class="text-muted text-sm">${escape(j.company_name || j.employer_name || "Employer")} · 📍 ${escape(j.city)}</div>
+      </div>
+      <span class="flex gap-2" style="flex-wrap:wrap;justify-content:flex-end">${expiredBadge(j)}${badge}</span>
+    </div>
+    <div class="card__meta"><span>💰 ${escape(j.payLabel || j.pay || "Negotiable")}</span>${j.shift ? `<span>⏰ ${escape(j.shift)}</span>` : ""}</div>
+    ${j.saved_at ? `<div class="text-xs text-muted mt-2">Saved ${escape(new Date(j.saved_at).toLocaleDateString())}</div>` : ""}
+    <div class="flex gap-2 mt-4" style="margin-top:auto;padding-top:1rem;flex-wrap:wrap">
+      ${viewable ? `<a href="#/jobs/${escape(j.id)}" class="btn btn--soft btn--sm">View job</a>` : ""}
+      ${saveJobButtonHTML(j)}
+    </div>
+  </div>`;
+}
+
+// Keep this section in sync when a save toggle happens anywhere on the
+// page (recommended cards here, or another copy of the same job):
+// unsaving removes the card at once; saving refetches so the new card
+// appears with full data. Count is painted by the toggle itself.
+window.addEventListener("sh-saved-jobs-changed", (e) => {
+  if (!onDashboard()) return;
+  const container = document.getElementById("saved-container");
+  if (!container) return;
+  if (e.detail.is_saved) { loadSavedJobs(dashboardSeq); return; }
+  const removed = container.querySelector(`[data-saved-card="${Number(e.detail.jobId)}"]`);
+  if (removed) {
+    removed.remove();
+    // The server list shrank by one: shift the next page back so
+    // Load more never skips a job.
+    savedState.offset = Math.max(0, savedState.offset - 1);
+  }
+  if (!container.querySelector("[data-saved-card]") && !savedState.hasMore) {
+    container.innerHTML = savedEmptyHTML();
+  }
+});
+
 async function loadDashboardData(ctx, seq = dashboardSeq) {
+  loadSavedJobs(seq); // independent: never waits on applications/AI recs
   // 1. Load Applications first (Fast)
   try {
     const apps = await studentVM.myApplications();
@@ -88,7 +329,7 @@ async function loadDashboardData(ctx, seq = dashboardSeq) {
     const appContainer = document.getElementById("applications-container");
     const statApps = document.getElementById("stat-apps");
     
-    if (statApps) statApps.textContent = apps.length;
+    if (statApps) statApps.textContent = apps.filter(a => a.status !== "withdrawn").length;
     
     if (appContainer) {
       if (!apps.length) {
@@ -112,7 +353,7 @@ async function loadDashboardData(ctx, seq = dashboardSeq) {
                     <td>
                       <a href="#/jobs/${escape(a.job_id)}" style="font-weight:600;color:var(--c-text);text-decoration:none">
                         ${escape(a.job_title || `Job #${a.job_id}`)}
-                      </a>
+                      </a>${expiredBadge(a)}
                       <div class="text-xs text-muted" style="margin-top:.15rem">
                         ${escape(a.company_name || a.employer_name || "—")}${a.job_city ? ` · 📍 ${escape(a.job_city)}` : ""}${a.job_pay ? ` · 💰 ${escape(a.job_pay)}` : ""}
                       </div>
@@ -120,12 +361,16 @@ async function loadDashboardData(ctx, seq = dashboardSeq) {
                     <td><span class="badge badge--brand">${escape(a.match_score)}%</span></td>
                     <td><span class="badge ${escape(a.statusBadge)}">${escape(a.status)}</span></td>
                     <td>${new Date(a.created_at).toLocaleDateString()}</td>
-                    <td style="text-align:right">
+                    <td style="text-align:right;white-space:nowrap">
+                      ${Array.isArray(a.timeline) && a.timeline.length ? `<button class="btn btn--ghost btn--sm" data-timeline-toggle="${escape(a.id)}" aria-expanded="false">Timeline</button>` : ""}
+                      ${a.status === "withdrawn" ? `<span class="text-xs text-muted">Withdrawn by you</span>` : `
                       <button class="btn btn--primary btn--sm" data-chat="${escape(a.id)}" data-name="${escape(a.company_name || a.employer_name)}" data-job="${escape(a.job_title)}">
                         💬 Message
                       </button>
+                      ${a.status === "pending" ? `<button class="btn btn--ghost btn--sm" data-cover-note="${escape(a.id)}" data-note="${escape(a.cover_note || "")}">✏️ Cover note</button>` : ""}
+                      ${a.status !== "rejected" ? `<button class="btn btn--ghost btn--sm" data-withdraw="${escape(a.id)}" data-job="${escape(a.job_title || "")}">Cancel application</button>` : ""}`}
                     </td>
-                  </tr>`).join("")}
+                  </tr>${interviewRowHTML(a)}${timelineRowHTML(a)}`).join("")}
               </tbody>
             </table>
           </div>`;
@@ -174,11 +419,10 @@ async function loadDashboardData(ctx, seq = dashboardSeq) {
         bindProfileAction();
       } else {
         recContainer.innerHTML = recs.slice(0, 6).map(r => `
-          <a href="#/jobs/${escape(r.job.id)}" style="text-decoration:none;color:inherit">
             <div class="card card--hover" style="display:flex;flex-direction:column;height:100%">
               <div class="card__head">
                 <div>
-                  <div class="card__title">${escape(r.job.title)}</div>
+                  <div class="card__title"><a href="#/jobs/${escape(r.job.id)}" style="color:inherit;text-decoration:none">${escape(r.job.title)}</a></div>
                   <div class="text-muted text-sm">${escape(r.job.city)}</div>
                 </div>
                 <div class="match" style="--p:${escape(r.score)}">${escape(r.score)}</div>
@@ -192,8 +436,13 @@ async function loadDashboardData(ctx, seq = dashboardSeq) {
               
               <div class="mt-2">${verificationBadge(r.job.employer_verification_status)}</div>
               <div class="card__meta mt-2"><span>💰 ${escape(r.job.payLabel)}</span></div>
-            </div>
-          </a>`).join("");
+              <div class="mt-1">${deadlineHtml(r.job)}</div>
+              <div class="flex gap-2 mt-4" style="margin-top:auto;padding-top:1rem;flex-wrap:wrap">
+                <a href="#/jobs/${escape(r.job.id)}" class="btn btn--soft btn--sm">View job</a>
+                ${saveJobButtonHTML(r.job)}
+              </div>
+            </div>`).join("");
+        bindSaveJobButtons(recContainer);
       }
     }
   } catch (err) {
@@ -208,6 +457,19 @@ async function loadDashboardData(ctx, seq = dashboardSeq) {
 // ---------------------------------------------------------------------------
 
 function bindActions() {
+  document.querySelectorAll("[data-timeline-toggle]").forEach(b => {
+    if (b.dataset.bound === "1") return;
+    b.dataset.bound = "1";
+    b.addEventListener("click", () => {
+      const row = document.querySelector(
+        `[data-timeline-row="${Number(b.dataset.timelineToggle)}"]`);
+      if (!row) return;
+      const opening = row.style.display === "none";
+      row.style.display = opening ? "" : "none";
+      b.setAttribute("aria-expanded", String(opening));
+      b.textContent = opening ? "Hide timeline" : "Timeline";
+    });
+  });
   document.querySelectorAll("[data-chat]").forEach(b => {
     // Remove existing listeners to avoid duplicates if re-rendered
     b.replaceWith(b.cloneNode(true)); 
@@ -216,6 +478,39 @@ function bindActions() {
   document.querySelectorAll("[data-chat]").forEach(b => {
     b.addEventListener("click", () => {
       openChatModal(Number(b.dataset.chat), b.dataset.name, b.dataset.job);
+    });
+  });
+
+  document.querySelectorAll("[data-withdraw]").forEach(b => {
+    b.addEventListener("click", async () => {
+      if (b.disabled) return;
+      if (!confirm(`Cancel your application for "${b.dataset.job || "this job"}"? The employer will be notified. You can apply again later.`)) return;
+      b.disabled = true;
+      b.textContent = "Cancelling…";
+      try {
+        await studentVM.withdraw(Number(b.dataset.withdraw));
+        toast.success("Application cancelled.");
+        if (onDashboard()) window.dispatchEvent(new Event("hashchange"));
+      } catch (e) {
+        toast.error(e.message);
+        b.disabled = false;
+        b.textContent = "Cancel application";
+      }
+    });
+  });
+
+  document.querySelectorAll("[data-cover-note]").forEach(b => {
+    b.addEventListener("click", async () => {
+      if (b.disabled) return;
+      const note = prompt("Edit your cover note:", b.dataset.note || "");
+      if (note === null) return;
+      b.disabled = true;
+      try {
+        const updated = await studentVM.editCoverNote(Number(b.dataset.coverNote), note.trim());
+        b.dataset.note = updated.cover_note || "";
+        toast.success("Cover note updated.");
+      } catch (e) { toast.error(e.message); }
+      finally { b.disabled = false; }
     });
   });
   
@@ -251,6 +546,7 @@ function openProfile(preserved = {}) {
           <span><b>Tip:</b> Upload your CV below to automatically extract and fill your profile details!</span>
         </div>
 
+        ${avatarSectionHTML()}
         <form data-profile-form>
           <div class="field"><label>Full name</label><input class="input" name="full_name" maxlength="120" value="${escape(u.full_name)}" /></div>
           <div class="field"><label>City</label><input class="input" name="city" required maxlength="80" value="${escape(u.city || "")}" list="city-suggestions" />${cityDatalist()}<div class="text-xs text-muted mt-1">Enter a real city name — cities not in the list are AI-verified and may take a few seconds</div></div>
@@ -264,7 +560,7 @@ function openProfile(preserved = {}) {
             <label>Resume / CV</label>
             <input class="input" type="file" name="resume" accept=".pdf,.docx" />
             <div class="text-xs text-muted mt-1" id="cv-status-text">
-              ${u.has_resume ? `Current resume uploaded. <button type="button" class="btn btn--ghost btn--sm" data-view-resume>📄 View resume</button> <button type="button" class="btn btn--ghost btn--sm" data-download-resume>⬇ Download CV</button>` : "Select a PDF or Word file to auto-fill your profile."}
+              ${u.has_resume ? `Current resume uploaded. <button type="button" class="btn btn--ghost btn--sm" data-view-resume>📄 View resume</button> <button type="button" class="btn btn--ghost btn--sm" data-download-resume>⬇ Download CV</button> <button type="button" class="btn btn--ghost btn--sm" data-delete-resume>🗑 Delete resume</button>` : "Select a PDF or Word file to auto-fill your profile."}
             </div>
           </div>
           
@@ -273,6 +569,10 @@ function openProfile(preserved = {}) {
             <button type="submit" class="btn btn--primary" id="save-profile-btn">Save changes</button>
           </div>
         </form>
+        ${changePasswordHTML()}
+        ${emailChangeHTML()}
+        ${emailPrefsHTML()}
+        ${dangerZoneHTML()}
       </div>
     </div>`;
 
@@ -284,6 +584,22 @@ function openProfile(preserved = {}) {
   }
 
   const modalEl = currentModalEl(); // identity: completions act only if THIS modal is still open
+  bindAvatarSection(root);
+  bindChangePassword(root);
+  bindEmailChange(root);
+  bindEmailPrefs(root);
+  bindDangerZone(root);
+  root.querySelector("[data-delete-resume]")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    if (btn.disabled) return;
+    if (!confirm("Delete your uploaded resume? Employers will no longer be able to open it.")) return;
+    btn.disabled = true;
+    try {
+      await authVM.deleteResume();
+      toast.success("Resume deleted.");
+      if (isModalCurrent(modalEl)) { root.innerHTML = ""; openProfile(); }
+    } catch (err) { toast.error(err.message); btn.disabled = false; }
+  });
   let modalClosed = false;
   let isUploadingResume = false;
   let isSavingProfile = false;

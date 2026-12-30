@@ -74,6 +74,10 @@ def get_messages(app_id: int, limit: int = Query(100, ge=1, le=200),
              dependencies=[Depends(rate_limit("messages", 120, per_user=True))])
 def send_message(app_id: int, data: MessageCreate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     app, job = _verify_access(app_id, user, db, lock_job=True)  # M2
+    if app.status == "withdrawn":
+        db.rollback()
+        raise HTTPException(
+            400, "This application was withdrawn, so messaging for it is closed")
     if not _job_approved(job):
         db.rollback()
         raise HTTPException(

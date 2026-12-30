@@ -1,4 +1,4 @@
-import { api } from "../core/api.js";
+import { api, tokenStore, API_BASE } from "../core/api.js";
 import { Application } from "../models/application.model.js";
 
 export const employerVM = {
@@ -11,13 +11,83 @@ export const employerVM = {
   },
   async autoShortlist(jobId) {
     return await api.post(`/api/applications/job/${jobId}/auto-shortlist`, {});
-  }
+  },
+  // Schedule or reschedule an interview. interview_at is an ISO
+  // instant; interview_note is the note/location shown to the student.
+  async scheduleInterview(appId, interview_at, interview_note) {
+    const data = await api.post(`/api/applications/${appId}/interview`,
+      { interview_at, interview_note });
+    return data && typeof data === "object" ? Application.from(data) : data;
+  },
+  async cancelInterview(appId) {
+    const data = await api.del(`/api/applications/${appId}/interview`);
+    return data && typeof data === "object" ? Application.from(data) : data;
+  },
+  // Applicants CSV. api.blob() drops response headers, so fetch here
+  // (same base-URL + bearer-token rules as core/api.js) to read the
+  // Content-Disposition filename the backend sends. Returns
+  // { blob, filename } with filename "" when the header is absent —
+  // the caller falls back to a job-title filename.
+  async exportApplicantsCsv(jobId) {
+    const headers = {};
+    const token = tokenStore.get();
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 60000);
+    let res, blob, detail = "";
+    try {
+      res = await fetch(`${API_BASE}/api/jobs/${jobId}/applicants.csv`,
+        { headers, signal: controller.signal });
+      if (res.ok) {
+        blob = await res.blob();
+      } else {
+        try {
+          const data = await res.json();
+          detail = typeof data?.detail === "string" ? data.detail : "";
+        } catch { /* non-JSON error body */ }
+      }
+    } catch (err) {
+      if (err && err.name === "AbortError") {
+        throw new Error("Export timed out — the server may be waking up. Please try again.");
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!res.ok) {
+      const err = new Error(detail || `Export failed (${res.status})`);
+      err.status = res.status;
+      throw err;
+    }
+    return { blob, filename: filenameFromDisposition(res.headers.get("content-disposition")) };
+  },
 };
+
+function filenameFromDisposition(header) {
+  if (!header) return "";
+  // RFC 5987 filename*=UTF-8''... wins over plain filename="...".
+  const star = /filename\*\s*=\s*[^']*'[^']*'([^;]+)/i.exec(header);
+  if (star) {
+    try { return decodeURIComponent(star[1].trim().replace(/^"|"$/g, "")); }
+    catch { /* fall through to plain filename */ }
+  }
+  const plain = /filename\s*=\s*(?:"([^"]+)"|([^;]+))/i.exec(header);
+  const name = plain ? (plain[1] || plain[2] || "").trim() : "";
+  // Never let a header value act as a path.
+  return name.split(/[\\/]/).pop() || "";
+}
 
 export const studentVM = {
   async myApplications() {
     const data = await api.get("/api/applications/mine");
     return data.map(Application.from);
+  },
+  async withdraw(appId) {
+    return await api.post(`/api/applications/${appId}/withdraw`, {});
+  },
+  async editCoverNote(appId, cover_note) {
+    const data = await api.patch(`/api/applications/${appId}/cover-note`, { cover_note });
+    return Application.from(data);
   },
   async apply(jobId, cover_note) {
     const data = await api.post(`/api/applications/job/${jobId}`, { cover_note });

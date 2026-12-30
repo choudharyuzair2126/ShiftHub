@@ -48,3 +48,15 @@ def mark_all_read(user: User = Depends(get_current_user), db: Session = Depends(
     ).update({"is_read": True}, synchronize_session=False)
     db.commit()
     return {"ok": True}
+
+@router.delete("/{notif_id}")
+def delete_notification(notif_id: int, user: User = Depends(get_current_user),
+                        db: Session = Depends(get_db)):
+    notif = (db.query(Notification)
+             .filter(Notification.id == notif_id,
+                     Notification.user_id == user.id).first())
+    if not notif:
+        raise HTTPException(404, "Notification not found")
+    db.delete(notif)
+    db.commit()
+    return {"ok": True}

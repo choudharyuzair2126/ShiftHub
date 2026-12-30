@@ -2,6 +2,7 @@ import { api } from "../core/api.js";
 import { session } from "../core/store.js";
 import { toast } from "../core/toast.js";
 import { verificationCardHTML, bindVerificationCard } from "./verification.view.js";
+import { dangerZoneHTML, bindDangerZone } from "./account-sections.view.js";
 
 function escape(s) {
   return String(s ?? "").replace(/[&<>"']/g, c => ({
@@ -59,11 +60,20 @@ export function suspendedView() {
         <button class="btn btn--primary mt-2" type="submit" data-appeal-submit>Send appeal</button>
       </form>
     </div>
+
+    <div class="card mt-4">
+      <div class="card__title">Delete my account</div>
+      <p class="text-muted text-sm">You may delete your account even while it is
+        suspended. This is permanent — appeal above instead if you want the
+        account back.</p>
+      ${dangerZoneHTML()}
+    </div>
   </div></section>`;
 }
 
 export function bindSuspended() {
   bindVerificationCard();
+  bindDangerZone(document);
   const form = document.querySelector("[data-appeal-form]");
   if (!form) return;
   const textarea = form.querySelector('[name="message"]');

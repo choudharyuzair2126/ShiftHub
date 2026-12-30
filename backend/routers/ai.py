@@ -5,7 +5,7 @@ from typing import Optional
 from ..database import get_db
 from ..deps import optional_current_user
 from sqlalchemy import or_
-from ..models import Job, User
+from ..models import Job, User, pkt_today
 from ..ratelimit import rate_limit
 from ..schemas import ChatRequest
 from ..services import ai_service          # ← was: gemini_service
@@ -28,7 +28,10 @@ def chat(data: ChatRequest, db: Session = Depends(get_db),
                 # legacy NULL counts as approved (one published definition).
                 or_(Job.moderation_status == "approved",
                     Job.moderation_status.is_(None),
-                    Job.moderation_status == ""))
+                    Job.moderation_status == ""),
+                # Deadline: expired jobs never enter the AI context
+                # (NULL deadline = legacy, never expires).
+                or_(Job.deadline.is_(None), Job.deadline >= pkt_today()))
         .limit(15)
         .all()
     )

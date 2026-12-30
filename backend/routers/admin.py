@@ -5,7 +5,7 @@ not just hidden in the frontend). Every action is written to the audit log.
 from datetime import datetime
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import Response
 from sqlalchemy import func, or_, update
 from sqlalchemy.orm import Session
@@ -17,13 +17,16 @@ from ..models import (
     AdminAuditLog, Application, ContactMessage, Job, Notification, User, VerificationRequest,
 )
 from ..schemas import (
-    AdminApplicationOut, AdminJobOut, AdminJobRejectRequest, AdminRejectRequest, AdminSuspendRequest,
+    AdminApplicationOut, AdminDeleteUserRequest, AdminJobOut, AdminJobRejectRequest,
+    AdminRejectRequest, AdminSuspendRequest,
     AdminUserDetailOut, AdminUserOut, AdminVerificationOverride, AdminVerificationSummary,
-    AuditLogOut, ContactMessageOut, VerificationRequestOut,
+    AuditLogOut, ContactMessageOut, ContactReplyRequest, VerificationRequestOut,
 )
 from ..config import get_settings
 from ..services import verification_storage as storage
-from ..services.email_service import reactivation_email, send_email, suspension_email
+from ..services.account_deletion import UserAlreadyGone, delete_user_account
+from ..services.email_service import (contact_reply_email, reactivation_email,
+                                      send_email, suspension_email)
 from ..services.cloudinary_service import fetch_resume_bytes
 from .verification import request_out
 
@@ -64,7 +67,8 @@ def stats(admin: User = Depends(require_role("admin")), db: Session = Depends(ge
                              or_(Job.moderation_status == "approved",
                                  Job.moderation_status.is_(None),
                                  Job.moderation_status == "")),
-        "total_applications": count(Application),
+        "total_applications": count(Application,
+                                      Application.status != "withdrawn"),
         "unread_contact_messages": count(
             ContactMessage,
             or_(ContactMessage.is_read == False,  # noqa: E712
@@ -379,6 +383,35 @@ def suspend_user(user_id: int, data: AdminSuspendRequest,
     return result
 
 
+@router.delete("/users/{user_id}",
+               dependencies=[Depends(rate_limit("admin-delete-user", 30,
+                                                per_user=True))])
+def delete_user(user_id: int,
+                data: Optional[AdminDeleteUserRequest] = Body(default=None),
+                admin: User = Depends(require_role("admin")),
+                db: Session = Depends(get_db)):
+    """Delete a student/employer account completely (shared cascade:
+    counterparty notifications, jobs/applications/messages/saved jobs/
+    verification files removed, contact + audit history detached).
+    Optional reason is audit-logged and emailed to the deleted user.
+    Admins cannot delete themselves or another admin."""
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(404, "User not found")
+    if user.id == admin.id:
+        raise HTTPException(400, "You cannot delete your own account")
+    if user.role == "admin":
+        raise HTTPException(403, "Admin accounts cannot be deleted")
+    reason = (data.reason or "").strip() if data else ""
+    try:
+        result = delete_user_account(db, user_id, actor_admin=admin,
+                                     reason=reason)
+    except UserAlreadyGone:
+        raise HTTPException(404, "User not found")
+    return {"ok": True, "deleted_user_id": result["id"],
+            "message": "User account deleted."}
+
+
 @router.patch("/users/{user_id}/verification")
 def override_verification(user_id: int, data: AdminVerificationOverride,
                           admin: User = Depends(require_role("admin")),
@@ -476,7 +509,9 @@ def list_jobs(q: Optional[str] = None,
             (j.employer.verification_status or "unverified") if j.employer else "unverified"
         )
         item.applicant_count = (
-            db.query(func.count(Application.id)).filter(Application.job_id == j.id).scalar() or 0
+            db.query(func.count(Application.id))
+            .filter(Application.job_id == j.id,
+                    Application.status != "withdrawn").scalar() or 0
         )
         out.append(item)
     return out
@@ -671,3 +706,66 @@ def mark_contact_message_read(message_id: int,
     else:
         db.rollback()
     return {"ok": True, "is_read": True}
+
+
+@router.delete("/contact-messages/{message_id}")
+def delete_contact_message(message_id: int,
+                           admin: User = Depends(require_role("admin")),
+                           db: Session = Depends(get_db)):
+    msg = db.get(ContactMessage, message_id)
+    if not msg:
+        raise HTTPException(404, "Contact message not found")
+    audit(db, admin, "contact_message_deleted", "contact_message", msg.id,
+          f"{msg.subject} from {msg.email}")
+    db.delete(msg)
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/contact-messages/{message_id}/reply",
+             response_model=ContactMessageOut,
+             dependencies=[Depends(rate_limit("admin-contact-reply", 30,
+                                              per_user=True))])
+def reply_contact_message(message_id: int, data: ContactReplyRequest,
+                          admin: User = Depends(require_role("admin")),
+                          db: Session = Depends(get_db)):
+    """Reply to a Contact Us message by email. The latest reply is
+    stored on the row (re-replying overwrites reply_text/replied_at/
+    replied_by and emails again), the message is marked read, and the
+    action is audit-logged. Reply + original text are HTML-escaped in
+    the email."""
+    msg = db.get(ContactMessage, message_id)
+    if not msg:
+        raise HTTPException(404, "Contact message not found")
+    reply_text = data.reply_text.strip()
+    msg.reply_text = reply_text
+    msg.replied_at = datetime.utcnow()
+    msg.replied_by = admin.id
+    msg.is_read = True
+    audit(db, admin, "contact_message_replied", "contact_message", msg.id,
+          f"{msg.subject} from {msg.email}: {reply_text[:200]}")
+    # Capture everything the email needs, commit first: a mail failure
+    # must never fail/roll back the stored reply.
+    to_email, to_name = msg.email, msg.name
+    subject = "Re: " + (msg.subject or "Your message").replace("\r", " ").replace("\n", " ").strip()
+    original = msg.message or ""
+    db.commit()
+    db.refresh(msg)
+    item = ContactMessageOut.model_validate(msg)
+    # Same impersonation flag the list computes, so the frontend can
+    # replace the row with this response.
+    claimed = (msg.email or "").strip().lower()
+    if msg.user_id:
+        sender = db.get(User, msg.user_id)
+        item.email_mismatch = bool(
+            sender and (sender.email or "").strip().lower() != claimed)
+    else:
+        item.email_mismatch = db.query(User.id).filter(
+            func.lower(User.email) == claimed).first() is not None
+    try:
+        send_email(to=to_email, to_name=to_name, subject=subject,
+                   html=contact_reply_email(to_name, reply_text, original))
+    except Exception as e:  # send_email queues; guard anyway
+        print(f"⚠️  Contact reply email queue failed for message "
+              f"{message_id}: {type(e).__name__}: {e}")
+    return item

@@ -4,6 +4,9 @@ import { formatBytes } from "../core/image-compress.js";
 import { adminVM } from "../viewmodels/admin.vm.js";
 import { verificationVM, verificationBadge } from "../viewmodels/verification.vm.js";
 import { currentModalEl, isModalCurrent } from "../core/modal.js";
+import { changePasswordHTML, bindChangePassword } from "./change-password.view.js";
+import { emailChangeHTML, bindEmailChange } from "./account-sections.view.js";
+import { avatarHtml } from "./avatar.view.js";
 
 let activeTab = "verifications";
 let adminSeq = 0; // bumped per tab/filter/search load; stale responses are dropped
@@ -63,7 +66,7 @@ export async function adminDashboardView() {
     <p class="text-muted">Review verification requests, manage users and jobs. Every action is recorded in the audit log.</p>
     <div id="admin-stats" class="grid grid--3 mb-6"><p class="text-muted">Loading stats…</p></div>
     <div class="flex gap-2 mb-6" style="flex-wrap:wrap" id="admin-tabs">
-      ${[["verifications", "Verification queue"], ["users", "Users"], ["jobs", "Jobs"], ["contact", "Contact Messages"], ["applications", "Applications"], ["audit", "Audit log"]]
+      ${[["verifications", "Verification queue"], ["users", "Users"], ["jobs", "Jobs"], ["contact", "Contact Messages"], ["applications", "Applications"], ["audit", "Audit log"], ["account", "Account"]]
         .map(([key, label]) => `<button class="btn btn--sm ${key === activeTab ? "btn--primary" : "btn--ghost"}" data-admin-tab="${key}">${label}</button>`).join("")}
     </div>
     <div id="admin-content"><p class="text-muted">Loading…</p></div>
@@ -120,7 +123,7 @@ async function loadStats() {
 
 function loadTab() {
   ({ verifications: loadVerifications, users: loadUsers, jobs: loadJobs,
-     contact: loadContactMessages,
+     contact: loadContactMessages, account: loadAccount,
      applications: loadApplications, audit: loadAudit }[activeTab] || loadVerifications)();
 }
 
@@ -128,6 +131,24 @@ function content(html) {
   const el = document.getElementById("admin-content");
   if (el) el.innerHTML = html;
   return el;
+}
+
+// ---------------------------------------------------------------- account
+// Admin's own account settings: change password + change email (the
+// same shared components/endpoints as the student/employer profile
+// modals; no danger zone — admin self-delete is refused server-side).
+function loadAccount() {
+  adminSeq++; // invalidate any in-flight tab load
+  const u = session.user || {};
+  const el = content(`
+    <div class="card" style="max-width:560px">
+      <div class="card__title">Account settings</div>
+      <p class="text-muted text-sm">Signed in as <b>${escape(u.full_name || "")}</b>
+        (${escape(u.email || "")}) · admin</p>
+      ${changePasswordHTML()}
+      ${emailChangeHTML()}
+    </div>`);
+  if (el) { bindChangePassword(el); bindEmailChange(el); }
 }
 
 // ---------------------------------------------------------------- verifications
@@ -258,7 +279,9 @@ async function renderUsers(q, role) {
     list.innerHTML = rows.length ? `<div class="table-wrap"><table>
       <thead><tr><th>User</th><th>Role</th><th>Verification</th><th>Jobs / Apps</th><th>Actions</th></tr></thead>
       <tbody>${rows.map(u => `<tr>
-        <td><b>${escape(u.full_name)}</b><div class="text-xs text-muted">${escape(u.email)}${u.company_name ? ` · ${escape(u.company_name)}` : ""}${u.is_suspended ? ` · <span class="text-danger">SUSPENDED</span>` : ""}</div>${u.is_suspended && u.suspension_reason ? `<div class="text-xs text-danger" style="white-space:pre-wrap;word-break:break-word">Reason: ${escape(u.suspension_reason)}</div>` : ""}</td>
+        <td><div class="flex gap-2" style="align-items:center">
+          <span style="display:inline-flex;line-height:0;flex:none">${avatarHtml({ id: u.id, has_avatar: !!u.has_avatar, name: u.full_name || "", company: u.company_name || "" })}</span>
+          <span><b>${escape(u.full_name)}</b><div class="text-xs text-muted">${escape(u.email)}${u.company_name ? ` · ${escape(u.company_name)}` : ""}${u.is_suspended ? ` · <span class="text-danger">SUSPENDED</span>` : ""}</div>${u.is_suspended && u.suspension_reason ? `<div class="text-xs text-danger" style="white-space:pre-wrap;word-break:break-word">Reason: ${escape(u.suspension_reason)}</div>` : ""}</span></div></td>
         <td>${escape(u.role)}</td>
         <td>${verificationBadge(u.verification_status, u.role === "student" ? "student" : "employer")}</td>
         <td>${escape(u.jobs_count)} / ${escape(u.applications_count)}</td>
@@ -266,7 +289,8 @@ async function renderUsers(q, role) {
           <button class="btn btn--soft btn--sm" data-user-view="${escape(u.id)}">👁 View profile</button>
           ${u.role !== "admin" ? `
             <button class="btn btn--ghost btn--sm" data-suspend="${escape(u.id)}" data-state="${u.is_suspended}">${u.is_suspended ? "Reactivate" : "Suspend"}</button>
-            <button class="btn btn--soft btn--sm" data-verify-toggle="${escape(u.id)}" data-state="${u.verification_status}">${u.verification_status === "verified" ? "Unverify" : "Verify"}</button>` : ""}
+            <button class="btn btn--soft btn--sm" data-verify-toggle="${escape(u.id)}" data-state="${u.verification_status}">${u.verification_status === "verified" ? "Unverify" : "Verify"}</button>
+            <button class="btn btn--danger btn--sm" data-user-delete="${escape(u.id)}" data-name="${escape(u.full_name)}" data-email="${escape(u.email)}">🗑 Delete user</button>` : ""}
         </div></td></tr>`).join("")}
       </tbody></table></div>` : `<div class="empty"><p>No users found.</p></div>`;
 
@@ -306,6 +330,35 @@ async function renderUsers(q, role) {
         try { await adminVM.setVerification(Number(btn.dataset.verifyToggle), next); toast.success("Verification updated"); if (activeTab === "users") renderUsers(q, role); }
         catch (e) { toast.error(e.message); reenable(); }
       }));
+    list.querySelectorAll("[data-user-delete]").forEach(btn =>
+      btn.addEventListener("click", async () => {
+        if (btn.disabled) return;
+        const who = `${btn.dataset.name || "this user"} (${btn.dataset.email || ""})`;
+        if (!confirm(`Permanently DELETE the account of ${who}?\n\nTheir jobs, applications, messages, saved jobs and verification records will all be deleted. This cannot be undone.\n\n(Use Suspend instead if this might be temporary.)`)) return;
+        // Optional reason: audit-logged and emailed to the deleted
+        // user. Cancelling this prompt aborts the deletion entirely.
+        let input = prompt("Reason for deletion (optional, max 500 characters).\nIt is recorded in the audit log and emailed to the user.\nLeave empty for no reason:");
+        if (input === null) return;
+        let reason = input.trim();
+        while (reason.length > 500) {
+          input = prompt("Reason is too long — maximum 500 characters. Please shorten it:", reason);
+          if (input === null) return;
+          reason = input.trim();
+        }
+        const reenable = disableRowButtons(btn); // whole row, double-click guard
+        const original = btn.textContent;
+        btn.textContent = "Deleting…";
+        try {
+          const res = await adminVM.deleteUser(Number(btn.dataset.userDelete), reason);
+          toast.success(res.message || "User account deleted.");
+          loadStats();
+          if (activeTab === "users") renderUsers(q, role); // refresh list, keep search/filter
+        } catch (e) {
+          toast.error(e.message);
+          btn.textContent = original;
+          reenable();
+        }
+      }));
   } catch (e) { if (seq === adminSeq && list.isConnected) list.innerHTML = `<p class="text-danger">${escape(e.message)}</p>`; }
 }
 
@@ -344,13 +397,16 @@ async function openAdminUserModal(userId) {
     <div class="modal-backdrop" data-close>
       <div class="modal" data-modal style="width:min(100%,720px);max-height:90vh;overflow:auto;text-align:left">
         <div class="modal__head">
-          <div>
+          <div class="flex gap-2" style="align-items:center">
+            <span style="display:inline-flex;line-height:0;flex:none">${avatarHtml({ id: u.id, has_avatar: !!u.has_avatar, name: u.full_name || "", company: u.company_name || "" })}</span>
+            <div>
             <h3 style="margin:0">${escape(u.full_name)}</h3>
             <div class="mt-2 flex gap-2" style="flex-wrap:wrap">
               <span class="badge badge--slate">${escape(u.role)}</span>
               ${verificationBadge(u.verification_status, u.role === "student" ? "student" : "employer")}
               <span class="badge ${u.email_verified ? "badge--mint" : "badge--amber"}">${u.email_verified ? "Email verified" : "Email not verified"}</span>
               ${u.is_suspended ? `<span class="badge badge--rose">SUSPENDED</span>` : ""}
+            </div>
             </div>
           </div>
           <button class="btn btn--icon btn--ghost" data-close>✕</button>
@@ -587,6 +643,16 @@ function openAdminJobModal(j) {
 }
 
 // ---------------------------------------------------------------- contact messages
+function contactReplyBlockHTML(m) {
+  if (!m.reply_text) return "";
+  const when = m.replied_at ? new Date(m.replied_at).toLocaleString() : "";
+  return `
+    <div class="card mt-4" style="background:var(--c-bg-soft);padding:1rem;border:1px solid var(--c-border)">
+      <div class="text-xs text-muted" style="font-weight:700">↩ Your reply${when ? ` · ${escape(when)}` : ""}</div>
+      <p class="text-sm" style="white-space:pre-wrap;word-break:break-word;margin:.35rem 0 0">${escape(m.reply_text)}</p>
+    </div>`;
+}
+
 async function loadContactMessages() {
   const seq = ++adminSeq;
   if (!content(`<p class="text-muted">Loading contact messages…</p>`)) return;
@@ -594,19 +660,47 @@ async function loadContactMessages() {
     const rows = await adminVM.contactMessages();
     if (seq !== adminSeq) return;
     const el = content(rows.length ? rows.map(m => `
-      <div class="card mb-4" ${m.is_read ? "" : 'style="border-left:4px solid var(--brand-600, #0f766e)"'}>
+      <div class="card mb-4" data-contact-card="${escape(m.id)}" ${m.is_read ? "" : 'style="border-left:4px solid var(--brand-600, #0f766e)"'}>
         <div class="card__head">
           <div>
-            <div class="card__title">${escape(m.subject)} ${m.is_read ? "" : '<span class="badge badge--amber">Unread</span>'}</div>
+            <div class="card__title">${escape(m.subject)} ${m.is_read ? "" : '<span class="badge badge--amber" data-unread-badge>Unread</span>'} ${m.email_mismatch ? '<span class="badge badge--amber">⚠ Email differs from account</span>' : ""}</div>
             <div class="text-muted text-sm">${escape(m.name)} · <a href="mailto:${escape(encodeURIComponent(m.email))}">${escape(m.email)}</a>${m.user_id ? ` · user #${escape(m.user_id)}` : " · guest"}</div>
+            ${m.email_mismatch ? `<div class="text-xs mt-1" style="color:var(--c-danger)">⚠ This sender is signed in as a ShiftHub user, but the email above is not their account email. A reply goes to the address above — check it is really them before sending anything sensitive.</div>` : ""}
           </div>
           <span class="text-xs text-muted">${escape(new Date(m.created_at).toLocaleString())}</span>
         </div>
         <p class="text-sm" style="white-space:pre-wrap;margin:.4rem 0 0">${escape(m.message)}</p>
-        ${m.is_read ? "" : `<div class="flex gap-2 mt-4">
-          <button class="btn btn--primary btn--sm" data-contact-read="${escape(m.id)}">✓ Mark read</button>
-        </div>`}
+        <div data-contact-reply-block>${contactReplyBlockHTML(m)}</div>
+        <div class="flex gap-2 mt-4" style="flex-wrap:wrap">
+          ${m.is_read ? "" : `<button class="btn btn--primary btn--sm" data-contact-read="${escape(m.id)}">✓ Mark read</button>`}
+          <button class="btn btn--soft btn--sm" data-contact-reply-toggle="${escape(m.id)}">${m.reply_text ? "↩ Reply again" : "↩ Reply"}</button>
+          <button class="btn btn--ghost btn--sm" data-contact-delete="${escape(m.id)}">🗑 Delete</button>
+        </div>
+        <div data-contact-reply-form="${escape(m.id)}" style="display:none" class="mt-4">
+          <div class="field">
+            <label>Reply to ${escape(m.email)} (sent by email)</label>
+            <textarea class="textarea" rows="4" maxlength="2000" data-contact-reply-text
+              placeholder="Write your reply…"></textarea>
+            <div class="text-xs text-muted mt-1"><span data-contact-reply-count>0</span> / 2000 characters</div>
+          </div>
+          <div class="flex gap-2">
+            <button class="btn btn--primary btn--sm" data-contact-reply-send="${escape(m.id)}" data-contact-email="${escape(m.email)}" data-email-mismatch="${m.email_mismatch ? "1" : ""}">Send reply</button>
+            <button class="btn btn--ghost btn--sm" data-contact-reply-cancel="${escape(m.id)}">Cancel</button>
+          </div>
+        </div>
       </div>`).join("") : `<div class="empty"><p>No contact messages yet.</p></div>`);
+    el?.querySelectorAll("[data-contact-delete]").forEach(btn =>
+      btn.addEventListener("click", async () => {
+        if (btn.disabled) return;
+        if (!confirm("Delete this message? This cannot be undone.")) return;
+        btn.disabled = true;
+        try {
+          await adminVM.deleteContactMessage(Number(btn.dataset.contactDelete));
+          toast.success("Message deleted");
+          loadStats();
+          if (activeTab === "contact") loadContactMessages();
+        } catch (e) { toast.error(e.message); btn.disabled = false; }
+      }));
     el?.querySelectorAll("[data-contact-read]").forEach(btn =>
       btn.addEventListener("click", async () => {
         if (btn.disabled) return;
@@ -617,6 +711,69 @@ async function loadContactMessages() {
           loadStats();
           if (activeTab === "contact") loadContactMessages(); // don't stomp another tab
         } catch (e) { toast.error(e.message); btn.disabled = false; }
+      }));
+    // Reply: toggle form, live counter, guarded send. On success the
+    // card is updated in place from the returned message (reply text,
+    // read state, button label) so other open drafts/scroll survive.
+    el?.querySelectorAll("[data-contact-reply-toggle]").forEach(btn =>
+      btn.addEventListener("click", () => {
+        const form = el.querySelector(`[data-contact-reply-form="${Number(btn.dataset.contactReplyToggle)}"]`);
+        if (!form) return;
+        const opening = form.style.display === "none";
+        form.style.display = opening ? "" : "none";
+        if (opening) form.querySelector("[data-contact-reply-text]")?.focus();
+      }));
+    el?.querySelectorAll("[data-contact-reply-cancel]").forEach(btn =>
+      btn.addEventListener("click", () => {
+        const form = el.querySelector(`[data-contact-reply-form="${Number(btn.dataset.contactReplyCancel)}"]`);
+        if (form) form.style.display = "none";
+      }));
+    el?.querySelectorAll("[data-contact-reply-text]").forEach(textarea =>
+      textarea.addEventListener("input", () => {
+        const count = textarea.closest("[data-contact-reply-form]")
+          ?.querySelector("[data-contact-reply-count]");
+        if (count) count.textContent = String(textarea.value.length);
+      }));
+    el?.querySelectorAll("[data-contact-reply-send]").forEach(btn =>
+      btn.addEventListener("click", async () => {
+        if (btn.disabled) return; // double-submit guard
+        const id = Number(btn.dataset.contactReplySend);
+        const form = el.querySelector(`[data-contact-reply-form="${id}"]`);
+        const textarea = form?.querySelector("[data-contact-reply-text]");
+        const replyText = (textarea?.value || "").trim();
+        if (!replyText) { toast.error("Write a reply first."); textarea?.focus(); return; }
+        if (replyText.length > 2000) { toast.error("Reply is too long — maximum 2000 characters."); return; }
+        if (btn.dataset.emailMismatch === "1"
+            && !confirm(`⚠ Email differs from account\n\nThis reply will be emailed to ${btn.dataset.contactEmail || "the address on the message"}, which is not the sender's ShiftHub account email. Send anyway?`)) {
+          return; // draft stays in the textarea
+        }
+        btn.disabled = true;
+        const original = btn.textContent;
+        btn.textContent = "Sending…";
+        try {
+          const updated = await adminVM.replyContactMessage(id, replyText);
+          toast.success("Reply sent by email.");
+          loadStats(); // unread count drops (reply marks it read)
+          const card = el.querySelector(`[data-contact-card="${id}"]`);
+          if (card && card.isConnected) {
+            card.style.borderLeft = "";
+            card.querySelector("[data-unread-badge]")?.remove();
+            card.querySelector("[data-contact-read]")?.remove();
+            const block = card.querySelector("[data-contact-reply-block]");
+            if (block) block.innerHTML = contactReplyBlockHTML(updated);
+            const toggle = card.querySelector("[data-contact-reply-toggle]");
+            if (toggle) toggle.textContent = "↩ Reply again";
+            if (form) form.style.display = "none";
+            if (textarea) textarea.value = "";
+            const count = form?.querySelector("[data-contact-reply-count]");
+            if (count) count.textContent = "0";
+          }
+        } catch (e) {
+          toast.error(e.message);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = original;
+        }
       }));
   } catch (e) { if (seq === adminSeq) content(`<p class="text-danger">${escape(e.message)}</p>`); }
 }

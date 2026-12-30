@@ -8,6 +8,10 @@ import { openChatModal } from "./chat-modal.view.js";
 import { verificationCardHTML, bindVerificationCard } from "./verification.view.js";
 import { verificationBadge } from "../viewmodels/verification.vm.js";
 import { currentModalEl, isModalCurrent, anyModalOpen } from "../core/modal.js";
+import { authVM } from "../viewmodels/auth.vm.js";
+import { changePasswordHTML, bindChangePassword } from "./change-password.view.js";
+import { avatarHtml } from "./avatar.view.js";
+import { avatarSectionHTML, bindAvatarSection, emailChangeHTML, bindEmailChange, emailPrefsHTML, bindEmailPrefs, dangerZoneHTML, bindDangerZone } from "./account-sections.view.js";
 
 let currentApplicants = []; // module-scoped: applicant PII never goes on window
 export function clearApplicantsCache() {
@@ -51,7 +55,10 @@ export async function employerDashboardView(ctx) {
           <h1 class="mt-2">Your postings</h1>
           <p class="text-muted">Manage your job listings and review applicants.</p>
         </div>
-        <button class="btn btn--primary" data-new-job>+ Post a job</button>
+        <div class="flex gap-2">
+          <button class="btn btn--ghost" data-edit-profile>Edit profile</button>
+          <button class="btn btn--primary" data-new-job>+ Post a job</button>
+        </div>
       </div>
 
       ${verificationCardHTML()}
@@ -64,13 +71,17 @@ export async function employerDashboardView(ctx) {
                   <div class="card__title">${escape(j.title)}</div>
                   <div class="text-muted text-sm">📍 ${escape(j.city)} · ${escape(j.job_type)}</div>
                 </div>
-                <span class="badge ${j.moderation_status === "pending" ? "badge--amber" : j.moderation_status === "rejected" ? "badge--rose" : j.is_active ? "badge--mint" : "badge--slate"}">${j.moderation_status === "pending" ? "⏳ Pending approval" : j.moderation_status === "rejected" ? "❌ Not approved" : j.is_active ? "Active" : "Closed"}</span>
+                <span class="flex gap-2" style="flex-wrap:wrap;justify-content:flex-end">
+                  ${jobExpired(j) ? `<span class="badge badge--rose">Expired</span>` : ""}
+                  <span class="badge ${j.moderation_status === "pending" ? "badge--amber" : j.moderation_status === "rejected" ? "badge--rose" : j.is_active ? "badge--mint" : "badge--slate"}">${j.moderation_status === "pending" ? "⏳ Pending approval" : j.moderation_status === "rejected" ? "❌ Not approved" : j.is_active ? "Active" : "Closed"}</span>
+                </span>
               </div>
               ${j.moderation_status === "pending" ? `<p class="text-sm text-muted mt-2">Waiting for admin approval — students will see this job once it is published.</p>` : ""}
               ${j.moderation_status === "rejected" && j.rejection_reason ? `<p class="text-sm mt-2" style="color:var(--c-danger)">Reason: ${escape(j.rejection_reason)}</p>` : ""}
               <div class="card__meta mt-2">
                 <span>💰 ${escape(j.payLabel)}</span>
                 ${j.shift ? `<span>⏰ ${escape(j.shift)}</span>` : ""}
+                ${j.deadline ? `<span>📅 ${jobExpired(j) ? "Deadline passed" : "Apply by"} ${escape(formatDeadline(j.deadline))}</span>` : ""}
               </div>
               <div class="flex gap-2 mt-4" style="flex-wrap: wrap;">
                 ${j.moderation_status === "rejected"
@@ -79,9 +90,13 @@ export async function employerDashboardView(ctx) {
                   : j.moderation_status === "pending"
                     ? `<button class="btn btn--primary btn--sm" data-edit-job="${escape(j.id)}">✏️ Edit job</button>`
                     : `<button class="btn btn--soft btn--sm" data-view-apps="${escape(j.id)}">View applicants</button>
+                       <button class="btn btn--ghost btn--sm" data-export-csv="${escape(j.id)}" data-job-title="${escape(j.title)}">⬇ Export CSV</button>
+                       <button class="btn btn--ghost btn--sm" data-edit-job="${escape(j.id)}">✏️ Edit job</button>
                        <button class="btn btn--ghost btn--sm" data-toggle-job="${escape(j.id)}">
                          ${j.is_active ? "Close Job" : "Reopen Job"}
                        </button>`}
+                ${jobExpired(j) ? `<button class="btn btn--primary btn--sm" data-extend-job="${escape(j.id)}">📅 Extend deadline</button>` : ""}
+                <button class="btn btn--ghost btn--sm" data-duplicate-job="${escape(j.id)}">Duplicate</button>
                 <button class="btn btn--ghost btn--sm" data-del-job="${escape(j.id)}">Delete</button>
               </div>
             </div>`).join("")}
@@ -92,10 +107,19 @@ export async function employerDashboardView(ctx) {
 
 function bind(jobs) {
   document.querySelector("[data-new-job]")?.addEventListener("click", () => openPostModal());
+  document.querySelector("[data-edit-profile]")?.addEventListener("click", () => openEmployerProfile());
+  document.querySelectorAll("[data-duplicate-job]").forEach(b =>
+    b.addEventListener("click", () => {
+      const job = jobs.find(j => Number(j.id) === Number(b.dataset.duplicateJob));
+      if (job) openPostModal(job, true);
+    }));
   document.querySelectorAll("[data-edit-job]").forEach(b =>
     b.addEventListener("click", () => {
       const job = jobs.find(j => Number(j.id) === Number(b.dataset.editJob));
-      if (job) openPostModal(job);
+      if (!job) return;
+      if (job.moderation_status === "approved"
+          && !confirm("Editing a published job sends it back for admin approval — students will not see it until it is approved again. Continue?")) return;
+      openPostModal(job);
     }));
   document.querySelector("[data-retry-jobs]")?.addEventListener("click", () => {
     if (onDashboard()) window.dispatchEvent(new Event("hashchange")); // re-render dashboard
@@ -150,6 +174,16 @@ function bind(jobs) {
     }
   }));
 
+  document.querySelectorAll("[data-extend-job]").forEach(b =>
+    b.addEventListener("click", () => {
+      const job = jobs.find(j => Number(j.id) === Number(b.dataset.extendJob));
+      if (!job) return;
+      if (job.moderation_status === "approved"
+          && !confirm("Extending the deadline edits the job, which sends it back for admin approval — students will not see it until it is approved again. Continue?")) return;
+      openPostModal(job); // deadline field is prefilled; pick a new date there
+    }));
+  document.querySelectorAll("[data-export-csv]").forEach(b =>
+    b.addEventListener("click", () => exportApplicantsCsv(b, Number(b.dataset.exportCsv), b.dataset.jobTitle || "")));
   document.querySelectorAll("[data-view-apps]").forEach(b =>
     b.addEventListener("click", async () => {
       if (b.disabled) return;
@@ -161,11 +195,67 @@ function bind(jobs) {
 }
 
 // ---------------------------------------------------------------------------
+// Deadline + applicants CSV helpers
+// ---------------------------------------------------------------------------
+
+// is_expired is authoritative; fall back to comparing the deadline
+// date (a job stays open through its deadline day).
+function jobExpired(j) {
+  if (typeof j?.is_expired === "boolean") return j.is_expired;
+  const d = String(j?.deadline || "").slice(0, 10);
+  return !!d && d < localDateStr(new Date());
+}
+function localDateStr(date) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+function formatDeadline(deadline) {
+  const d = new Date(`${String(deadline).slice(0, 10)}T00:00:00`);
+  return Number.isNaN(d.getTime()) ? String(deadline)
+    : d.toLocaleDateString("en-PK", { day: "numeric", month: "short", year: "numeric" });
+}
+// Interview instants are always shown in Pakistan time.
+function formatInterviewPKT(value) {
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value || "");
+  return `${d.toLocaleString("en-PK", {
+    timeZone: "Asia/Karachi", weekday: "short", day: "numeric", month: "short",
+    year: "numeric", hour: "numeric", minute: "2-digit", hour12: true,
+  })} (PKT)`;
+}
+
+async function exportApplicantsCsv(btn, jobId, jobTitle) {
+  if (btn.disabled) return; // double-submit guard
+  const original = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "Exporting…";
+  try {
+    const { blob, filename } = await employerVM.exportApplicantsCsv(jobId);
+    const slug = String(jobTitle || "job").toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "job";
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename || `${slug}-applicants.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    toast.success("Applicants CSV downloaded.");
+  } catch (e) {
+    toast.error(e.message || "Could not export applicants.");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = original;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Post Job Modal with AI Drafting
 // ---------------------------------------------------------------------------
 
-function openPostModal(editJob = null) {
-  const isEdit = !!editJob;
+function openPostModal(editJob = null, duplicate = false) {
+  const isEdit = !!editJob && !duplicate;
   const clientRequestId = (crypto.randomUUID ? crypto.randomUUID()
     : `req-${Date.now()}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`);
   const root = document.getElementById("modal-root");
@@ -174,11 +264,18 @@ function openPostModal(editJob = null) {
   const jobTypes = ["Part-time","Full-time","Internship","Gig"];
   if (editJob?.job_type && !jobTypes.includes(editJob.job_type)) jobTypes.unshift(editJob.job_type);
   const editSkills = Array.isArray(editJob?.required_skills) ? editJob.required_skills.join(", ") : "";
+  // Optional application deadline: tomorrow .. +90 days, clearable,
+  // prefilled on edit/duplicate (an expired job's old date stays
+  // visible so Extend starts from it; native validation then forces
+  // picking a future date or clearing it).
+  const deadlineMin = localDateStr(new Date(Date.now() + 86400000));
+  const deadlineMax = localDateStr(new Date(Date.now() + 90 * 86400000));
+  const editDeadline = String(editJob?.deadline || "").slice(0, 10);
   root.innerHTML = `
     <div class="modal-backdrop" data-close>
       <div class="modal" data-modal>
         <div class="modal__head">
-          <h3 style="margin:0">${isEdit ? "Edit job" : "Post a new job"}</h3>
+          <h3 style="margin:0">${isEdit ? "Edit job" : duplicate ? "Duplicate job" : "Post a new job"}</h3>
           <button class="btn btn--icon btn--ghost" data-close>✕</button>
         </div>
 
@@ -207,6 +304,13 @@ function openPostModal(editJob = null) {
             </div>
             <div class="field"><label>Shift</label><input class="input" name="shift" maxlength="60" placeholder="Evenings 5-9 PM" value="${escape(editJob?.shift || "")}" /></div>
             <div class="field"><label>Address</label><input class="input" name="address" maxlength="200" value="${escape(editJob?.address || "")}" /></div>
+            <div class="field"><label>Application deadline (optional)</label>
+              <div class="flex gap-2" style="align-items:center">
+                <input class="input" type="date" name="deadline" min="${deadlineMin}" max="${deadlineMax}" value="${escape(editDeadline)}" />
+                <button type="button" class="btn btn--ghost btn--sm" data-clear-deadline>Clear</button>
+              </div>
+              <div class="text-xs text-muted mt-1">Applications close after this date. Leave empty for no deadline.</div>
+            </div>
           </div>
           
           <div class="field"><label>Required skills (comma-separated)</label><input class="input" name="required_skills" placeholder="Communication, POS" value="${escape(editSkills)}" /></div>
@@ -247,6 +351,11 @@ function openPostModal(editJob = null) {
     modalOpen = false;
     if (isModalCurrent(modalEl)) root.innerHTML = ""; // only close THIS modal
   }
+
+  root.querySelector("[data-clear-deadline]")?.addEventListener("click", () => {
+    const el = form.querySelector('[name="deadline"]');
+    if (el) { el.value = ""; el.focus(); }
+  });
 
   const aiBtn = root.querySelector("#ai-draft-btn");
 
@@ -347,6 +456,7 @@ function openPostModal(editJob = null) {
     const fd = new FormData(e.target);
     const payload = Object.fromEntries(fd);
     payload.required_skills = (payload.required_skills || "").split(",").map(s => s.trim()).filter(Boolean);
+    payload.deadline = payload.deadline ? String(payload.deadline).slice(0, 10) : null;
     if (!isEdit) payload.client_request_id = clientRequestId; // same id on retry of this modal
 
     try {
@@ -368,6 +478,80 @@ function openPostModal(editJob = null) {
         submitBtn.textContent = isEdit ? "Save changes" : "Post job";
         closeBtns.forEach(x => { x.disabled = false; });
         if (aiBtn) aiBtn.disabled = false;
+      }
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Employer profile (name/company/city/phone/bio + change password)
+// ---------------------------------------------------------------------------
+
+function openEmployerProfile() {
+  const u = session.user;
+  const root = document.getElementById("modal-root");
+  root.innerHTML = `
+    <div class="modal-backdrop" data-close>
+      <div class="modal" data-modal>
+        <div class="modal__head">
+          <h3 style="margin:0">Edit profile</h3>
+          <button class="btn btn--icon btn--ghost" data-close>✕</button>
+        </div>
+        ${avatarSectionHTML()}
+        <form data-employer-profile-form>
+          <div class="field"><label>Your name</label><input class="input" name="full_name" maxlength="120" value="${escape(u.full_name)}" /></div>
+          <div class="field"><label>Company / business name</label><input class="input" name="company_name" maxlength="120" value="${escape(u.company_name || "")}" /></div>
+          <div class="field"><label>City</label><input class="input" name="city" required maxlength="80" value="${escape(u.city || "")}" list="city-suggestions" />${cityDatalist()}</div>
+          <div class="field"><label>Phone</label><input class="input" name="phone" maxlength="30" value="${escape(u.phone || "")}" /></div>
+          <div class="field"><label>About your business</label><textarea class="textarea" name="bio" maxlength="2000">${escape(u.bio || "")}</textarea></div>
+          ${u.verification_status === "verified" ? `<p class="text-sm" style="color:var(--accent-600)">⚠ Changing your name or company name removes your verified badge — you will need to submit verification again.</p>` : ""}
+          <div class="flex gap-2" style="justify-content:flex-end;margin-top:1rem">
+            <button type="button" class="btn btn--ghost" data-close>Cancel</button>
+            <button type="submit" class="btn btn--primary" data-save-employer-profile>Save changes</button>
+          </div>
+        </form>
+        ${changePasswordHTML()}
+        ${emailChangeHTML()}
+        ${emailPrefsHTML()}
+        ${dangerZoneHTML()}
+      </div>
+    </div>`;
+  const modalEl = currentModalEl();
+  bindAvatarSection(root);
+  bindChangePassword(root);
+  bindEmailChange(root);
+  bindEmailPrefs(root);
+  bindDangerZone(root);
+  let saving = false;
+  const close = () => { if (!saving && isModalCurrent(modalEl)) root.innerHTML = ""; };
+  root.querySelectorAll("[data-close]").forEach(el =>
+    el.addEventListener("click", (e) => {
+      if (e.target !== e.currentTarget && el.classList.contains("modal-backdrop")) return;
+      close();
+    }));
+  root.querySelector("[data-modal]").addEventListener("click", e => e.stopPropagation());
+  root.querySelector("[data-employer-profile-form]").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (saving) return;
+    const fd = new FormData(e.target);
+    const city = String(fd.get("city") || "").trim();
+    if (!city) { toast.error("Please enter your city."); return; }
+    saving = true;
+    const btn = root.querySelector("[data-save-employer-profile]");
+    btn.disabled = true; btn.textContent = "Saving…";
+    try {
+      await authVM.updateProfile({
+        full_name: fd.get("full_name"), company_name: fd.get("company_name"),
+        city, phone: fd.get("phone"), bio: fd.get("bio"),
+      });
+      saving = false;
+      close();
+      if (onDashboard()) window.dispatchEvent(new Event("hashchange"));
+    } catch (err) {
+      saving = false;
+      if (isModalCurrent(modalEl)) {
+        toast.error(err.message);
+        btn.disabled = false; btn.textContent = "Save changes";
       }
     }
   });
@@ -403,10 +587,11 @@ async function openApplicants(jobId, jobs) {
       <div class="modal" data-modal style="width:min(100%,820px)">
         <div class="modal__head">
           <div>
-            <h3 style="margin:0">Applicants (${apps.length})</h3>
+            <h3 style="margin:0">Applicants (${apps.filter(a => a.status !== "withdrawn").length})</h3>
             <div class="text-muted text-sm">${escape(job?.title || "")}</div>
           </div>
-          <div class="flex gap-2">
+          <div class="flex gap-2" style="flex-wrap:wrap">
+            <button class="btn btn--ghost btn--sm" data-export-csv-modal>⬇ Export CSV</button>
             <button class="btn btn--primary btn--sm" data-auto-shortlist="${escape(jobId)}">✨ Auto-Shortlist Top 10</button>
             <button class="btn btn--icon btn--ghost" data-close>✕</button>
           </div>
@@ -427,23 +612,29 @@ async function openApplicants(jobId, jobs) {
                 ${apps.map(a => `
                   <tr>
                     <td>
-                      <div style="font-weight:600;color:var(--c-text)">${escape(a.student_name || `Student #${a.student_id}`)} ${verificationBadge(a.student_verification_status, "student")}</div>
+                      <div style="display:flex;align-items:center;gap:.5rem">${avatarHtml({id:a.student_id,has_avatar:a.student_has_avatar,name:a.student_name},{size:32})}<div style="font-weight:600;color:var(--c-text)">${escape(a.student_name || `Student #${a.student_id}`)} ${verificationBadge(a.student_verification_status, "student")}</div></div>
                       <div class="text-xs text-muted" style="margin-top:.15rem">
                         ${a.student_city ? `📍 ${escape(a.student_city)}` : ""}
                         ${a.student_experience ? ` · ⏰ ${escape(a.student_experience)}` : ""}
                       </div>
+                      ${a.interview_at ? `<div class="text-xs mt-1" style="color:var(--brand-700,#0f766e);font-weight:600">📅 Interview: ${escape(formatInterviewPKT(a.interview_at))}${a.interview_note ? `<div class="text-muted" style="font-weight:400;white-space:pre-wrap;word-break:break-word">${escape(a.interview_note)}</div>` : ""}</div>` : ""}
                     </td>
                     <td><span class="badge badge--brand">${escape(a.match_score)}%</span></td>
                     <td>
-                      <select class="select" data-status="${escape(a.id)}" style="padding:.35rem .5rem;font-size:.8rem">
+                      ${a.status === "withdrawn"
+                        ? `<span class="badge badge--slate">withdrawn</span>`
+                        : `<select class="select" data-status="${escape(a.id)}" style="padding:.35rem .5rem;font-size:.8rem">
                         ${["pending","shortlisted","rejected","hired"].map(s => `<option ${s === a.status ? "selected" : ""}>${s}</option>`).join("")}
-                      </select>
+                      </select>`}
                     </td>
                     <td>
-                      <div class="flex gap-2">
+                      ${a.status === "withdrawn"
+                        ? `<span class="text-xs text-muted">Withdrawn by student</span>`
+                        : `<div class="flex gap-2" style="flex-wrap:wrap">
                         <button class="btn btn--soft btn--sm" data-view-profile="${escape(a.id)}">Profile</button>
                         <button class="btn btn--ghost btn--sm" data-chat="${escape(a.id)}" data-name="${escape(a.student_name)}" data-job="${escape(job?.title || "")}">Message</button>
-                      </div>
+                        <span class="flex gap-2" style="flex-wrap:wrap" data-interview-actions="${escape(a.id)}">${interviewButtonsHTML(a)}</span>
+                      </div>`}
                     </td>
                   </tr>`).join("")}
               </tbody>
@@ -460,6 +651,41 @@ async function openApplicants(jobId, jobs) {
     if (isModalCurrent(modalEl)) root.innerHTML = "";
     clearApplicantsCache();
   }
+
+  root.querySelector("[data-export-csv-modal]")?.addEventListener("click", (e) =>
+    exportApplicantsCsv(e.currentTarget, jobId, job?.title || ""));
+
+  const bindInterviewButtons = () => {
+    root.querySelectorAll("[data-interview-schedule]").forEach(b => {
+      if (b.dataset.bound === "1") return;
+      b.dataset.bound = "1";
+      b.addEventListener("click", () => {
+        const a = currentApplicants.find(x => x.id === Number(b.dataset.interviewSchedule));
+        if (a) openInterviewModal(a, jobId, jobs);
+      });
+    });
+    root.querySelectorAll("[data-interview-cancel]").forEach(b => {
+      if (b.dataset.bound === "1") return;
+      b.dataset.bound = "1";
+      b.addEventListener("click", async () => {
+        if (b.disabled) return;
+        const a = currentApplicants.find(x => x.id === Number(b.dataset.interviewCancel));
+        if (!confirm(`Cancel the interview with ${a?.student_name || "this applicant"}? They will be notified.`)) return;
+        b.disabled = true;
+        const original = b.textContent;
+        b.textContent = "Cancelling…";
+        try {
+          await employerVM.cancelInterview(Number(b.dataset.interviewCancel));
+          toast.success("Interview cancelled.");
+          if (isModalCurrent(modalEl)) { close(); openApplicants(jobId, jobs); }
+        } catch (err) {
+          toast.error(err.message || "Could not cancel the interview.");
+          if (isModalCurrent(modalEl)) { b.disabled = false; b.textContent = original; }
+        }
+      });
+    });
+  };
+  bindInterviewButtons();
 
   root.querySelector("[data-auto-shortlist]")?.addEventListener("click", async (e) => {
     const btn = e.currentTarget;
@@ -492,6 +718,12 @@ async function openApplicants(jobId, jobs) {
       try {
         await employerVM.setStatus(Number(sel.dataset.status), next);
         sel.dataset.prevValue = next;
+        const cached = currentApplicants.find(x => x.id === Number(sel.dataset.status));
+        if (cached) {
+          cached.status = next;
+          const holder = root.querySelector(`[data-interview-actions="${cached.id}"]`);
+          if (holder) { holder.innerHTML = interviewButtonsHTML(cached); bindInterviewButtons(); }
+        }
         toast.success("Status updated");
       } catch (e) {
         sel.value = prev; // UI must not lie about the saved status
@@ -515,6 +747,108 @@ async function openApplicants(jobId, jobs) {
       close();
       openChatModal(appId, name, job);
     });
+  });
+}
+
+// Schedule is offered for pending/shortlisted applicants; once an
+// interview is set, reschedule/cancel stay available until withdrawn.
+function interviewButtonsHTML(a) {
+  if (a.status === "withdrawn") return "";
+  if (a.interview_at) {
+    return `<button class="btn btn--soft btn--sm" data-interview-schedule="${escape(a.id)}">📅 Reschedule interview</button>
+            <button class="btn btn--ghost btn--sm" data-interview-cancel="${escape(a.id)}">Cancel interview</button>`;
+  }
+  if (a.status === "pending" || a.status === "shortlisted") {
+    return `<button class="btn btn--soft btn--sm" data-interview-schedule="${escape(a.id)}">📅 Schedule interview</button>`;
+  }
+  return "";
+}
+
+// Local datetime-local value (browser timezone) for an ISO instant.
+function toDatetimeLocalValue(value) {
+  const d = value ? new Date(value) : new Date();
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function openInterviewModal(a, jobId, jobs) {
+  applicantsSeq++; // the applicants list behind this modal is stale now
+  const root = document.getElementById("modal-root");
+  const rescheduling = !!a.interview_at;
+  root.innerHTML = `
+    <div class="modal-backdrop" data-close>
+      <div class="modal" data-modal style="width:min(100%,520px)">
+        <div class="modal__head">
+          <div>
+            <h3 style="margin:0">${rescheduling ? "Reschedule interview" : "Schedule interview"}</h3>
+            <div class="text-muted text-sm">${escape(a.student_name || `Student #${a.student_id}`)}</div>
+          </div>
+          <button class="btn btn--icon btn--ghost" data-close>✕</button>
+        </div>
+        ${rescheduling ? `<p class="text-sm">Current: <b>${escape(formatInterviewPKT(a.interview_at))}</b></p>` : ""}
+        <form data-interview-form>
+          <div class="field"><label>Date &amp; time <span style="color:var(--c-danger)">*</span></label>
+            <input class="input" type="datetime-local" name="interview_at" required
+              min="${escape(toDatetimeLocalValue())}"
+              value="${escape(rescheduling ? toDatetimeLocalValue(a.interview_at) : "")}" />
+            <div class="text-xs text-muted mt-1">Shown to the student in Pakistan time (PKT).</div>
+          </div>
+          <div class="field"><label>Note / location</label>
+            <textarea class="textarea" name="interview_note" maxlength="500" rows="3"
+              placeholder="e.g. Office address, or a video-call link">${escape(a.interview_note || "")}</textarea>
+          </div>
+          <div class="flex gap-2" style="justify-content:flex-end;flex-wrap:wrap">
+            <button type="button" class="btn btn--ghost" data-close>Back to applicants</button>
+            <button type="submit" class="btn btn--primary" data-interview-submit>${rescheduling ? "Save new time" : "Schedule interview"}</button>
+          </div>
+        </form>
+      </div>
+    </div>`;
+
+  const modalEl = currentModalEl();
+  let submitting = false;
+  const backToApplicants = () => {
+    if (submitting || !isModalCurrent(modalEl)) return;
+    root.innerHTML = "";
+    openApplicants(jobId, jobs); // refetch: interview state is fresh
+  };
+  root.querySelectorAll("button[data-close]").forEach(el =>
+    el.addEventListener("click", backToApplicants));
+  root.querySelector(".modal-backdrop").addEventListener("click", (e) => {
+    if (e.target === e.currentTarget) backToApplicants(); // Escape lands here too
+  });
+  root.querySelector("[data-modal]").addEventListener("click", e => e.stopPropagation());
+
+  root.querySelector("[data-interview-form]").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (submitting) return; // double-submit guard
+    const fd = new FormData(e.target);
+    const when = new Date(String(fd.get("interview_at") || ""));
+    if (Number.isNaN(when.getTime())) { toast.error("Pick an interview date and time."); return; }
+    if (when.getTime() <= Date.now()) { toast.error("Interview time must be in the future."); return; }
+    const note = String(fd.get("interview_note") || "").trim();
+    submitting = true;
+    const submitBtn = root.querySelector("[data-interview-submit]");
+    const closeBtns = root.querySelectorAll("button[data-close]");
+    submitBtn.disabled = true;
+    submitBtn.textContent = "Saving…";
+    closeBtns.forEach(x => { x.disabled = true; });
+    try {
+      await employerVM.scheduleInterview(a.id, when.toISOString(), note);
+      toast.success(rescheduling ? "Interview rescheduled — student notified."
+                                 : "Interview scheduled — student notified.");
+      submitting = false;
+      backToApplicants();
+    } catch (err) {
+      submitting = false;
+      if (isModalCurrent(modalEl)) {
+        toast.error(err.message || "Could not schedule the interview.");
+        submitBtn.disabled = false;
+        submitBtn.textContent = rescheduling ? "Save new time" : "Schedule interview";
+        closeBtns.forEach(x => { x.disabled = false; });
+      }
+    }
   });
 }
 

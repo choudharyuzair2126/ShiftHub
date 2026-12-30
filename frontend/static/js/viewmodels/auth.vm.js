@@ -85,6 +85,62 @@ export const authVM = {
     return session.user;
   },
 
+  async changePassword(current_password, new_password) {
+    const res = await api.post("/api/users/me/change-password",
+                               { current_password, new_password });
+    tokenStore.set(res.access_token); // other sessions revoked server-side
+    session.token = res.access_token;
+    session.user = User.from(res.user);
+    return session.user;
+  },
+
+  async changeEmail(current_password, new_email) {
+    const res = await api.post("/api/users/me/change-email",
+                               { current_password, new_email });
+    if (session.user) session.user.pending_email = res.pending_email || "";
+    return res;
+  },
+
+  async cancelEmailChange() {
+    const res = await api.post("/api/users/me/change-email/cancel", {});
+    if (session.user) session.user.pending_email = "";
+    return res;
+  },
+
+  // Public: the emailed token identifies the user. Returns a fresh
+  // Token payload; replace the stored token+user wholesale (the old
+  // sessions were revoked server-side). auth:false so a stale stored
+  // token is never sent and a bad link can't trigger the
+  // session-expired redirect.
+  async confirmEmailChange(token) {
+    const res = await api.post("/api/auth/confirm-email-change",
+                               { token }, { auth: false });
+    sessionChanged(); // drop any previous user's chat/state first
+    tokenStore.set(res.access_token);
+    session.user = User.from(res.user);
+    session.token = res.access_token;
+    return session.user;
+  },
+
+  // Self-delete (password-confirmed; suspended users allowed, admins
+  // get 403). On success the account is gone: clear the local session
+  // exactly like logout, minus the "Signed out" toast — the caller
+  // shows the server's deletion message.
+  async deleteAccount(password) {
+    const res = await api.post("/api/users/me/delete", { password });
+    sessionChanged();
+    tokenStore.clear();
+    session.user = null;
+    session.token = "";
+    return res;
+  },
+
+  async deleteResume() {
+    const me = await api.del("/api/users/me/resume");
+    session.user = User.from(me);
+    return session.user;
+  },
+
   async uploadResume(file) {
     const fd = new FormData();
     fd.append("file", file);

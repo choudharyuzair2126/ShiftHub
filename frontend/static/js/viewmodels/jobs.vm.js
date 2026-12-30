@@ -2,18 +2,43 @@ import { api } from "../core/api.js";
 import { Job } from "../models/job.model.js";
 
 export const jobsVM = {
+  // filters: q, city, category, sort (newest|oldest|pay_high|pay_low),
+  // job_type, shift, min_pay, limit, offset — passed through as-is.
   async list(filters = {}) {
-    const cleaned = Object.fromEntries(
-      Object.entries(filters)
-        .map(([k, v]) => [k, typeof v === "string" ? v.trim() : v])
-        .filter(([, v]) => v));
-    const qs = new URLSearchParams(cleaned).toString();
-    const data = await api.get(`/api/jobs${qs ? "?" + qs : ""}`, { auth: false });
+    // Send the token when signed in (guests send none): the backend's
+    // optional auth uses it to fill is_saved for students. An expired
+    // token just yields the guest view; a suspended one gets 403 and
+    // the api layer routes to the account-status page.
+    const data = await api.listJobs(filters);
     return data.map(Job.from);
   },
   async get(id) {
-    const data = await api.get(`/api/jobs/${id}`, { auth: false });
+    const data = await api.get(`/api/jobs/${id}`); // token sent if present: is_saved
     return Job.from(data);
+  },
+  async similar(id) {
+    const data = await api.similarJobs(id); // token sent if present: is_saved
+    return (Array.isArray(data) ? data : []).map(Job.from);
+  },
+  // Public employer profile; jobs come back as Job models.
+  async employer(id) {
+    const data = await api.getEmployer(id);
+    return { ...data, jobs: (data.jobs || []).map(Job.from) };
+  },
+  // Saved jobs (students only). PUT/DELETE return
+  // {ok, job_id, is_saved, saved_count}.
+  async save(id) {
+    return await api.put(`/api/jobs/${id}/save`, {});
+  },
+  async unsave(id) {
+    return await api.del(`/api/jobs/${id}/save`);
+  },
+  async savedJobs(limit = 50, offset = 0) {
+    const data = await api.get(
+      `/api/users/me/saved-jobs?limit=${limit}&offset=${offset}`);
+    return { count: data.count ?? (data.jobs || []).length,
+             has_more: !!data.has_more,
+             jobs: (data.jobs || []).map(Job.from) };
   },
   async recommended() {
     const data = await api.get("/api/jobs/recommended", { timeoutMs: 90000 }); // up to 12 AI calls server-side
@@ -28,8 +53,8 @@ export const jobsVM = {
     return data.map(Job.from);
   },
   async update(id, payload) {
-    // NOTE: backend has no PATCH /api/jobs/{id} yet (only toggle/resubmit/
-    // delete) — this is wired ready for it; see audit report.
+    // PATCH /api/jobs/{id}: partial edit; any edit returns the job to
+    // pending admin re-approval. deadline: null clears the deadline.
     const data = await api.patch(`/api/jobs/${id}`, payload);
     return Job.from(data);
   },
