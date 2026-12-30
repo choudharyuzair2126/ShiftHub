@@ -6,6 +6,7 @@ from pydantic import BaseModel, EmailStr, Field, field_validator, model_validato
 
 from .cities import validate_address, validate_city_fast, validate_title
 from .models import pkt_today
+from .shift import normalize_shift
 
 
 def _city_optional(v):
@@ -25,12 +26,18 @@ def _address_checked(v):
     return validate_address(v or "")
 
 
+def _shift_checked(v):
+    return normalize_shift(v or "")
+
+
 JOB_CATEGORIES = ["General", "Cafe", "Restaurant", "Retail", "Tutoring",
                   "Delivery", "Office", "Events"]
 JOB_TYPES = ["Part-time", "Full-time", "Internship", "Gig"]
-# Shift is free text on the job ("Evenings 5-9 PM"); these are the
-# allowlisted filter buckets for GET /api/jobs?shift=, matched as a
-# case-insensitive substring of the stored shift text.
+# Shift is typed by hand ("5-9 PM"); normalize_shift() stores it
+# canonically ("Evening (5–9 PM)") on create/edit/draft. These are
+# the allowlisted filter buckets for GET /api/jobs?shift=; the
+# filter also infers the period from legacy stored times, so an old
+# "5-9 PM" row still matches Evening.
 JOB_SHIFTS = ["Morning", "Afternoon", "Evening", "Night", "Flexible", "Weekend"]
 JOB_SORTS = ["newest", "oldest", "pay_high", "pay_low"]
 
@@ -283,6 +290,7 @@ class JobCreate(BaseModel):
     _check_category = field_validator("category")(_category_checked)
     _check_job_type = field_validator("job_type")(_job_type_checked)
     _check_pay = field_validator("pay")(_pay_checked)
+    _check_shift = field_validator("shift")(_shift_checked)
     _check_skills = field_validator("required_skills")(_clean_skills)
     _check_deadline = field_validator("deadline", mode="before")(_deadline_checked)
 
@@ -317,6 +325,8 @@ class JobUpdate(BaseModel):
         lambda v: v if v is None else _job_type_checked(v))
     _check_pay = field_validator("pay")(
         lambda v: v if v is None else _pay_checked(v))
+    _check_shift = field_validator("shift")(
+        lambda v: v if v is None else _shift_checked(v))
     _check_skills = field_validator("required_skills")(_clean_skills)
     _check_deadline = field_validator("deadline", mode="before")(_deadline_checked)
 
@@ -336,6 +346,7 @@ class JobDraftRequest(BaseModel):
     _check_category = field_validator("category")(_category_checked)
     _check_job_type = field_validator("job_type")(_job_type_checked)
     _check_pay = field_validator("pay")(_pay_checked)
+    _check_shift = field_validator("shift")(_shift_checked)
 
 class JobDraftResponse(BaseModel):
     title: str
@@ -347,6 +358,8 @@ class JobDraftResponse(BaseModel):
     job_type: str
     required_skills: List[str] = Field(default_factory=list)
     shift: str
+
+    _check_shift = field_validator("shift")(_shift_checked)
 
 class JobOut(BaseModel):
     id: int

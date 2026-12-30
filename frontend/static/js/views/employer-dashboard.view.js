@@ -12,6 +12,7 @@ import { authVM } from "../viewmodels/auth.vm.js";
 import { changePasswordHTML, bindChangePassword } from "./change-password.view.js";
 import { avatarHtml } from "./avatar.view.js";
 import { avatarSectionHTML, bindAvatarSection, emailChangeHTML, bindEmailChange, emailPrefsHTML, bindEmailPrefs, dangerZoneHTML, bindDangerZone } from "./account-sections.view.js";
+import { shiftPickerHTML, bindShiftPicker } from "./shift-picker.view.js";
 
 let currentApplicants = []; // module-scoped: applicant PII never goes on window
 export function clearApplicantsCache() {
@@ -302,7 +303,7 @@ function openPostModal(editJob = null, duplicate = false) {
             <div class="field"><label>Job type</label>
               <select class="select" name="job_type">${jobTypes.map(t => `<option ${editJob?.job_type === t ? "selected" : ""}>${escape(t)}</option>`).join("")}</select>
             </div>
-            <div class="field"><label>Shift</label><input class="input" name="shift" maxlength="60" placeholder="Evenings 5-9 PM" value="${escape(editJob?.shift || "")}" /></div>
+            ${shiftPickerHTML(editJob?.shift || "")}
             <div class="field"><label>Address</label><input class="input" name="address" maxlength="200" value="${escape(editJob?.address || "")}" /></div>
             <div class="field"><label>Application deadline (optional)</label>
               <div class="flex gap-2" style="align-items:center">
@@ -329,6 +330,11 @@ function openPostModal(editJob = null, duplicate = false) {
   let modalOpen = true; // AI draft arriving after close/submit must do nothing
   const modalEl = currentModalEl();
   const form = root.querySelector("[data-job-form]");
+  // Bind before the dirty-check snapshot: the picker mirrors its
+  // composed value into the hidden name="shift" input, and a legacy
+  // "5-9 PM" prefills as canonical "Evening (5–9 PM)" without
+  // counting as an employer edit.
+  const shiftPicker = bindShiftPicker(form);
   const initialValues = {};
   form.querySelectorAll("input, textarea, select").forEach(el => {
     if (el.name) initialValues[el.name] = el.value;
@@ -381,6 +387,7 @@ function openPostModal(editJob = null, duplicate = false) {
       pay: form.querySelector('[name="pay"]').value,
       city: form.querySelector('[name="city"]').value,
       category: form.querySelector('[name="category"]').value,
+      shift: shiftPicker.getValue(),
     };
     try {
       const fd = new FormData(form);
@@ -425,6 +432,11 @@ function openPostModal(editJob = null, duplicate = false) {
       // Backend falls back to the employer's profile city for the draft;
       // show it in the field so the description never names a hidden city.
       if (draft.city && cityEl.value === snap.city && !snap.city.trim()) cityEl.value = draft.city;
+      // Draft shift is the employer's own shift normalized server-side;
+      // apply it to the picker only if they didn't touch the picker
+      // while generating (same no-overwrite rule as the other fields).
+      if (draft.shift && shiftPicker.getValue() === snap.shift
+          && draft.shift !== snap.shift) shiftPicker.setValue(draft.shift);
 
       toast.success("AI has drafted the job details! Review, then submit for admin approval.");
     } catch (err) {
@@ -444,6 +456,8 @@ function openPostModal(editJob = null, duplicate = false) {
     const cityInput = form.querySelector('[name="city"]');
     cityInput.value = cityInput.value.trim();
     if (!cityInput.value) { toast.error("Please enter the job city."); cityInput.focus(); return; }
+    const shiftError = shiftPicker.validate();
+    if (shiftError) { toast.error(shiftError); shiftPicker.focusFirst(); return; }
     isPosting = true;
 
     const submitBtn = form.querySelector("[data-post-job-btn]");
@@ -455,6 +469,7 @@ function openPostModal(editJob = null, duplicate = false) {
 
     const fd = new FormData(e.target);
     const payload = Object.fromEntries(fd);
+    payload.shift = shiftPicker.getValue(); // canonical picker string
     payload.required_skills = (payload.required_skills || "").split(",").map(s => s.trim()).filter(Boolean);
     payload.deadline = payload.deadline ? String(payload.deadline).slice(0, 10) : null;
     if (!isEdit) payload.client_request_id = clientRequestId; // same id on retry of this modal

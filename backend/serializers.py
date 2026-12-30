@@ -2,6 +2,7 @@
 from typing import Optional
 
 from .models import Application, Job, User, deadline_is_expired
+from .shift import normalize_shift
 from .schemas import (ApplicationOut, JobOut, UserOut, normalize_email_prefs)
 
 
@@ -20,6 +21,9 @@ def job_out(job: Job, is_saved: bool = False, saved_at=None) -> JobOut:
     """JobOut with employer enrichment, deadline expiry and the
     employer's avatar flag (never the avatar path itself)."""
     out = JobOut.model_validate(job)
+    # Legacy rows may store a bare "5-9 PM"; display the canonical
+    # "Evening (5–9 PM)" (stored value is rewritten on next edit).
+    out.shift = normalize_shift(out.shift)
     employer = None
     try:
         employer = job.employer

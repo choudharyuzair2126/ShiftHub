@@ -22,6 +22,7 @@ from ..schemas import (
     AdminUserDetailOut, AdminUserOut, AdminVerificationOverride, AdminVerificationSummary,
     AuditLogOut, ContactMessageOut, ContactReplyRequest, VerificationRequestOut,
 )
+from ..shift import normalize_shift
 from ..config import get_settings
 from ..services import verification_storage as storage
 from ..services.account_deletion import UserAlreadyGone, delete_user_account
@@ -502,6 +503,7 @@ def list_jobs(q: Optional[str] = None,
     out = []
     for j in rows:
         item = AdminJobOut.model_validate(j)
+        item.shift = normalize_shift(item.shift)  # legacy "5-9 PM" label
         item.employer_name = j.employer.full_name if j.employer else None
         item.company_name = j.employer.company_name if j.employer else None
         item.employer_email = j.employer.email if j.employer else None

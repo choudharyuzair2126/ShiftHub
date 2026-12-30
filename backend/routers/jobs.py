@@ -18,6 +18,7 @@ from ..schemas import (JOB_SHIFTS, JOB_SORTS, JOB_TYPES, EmployerProfileOut,
                        JobCreate, JobDraftRequest, JobDraftResponse, JobOut,
                        JobUpdate, SavedJobsOut)
 from ..serializers import job_out
+from ..shift import normalize_shift, shift_matches
 from ..services.ai_service import evaluate_match, generate_job_draft
 from ..services.matching_service import match_score, rank_jobs
 
@@ -190,14 +191,15 @@ def list_jobs(
         query = query.filter(Job.title.ilike(_like(q), escape="\\"))
     if job_type:
         query = query.filter(Job.job_type == job_type)
-    if shift:
-        # Stored shift is free text ("Evenings 5-9 PM"); the allowlisted
-        # bucket matches as a substring.
-        query = query.filter(Job.shift.ilike(_like(shift), escape="\\"))
-    if sort in ("pay_high", "pay_low") or min_pay is not None:
-        # Pay is a display string, so hourly conversion/sorting happens
-        # in Python over the filtered set, then pagination applies.
+    if sort in ("pay_high", "pay_low") or min_pay is not None or shift:
+        # Pay is a display string and legacy shifts may be a bare
+        # "5-9 PM" with no period word, so hourly conversion and the
+        # shift-bucket test (explicit word OR period inferred from
+        # the times) happen in Python over the filtered set, then
+        # sorting and pagination apply — counts stay exact.
         rows = query.all()
+        if shift:
+            rows = [j for j in rows if shift_matches(j.shift, shift)]
         hourly = {j.id: parse_pay_hourly(j.pay) for j in rows}
         if min_pay is not None:
             rows = [j for j in rows
@@ -272,7 +274,7 @@ def recommended(user: User = Depends(get_current_user), db: Session = Depends(ge
             "address": j.address or "", "pay": j.pay or "",
             "job_type": j.job_type or "",
             "required_skills": plain.required_skills or [],  # JobOut splits legacy strings
-            "shift": j.shift or "", "is_active": plain.is_active,
+            "shift": normalize_shift(j.shift), "is_active": plain.is_active,
             "moderation_status": plain.moderation_status,
             "rejection_reason": plain.rejection_reason,
             "deadline": j.deadline, "is_expired": False,
@@ -625,7 +627,7 @@ def create_job(data: JobCreate, user: User = Depends(require_role("employer")),
                 and (recent.job_type or "Part-time") == (data.job_type or "Part-time")
                 and (recent.required_skills.split(",") if isinstance(recent.required_skills, str)
                      else list(recent.required_skills or [])) == list(data.required_skills or [])
-                and (recent.shift or "") == (data.shift or "")
+                and normalize_shift(recent.shift) == (data.shift or "")
                 and recent.deadline == data.deadline):
             return _enrich(recent)
 
@@ -711,7 +713,8 @@ def resubmit_job(job_id: int, user: User = Depends(require_role("employer")),
         # employer had closed.
         .values(moderation_status="pending", rejection_reason="",
                 title=title, category=category, job_type=job_type,
-                pay=pay, address=address, city=city)
+                pay=pay, address=address, city=city,
+                shift=normalize_shift(j.shift))
     )
     if claimed.rowcount == 0:
         db.rollback()

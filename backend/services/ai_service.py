@@ -9,6 +9,7 @@ from datetime import datetime
 
 from ..config import get_settings
 from ..models import User, Job # Added for type hinting in evaluate_match
+from ..shift import normalize_shift
 
 settings = get_settings()
 
@@ -130,9 +131,12 @@ Return only a valid JSON object with these keys:
   "pay": "If pay was provided keep it exactly; if empty, suggest realistic part-time student pay in Pakistan for this role, city and job type, formatted like Rs 300/hr",
   "job_type": "One of Part-time, Full-time, Internship, Gig",
   "required_skills": ["skill"],
-  "shift": "Shift or empty string"
+  "shift": "Shift in canonical form like \"Evening (5-9 PM)\" (period word Morning/Afternoon/Evening/Night plus times), or empty string"
 }
 Use the provided title, city, job type, address, and shift as authoritative.
+Shift: keep the employer's times; if they gave only times (e.g. "5-9 PM"), add the
+period word for the start time (5-11 AM Morning, 12-4 PM Afternoon, 5-8 PM Evening,
+9 PM-4 AM Night), formatted like "Evening (5-9 PM)".
 Category: choose it from the job title (e.g. Barista -> Cafe, Waiter/Chef -> Restaurant,
 Math Tutor -> Tutoring, Rider -> Delivery, Cashier/Sales -> Retail, Data Entry -> Office,
 Event Helper -> Events). Only keep a provided category if it is not "General".
@@ -280,7 +284,7 @@ def _normalize_job_draft(data: dict, provided: dict) -> dict:
         "required_skills": [str(skill).strip()[:60] for skill in skills
                             if str(skill).strip()][:15]
         if isinstance(skills, list) else [],
-        "shift": provided["shift"],
+        "shift": normalize_shift(provided["shift"]),
     }
 
 

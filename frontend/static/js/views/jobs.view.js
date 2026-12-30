@@ -17,9 +17,10 @@ const SORTS = [
   ["pay_low", "Pay: low to high"],
 ];
 const JOB_TYPES = ["Part-time", "Full-time", "Internship", "Gig"]; // post-job allowlist
-// Shift is free text on the post-job form ("Evenings 5-9 PM"), so these
-// are the common shift words; the backend matches them against it.
-const SHIFTS = ["Morning", "Afternoon", "Evening", "Night", "Flexible"];
+// Employers type the shift by hand ("5-9 PM"); the backend stores it
+// canonically ("Evening (5–9 PM)") and the filter also infers the
+// period from legacy stored times.
+const SHIFTS = ["Morning", "Afternoon", "Evening", "Night", "Flexible", "Weekend"];
 const CATEGORIES = ["", "General", "Cafe", "Restaurant", "Retail", "Tutoring", "Delivery", "Office", "Events"];
 
 const DEFAULT_FILTERS = { q: "", city: "", category: "", sort: "newest", job_type: "", shift: "", min_pay: "" };
