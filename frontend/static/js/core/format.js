@@ -98,3 +98,30 @@ export function mergeUniqueById(existing, incoming) {
   const fresh = (incoming || []).filter(x => x && !seen.has(String(x.id)));
   return { merged: [...(existing || []), ...fresh], fresh };
 }
+
+// Single precedence for account-status route guards: suspended wins
+// over deactivated (a both-flags account lands on /suspended and can
+// stay there — no /suspended <-> /deactivated bounce loop).
+// Returns the hash to redirect to, or null to allow the path. The
+// "already on the wrong status page" bounce for healthy accounts is
+// the caller's job (it depends on role/login state).
+export const SUSPENDED_ALLOWED_PATHS = ["/suspended", "/about", "/contact", "/privacy", "/confirm-email-change"];
+export const DEACTIVATED_ALLOWED_PATHS = ["/deactivated", "/login", "/about", "/contact", "/privacy", "/confirm-email-change"];
+export function accountStatusRedirect({ isSuspended = false, isDeactivated = false, path = "/" } = {}) {
+  if (isSuspended) return SUSPENDED_ALLOWED_PATHS.includes(path) ? null : "#/suspended";
+  if (isDeactivated) return DEACTIVATED_ALLOWED_PATHS.includes(path) ? null : "#/deactivated";
+  return null;
+}
+// Linkify ONLY a whole-string http(s) URL (interview meeting links):
+// returns escaped anchor HTML, or escaped plain text for anything
+// else (javascript:, data:, bare domains, text with spaces/markup).
+export function safeLinkHtml(value, escapeFn) {
+  const text = String(value ?? "").trim();
+  const esc = escapeFn || ((x) => String(x).replace(/[&<>"']/g,
+    c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])));
+  if (!/^https?:\/\/[^\s<>"']+$/i.test(text)) return esc(text);
+  let url;
+  try { url = new URL(text); } catch { return esc(text); }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return esc(text);
+  return `<a href="${esc(url.href)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>`;
+}

@@ -63,7 +63,13 @@ export function updateNotificationBadge(unreadCount) {
 let documentListenerBound = false;
 let notifSeq = 0;
 const NOTIF_PAGE = 20;
-let notifState = { offset: 0, hasMore: false, filter: "all", loadingMore: false, seen: new Set() };
+let notifState = { offset: 0, hasMore: false, filter: "all", loadingMore: false, seen: new Set(), newestId: null, oldestId: null };
+// Per-user state must not survive logout / user switch.
+export function clearNotificationState() {
+  notifSeq++;
+  notifState = { offset: 0, hasMore: false, filter: "all", loadingMore: false,
+                 seen: new Set(), newestId: null, oldestId: null };
+}
 
 function notifItemHTML(n) {
   return `
@@ -122,8 +128,13 @@ export function bindNotificationEvents() {
         e.stopPropagation();
         if (btn.disabled) return;
         btn.disabled = true;
+        const cap = captureSession();
         try {
           await api.del(`/api/notifications/${Number(btn.dataset.notifDelete)}`);
+          if (!isSessionCurrent(cap)) return;
+          // Server list shifted up one: pull the offset back so the
+          // next page doesn't skip a notification.
+          notifState.offset = Math.max(0, notifState.offset - 1);
           btn.closest("[data-notif-id]")?.remove();
           window.dispatchEvent(new CustomEvent("refresh-notifications"));
           if (!list.querySelector("[data-notif-id]") && !notifState.hasMore) {
@@ -171,6 +182,9 @@ export function bindNotificationEvents() {
       notifState.offset = rawCount;
       notifState.hasMore = hasMore;
       notifState.seen = new Set(rows.map(n => String(n.id)));
+      const ids = rows.map(n => Number(n.id)).filter(Number.isFinite);
+      notifState.newestId = ids.length ? Math.max(...ids) : null;
+      notifState.oldestId = ids.length ? Math.min(...ids) : null;
       list.innerHTML = rows.length ? rows.map(notifItemHTML).join("")
         : `<div class="text-center text-muted text-sm" style="padding:1rem">${notifState.filter === "unread" ? "No unread notifications." : "No notifications yet."}</div>`;
       bindItems(list);
@@ -189,11 +203,16 @@ export function bindNotificationEvents() {
     notifState.loadingMore = true;
     btn.disabled = true; btn.textContent = "Loading…";
     try {
+      // Backend contract is limit/offset (+ X-Has-More): page by
+      // offset and dedupe by id, so a notification arriving at the
+      // top meanwhile repeats at most one row instead of skipping.
       const { rows, rawCount, hasMore } = await fetchNotifs(notifState.offset);
-      if (seq !== notifSeq || panel.classList.contains("hidden") || !isSessionCurrent(cap)) return;
       const fresh = rows.filter(n => !notifState.seen.has(String(n.id)));
-      fresh.forEach(n => notifState.seen.add(String(n.id)));
       notifState.offset += rawCount;
+      if (seq !== notifSeq || panel.classList.contains("hidden") || !isSessionCurrent(cap)) return;
+      fresh.forEach(n => notifState.seen.add(String(n.id)));
+      const freshIds = fresh.map(n => Number(n.id)).filter(Number.isFinite);
+      if (freshIds.length) notifState.oldestId = Math.min(notifState.oldestId ?? Infinity, ...freshIds);
       // Backend ignoring offset returns the same first page: stop then.
       notifState.hasMore = hasMore && fresh.length > 0;
       btn.closest("[data-notif-more-wrap]")?.remove();
@@ -241,8 +260,10 @@ export function bindNotificationEvents() {
     e.stopPropagation();
     if (markReadBtn.disabled) return;
     markReadBtn.disabled = true;
+    const cap = captureSession();
     try {
       await api.post("/api/notifications/read");
+      if (!isSessionCurrent(cap)) return;
       window.dispatchEvent(new CustomEvent("refresh-notifications"));
       panel.classList.add("hidden");
     } catch {} finally { markReadBtn.disabled = false; }
@@ -251,7 +272,10 @@ export function bindNotificationEvents() {
   clearBtn?.addEventListener("click", async (e) => {
     e.stopPropagation();
     if (clearBtn.disabled) return;
-    if (!confirm("Clear all notifications? This cannot be undone.")) return;
+    // The backend clear-all deletes ALL of the user's notifications
+    // (no cutoff parameter) — say so plainly, including any that
+    // arrived while the panel was open.
+    if (!confirm("Clear all notifications, including any that just arrived? This cannot be undone.")) return;
     const cap = captureSession();
     clearBtn.disabled = true;
     try {
@@ -261,10 +285,11 @@ export function bindNotificationEvents() {
         await api.post("/api/notifications/clear-all", {});
       }
       if (!isSessionCurrent(cap)) return;
-      notifState = { offset: 0, hasMore: false, filter: notifState.filter, loadingMore: false, seen: new Set() };
-      list.innerHTML = `<div class="text-center text-muted text-sm" style="padding:1rem">No notifications yet.</div>`;
+      notifState = { offset: 0, hasMore: false, filter: notifState.filter,
+                     loadingMore: false, seen: new Set(), newestId: null, oldestId: null };
       window.dispatchEvent(new CustomEvent("refresh-notifications"));
       toast.success("Notifications cleared.");
+      loadFirst(++notifSeq, cap);
     } catch (err) {
       if (isSessionCurrent(cap)) toast.error(err.message || "Could not clear notifications.");
     } finally { clearBtn.disabled = false; }

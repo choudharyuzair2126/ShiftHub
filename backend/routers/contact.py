@@ -33,11 +33,16 @@ router = APIRouter(prefix="/api/contact", tags=["contact"])
 _APPEAL_RE = re.compile(r"appeal|unsuspend|reactivat", re.IGNORECASE)
 
 
-@router.post("", dependencies=[Depends(rate_limit("contact", 30))])
+@router.post("", dependencies=[Depends(rate_limit("contact", 60))])
 def submit_contact(data: ContactCreate,
                    user: Optional[User] = Depends(optional_current_user),
                    db: Session = Depends(get_db)):
     claimed_email = str(data.email).strip().lower()
+    # Campus NAT: the IP cap is generous (60/hr); a signed-in sender
+    # additionally gets a per-user cap so one account cannot flood
+    # the queue by rotating claimed emails from a shared IP.
+    if user is not None:
+        check_rate_limit(f"contact:user:{user.id}", 20)
     # Per-email cooldown (rotating IPs cannot email-bomb the queue with
     # one address; campus users each have their own address).
     if not cooldown_ok(f"contact:{claimed_email}", 60):

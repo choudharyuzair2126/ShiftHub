@@ -1,6 +1,7 @@
 import { Router } from "./core/router.js";
 import { api } from "./core/api.js";
 import { session } from "./core/store.js";
+import { accountStatusRedirect, SUSPENDED_ALLOWED_PATHS } from "./core/format.js";
 import { toast } from "./core/toast.js";
 import { authVM } from "./viewmodels/auth.vm.js";
 import { setChatRefresh, chatVM } from "./viewmodels/chat.vm.js";
@@ -14,7 +15,7 @@ import { avatarHtml } from "./views/avatar.view.js";
 import { studentDashboardView } from "./views/student-dashboard.view.js";
 import { employerDashboardView, clearApplicantsCache } from "./views/employer-dashboard.view.js";
 import { renderChatWidget, bindChatWidget } from "./views/chat-widget.view.js";
-import { renderNotificationBell, bindNotificationEvents, isNotificationPanelOpen, updateNotificationBadge } from "./views/notifications.view.js";
+import { renderNotificationBell, bindNotificationEvents, isNotificationPanelOpen, updateNotificationBadge, clearNotificationState } from "./views/notifications.view.js";
 import { adminDashboardView, clearAdminState } from "./views/admin.view.js";
 import { clearVerificationState } from "./views/verification.view.js";
 import { installModalGuards } from "./core/modal.js";
@@ -34,7 +35,7 @@ const isSuspended = () => !!session.user?.is_suspended;
 // Limited-access mode: suspended users may only open these pages.
 // /confirm-email-change is public by token (signed-out or suspended
 // sessions included), so it must pass the suspended guard too.
-const SUSPENDED_PATHS = ["/suspended", "/about", "/contact", "/privacy", "/confirm-email-change"];
+const SUSPENDED_PATHS = SUSPENDED_ALLOWED_PATHS;
 // Admin only uses the Admin Panel: Jobs/Dashboard bounce there.
 const adminBlockedPath = (path) => isAdmin() && (path === "/dashboard" || path === "/jobs" || path.startsWith("/jobs/") || path.startsWith("/employers/") || path === "/messages");
 
@@ -140,6 +141,7 @@ function clearPerUserState() {
   clearJobsState();        // jobs filters/results
   clearVerificationState();
   clearConversationsState();
+  clearNotificationState(); // panel list/filter/seen ids are per-user
   chatVM.reset();          // AI chat history/draft
 }
 window.addEventListener("sh-session-expired", () => { stopNotificationPolling(); clearPerUserState(); });
@@ -223,26 +225,21 @@ async function render() {
   const { path } = router.current();
   closeModalRoot();
 
-  if (adminBlockedPath(path)) { window.location.hash = "#/admin"; return; }
-
-  if (session.user?.is_deactivated && !["/deactivated", "/login", "/about", "/contact", "/privacy"].includes(path)) {
-    window.location.hash = "#/deactivated";
-    return;
-  }
-  if (!session.user?.is_deactivated && path === "/deactivated") {
-    window.location.hash = session.user ? (isAdmin() ? "#/admin" : "#/dashboard") : "#/login";
-    return;
-  }
-
-  if (isSuspended() && !SUSPENDED_PATHS.includes(path)) {
-    window.location.hash = "#/suspended";
-    return;
-  }
-  if (!isSuspended() && path === "/suspended") {
+  // One guard, one precedence: suspended beats deactivated, so a
+  // both-flags account stays on /suspended instead of bouncing
+  // /suspended -> /deactivated -> /suspended forever.
+  const statusRedirect = accountStatusRedirect({
+    isSuspended: isSuspended(),
+    isDeactivated: !!session.user?.is_deactivated, path });
+  if (statusRedirect) { window.location.hash = statusRedirect; return; }
+  if (!isSuspended() && !session.user?.is_deactivated
+      && (path === "/suspended" || path === "/deactivated")) {
     window.location.hash = session.user
       ? (isAdmin() ? "#/admin" : "#/dashboard") : "#/login";
     return;
   }
+
+  if (adminBlockedPath(path)) { window.location.hash = "#/admin"; return; }
 
   if (session.user && !session.user.is_verified && !isSuspended() && !isPublicPath(path) && path !== "/verify-pending") {
     window.location.hash = "#/verify-pending";
@@ -347,11 +344,11 @@ function bindForms() {
         if (form.dataset.form === "login") {
           const u = await authVM.login({ email: data.email, password: data.password });
           startNotificationPolling();
-          window.location.hash = u.is_deactivated ? "#/deactivated" : u.is_suspended ? "#/suspended" : u.role === "admin" ? "#/admin" : (u.is_verified ? "#/dashboard" : "#/verify-pending");
+          window.location.hash = u.is_suspended ? "#/suspended" : u.is_deactivated ? "#/deactivated" : u.role === "admin" ? "#/admin" : (u.is_verified ? "#/dashboard" : "#/verify-pending");
         } else if (form.dataset.form === "register") {
           const u = await authVM.register(data);
           startNotificationPolling();
-          window.location.hash = u.is_deactivated ? "#/deactivated" : u.is_suspended ? "#/suspended" : u.role === "admin" ? "#/admin" : (u.is_verified ? "#/dashboard" : "#/verify-pending");
+          window.location.hash = u.is_suspended ? "#/suspended" : u.is_deactivated ? "#/deactivated" : u.role === "admin" ? "#/admin" : (u.is_verified ? "#/dashboard" : "#/verify-pending");
         } else if (form.dataset.form === "forgot") {
           await authVM.forgot(data.email); window.location.hash = "#/login";
         } else if (form.dataset.form === "reset") {
@@ -414,7 +411,7 @@ async function boot() {
   const { path } = router.current();
   const bootSeq = ++renderSeq;
 
-  if (path === "/jobs" && !isAdmin() && !isSuspended()) {
+  if (path === "/jobs" && !isAdmin() && !isSuspended() && !session.user?.is_deactivated) {
     const app = document.getElementById("app");
     app.innerHTML = `
       ${navHTML()}

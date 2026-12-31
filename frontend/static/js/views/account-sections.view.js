@@ -178,8 +178,8 @@ const EMAIL_PREFS = [
    "When an application is shortlisted, hired, rejected or withdrawn."],
   ["interview", "Interview invitations",
    "When an employer schedules, reschedules or cancels your interview."],
-  ["announcements", "Announcements",
-   "Job alerts and ShiftHub announcements."],
+  ["announcements", "Announcements & job alerts",
+   "Job-alert emails for new matching jobs, plus ShiftHub announcement emails. Turning this off stops both kinds of email; in-app notifications still arrive."],
 ];
 
 export function emailPrefsHTML() {
@@ -592,8 +592,10 @@ export async function confirmEmailChangeView(ctx) {
 
   const u = current;
   const target = u.is_suspended ? "#/suspended"
+    : u.is_deactivated ? "#/deactivated"
     : u.role === "admin" ? "#/admin" : "#/dashboard";
   const label = u.is_suspended ? "Go to account status"
+    : u.is_deactivated ? "Reactivate account"
     : u.role === "admin" ? "Open Admin Panel" : "Go to Dashboard";
   return `
   <div class="auth-wrap"><div class="auth-card" style="max-width:520px">
@@ -646,6 +648,7 @@ export function bindDeactivated() {
       window.location.hash = u?.is_suspended ? "#/suspended"
         : u?.role === "admin" ? "#/admin" : "#/dashboard";
     } catch (e) {
+      if (e.code === "stale-session") return; // newer session owns the page now
       toast.error(e.message || "Could not reactivate your account.");
       btn.disabled = false; btn.textContent = "Reactivate my account";
     }

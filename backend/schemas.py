@@ -229,6 +229,9 @@ class UserOut(BaseModel):
     suspension_reason: str = ""
     suspended_at: Optional[datetime] = None
     is_deactivated: bool = False
+    # True only for the env-seeded primary admin (may demote other
+    # admins). Self-only payload, like pending_email below.
+    is_primary_admin: bool = False
     # Self-only payload (UserOut is never used for other users): the
     # address an email change is waiting on, "" when none is pending.
     pending_email: str = ""
@@ -252,7 +255,8 @@ class UserOut(BaseModel):
     _vstatus = field_validator("verification_status", mode="before")(
         lambda v: "unverified" if v is None else v)
     _bool_fields = field_validator("is_verified", "is_suspended",
-                                   "is_deactivated", mode="before")(_none_to_bool)
+                                   "is_deactivated", "is_primary_admin",
+                                   mode="before")(_none_to_bool)
     _prefs = field_validator("email_prefs", mode="before")(
         lambda v: normalize_email_prefs(v))
     _avatar = field_validator("has_avatar", mode="before")(_none_to_bool)
@@ -558,7 +562,15 @@ class ApplicationOut(BaseModel):
     employer_name: Optional[str] = None
     company_name: Optional[str] = None
     # True when either party has blocked the other (chat header state).
+    # blocked_by_me/them are relative to the VIEWER of this payload:
+    # only blocked_by_me can be undone by the viewer's Unblock button.
     is_blocked: bool = False
+    blocked_by_me: bool = False
+    blocked_by_them: bool = False
+    # Counterparty deactivation (identity redacted in payloads for
+    # the other party; history itself stays readable).
+    employer_deactivated: bool = False
+    student_deactivated: bool = False
 
     student_name: Optional[str] = None
     student_has_avatar: bool = False
@@ -591,6 +603,37 @@ class ChatRequest(BaseModel):
     history: Optional[List[ChatHistoryItem]] = Field(default=[], max_length=10)
 
     _check_message = field_validator("message")(_non_empty)
+
+
+class AiActionProposal(BaseModel):
+    """Optional `action_proposal` on the AI chat response: an action
+    the assistant can take only after the user confirms it via
+    POST /api/ai/actions/{id}/confirm (or cancels it). `details`
+    carries the display fields for the confirmation card."""
+    id: str
+    type: str  # 'apply_job' | 'post_job'
+    summary: str
+    details: Dict = Field(default_factory=dict)
+    expires_at: datetime
+
+
+class AiChatResponse(BaseModel):
+    reply: str
+    action_proposal: Optional[AiActionProposal] = None
+    # Set only when the chat message itself confirmed a pending
+    # action (exact 'yes'/'confirm'/'haan'): {ok, message, ...ids}.
+    action_result: Optional[Dict] = None
+
+
+class AiActionResult(BaseModel):
+    """Confirm/cancel response: {ok, message, ...result ids/status}.
+    Extra result fields (application_id/job_id/status/...) ride along."""
+    ok: bool
+    message: str
+
+    class Config:
+        extra = "allow"
+
 
 class ChangePassword(BaseModel):
     current_password: str = Field(min_length=1, max_length=200)
@@ -664,11 +707,20 @@ class MessageOut(BaseModel):
 class MessagesPage(BaseModel):
     """GET /api/messages/application/{id}: the LATEST page, ascending.
     Pass ?before_id=<oldest_id> for the next older page while
-    has_more is true."""
+    has_more is true. Block fields are relative to the viewer:
+    blocked_by_me = viewer blocked the counterparty (Unblock can
+    clear it); blocked_by_them = counterparty blocked the viewer
+    (Unblock cannot clear it). is_blocked = either."""
     messages: List[MessageOut] = []
     has_more: bool = False
     oldest_id: Optional[int] = None
     next_before_id: Optional[int] = None
+    is_blocked: bool = False
+    blocked_by_me: bool = False
+    blocked_by_them: bool = False
+    other_user_id: Optional[int] = None
+    other_name: Optional[str] = None
+    other_deactivated: bool = False
 
 
 class NotificationOut(BaseModel):
@@ -799,6 +851,12 @@ class AdminUserOut(BaseModel):
     suspension_reason: str = ""
     suspended_at: Optional[datetime] = None
     is_deactivated: bool = False
+    is_primary_admin: bool = False
+    # Login lockout state for the LOCKED badge: is_locked is True only
+    # while locked_until is in the future (set by the admin router;
+    # the model column is lockout_until).
+    is_locked: bool = False
+    locked_until: Optional[datetime] = None
     has_avatar: bool = False
     created_at: datetime
     _created = field_validator("created_at", mode="before")(_none_to_dt)
@@ -814,6 +872,7 @@ class AdminUserOut(BaseModel):
         lambda v: "unverified" if v is None else v)
     _bool_fields = field_validator("is_verified", "is_suspended",
                                    "is_deactivated", "has_avatar",
+                                   "is_primary_admin", "is_locked",
                                    mode="before")(_none_to_bool)
 
     class Config:

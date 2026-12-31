@@ -13,7 +13,7 @@ from ..config import get_settings
 from ..database import get_db
 from ..deps import get_current_user
 from ..models import User
-from ..ratelimit import cooldown_ok, rate_limit
+from ..ratelimit import check_rate_limit, cooldown_ok, rate_limit
 from ..schemas import (ConfirmEmailChange, ForgotPassword, ResetPassword,
                        Token, UserLogin, UserRegister)
 from ..security import (
@@ -163,6 +163,7 @@ def register(data: UserRegister, db: Session = Depends(get_db)):
         verify_token="",
         failed_login_attempts=0,
         token_version=0,
+        is_primary_admin=False,
     )
     db.add(u)
     try:
@@ -299,7 +300,7 @@ def reactivate(data: UserLogin, db: Session = Depends(get_db)):
     return token_json_response(u)
 
 
-@router.get("/verify", dependencies=[Depends(rate_limit("verify-email", 120))])
+@router.get("/verify", dependencies=[Depends(rate_limit("verify-email", 600))])
 def verify(token: str, db: Session = Depends(get_db)):
     if not token or not token.strip():
         raise HTTPException(400, "Invalid or expired verification link")
@@ -329,7 +330,7 @@ def resend_verification(user: User = Depends(get_current_user), db: Session = De
 
 
 @router.post("/confirm-email-change", response_model=Token,
-             dependencies=[Depends(rate_limit("confirm-email-change", 60))])
+             dependencies=[Depends(rate_limit("confirm-email-change", 300))])
 def confirm_email_change(data: ConfirmEmailChange,
                          db: Session = Depends(get_db)):
     """Public: the token (sent to the NEW address) identifies the user.
@@ -413,14 +414,22 @@ def confirm_email_change(data: ConfirmEmailChange,
 
 
 @router.post("/forgot-password",
-             # Campus NAT IP cap; per-email 60s cooldown below is the
-             # anti-bombing guard.
-             dependencies=[Depends(rate_limit("forgot-password", 30))])
+             # Campus NAT: many students share one IP, so the IP cap
+             # is generous (120/hr); the per-email limits below are
+             # the real anti-bombing guard.
+             dependencies=[Depends(rate_limit("forgot-password", 120))])
 def forgot(data: ForgotPassword, db: Session = Depends(get_db)):
-    # Per-email cooldown: repeated requests must not invalidate the
-    # victim's previous reset link or email-bomb them. Response stays
-    # generic either way.
-    if not cooldown_ok(f"forgot:{data.email.lower()}", 60):
+    # Per-email cooldown (60s) + hourly cap (5/hr): repeated requests
+    # must not invalidate the victim's previous reset link or
+    # email-bomb them, even from rotating IPs. Response stays generic
+    # either way (keyed by the submitted address, so no existence
+    # oracle).
+    email_key = data.email.strip().lower()
+    try:
+        check_rate_limit(f"forgot-email:{email_key}", 5)
+    except HTTPException:
+        return {"ok": True, "message": "If the email exists, a reset link has been sent."}
+    if not cooldown_ok(f"forgot:{email_key}", 60):
         return {"ok": True, "message": "If the email exists, a reset link has been sent."}
     u = _user_by_email(db, data.email)
     if u:
@@ -438,7 +447,7 @@ def forgot(data: ForgotPassword, db: Session = Depends(get_db)):
     return {"ok": True, "message": "If the email exists, a reset link has been sent."}
 
 
-@router.post("/reset-password", dependencies=[Depends(rate_limit("reset-password", 60))])
+@router.post("/reset-password", dependencies=[Depends(rate_limit("reset-password", 300))])
 def reset(data: ResetPassword, db: Session = Depends(get_db)):
     check_new_password(data.new_password)
     if not data.token or not data.token.strip():

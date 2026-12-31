@@ -1,4 +1,4 @@
-import { session } from "./store.js";
+import { session, bumpSessionGeneration } from "./store.js";
 import { toast } from "./toast.js";
 
 // Reads the API base URL from window.SHIFTHUB_API_BASE (set in index.html).
@@ -19,7 +19,12 @@ export const tokenStore = {
 
 let authRedirecting = false;
 const AUTH_PATHS = ["/login", "/register", "/forgot", "/reset", "/verify", "/verify-pending", "/confirm-email-change"];
-export function handleApiAuthFailure(status, path, detail) {
+// capturedToken: the token the failing request was SENT with. A stale
+// request (started before logout / user-switch / token rotation) must
+// never clear or mark the CURRENT session — only act when the token
+// is still the stored one. Callers that omit it keep the old behaviour.
+export function handleApiAuthFailure(status, path, detail, capturedToken) {
+  if (capturedToken !== undefined && tokenStore.get() !== capturedToken) return;
   const suspended = status === 403 && /suspended/i.test(String(detail || ""));
   if (status !== 401 && !suspended) return;
   if (/\/api\/auth\/(login|register|forgot-password|reset-password|verify)/.test(path)) return;
@@ -39,6 +44,7 @@ export function handleApiAuthFailure(status, path, detail) {
   const onAuthPage = AUTH_PATHS.includes(currentPath);
   if (!tokenStore.get() && !session.user) return;
   tokenStore.clear();
+  bumpSessionGeneration();
   session.user = null;
   session.token = "";
   if (!authRedirecting) {
@@ -85,10 +91,8 @@ async function fetchWithTimeout(url, options, timeoutMs, readBody) {
 async function request(path, { method = "GET", body, formData, auth = true, timeoutMs, returnHeaders = false } = {}) {
   const headers = {};
   if (!formData) headers["Content-Type"] = "application/json";
-  if (auth) {
-    const t = tokenStore.get();
-    if (t) headers["Authorization"] = `Bearer ${t}`;
-  }
+  const capturedToken = auth ? tokenStore.get() : "";
+  if (auth && capturedToken) headers["Authorization"] = `Bearer ${capturedToken}`;
 
   // Ensure path always starts with a single slash
   const cleanPath = path.startsWith("/") ? path : `/${path}`;
@@ -110,7 +114,7 @@ async function request(path, { method = "GET", body, formData, auth = true, time
   if (!res.ok) {
     const msg = prettifyDetail(data && (data.detail || data.message))
       || `Request failed (${res.status})`;
-    if (auth) handleApiAuthFailure(res.status, cleanPath, msg);
+    if (auth) handleApiAuthFailure(res.status, cleanPath, msg, capturedToken);
     const err = new Error(msg);
     err.status = res.status; // callers distinguish 401/403 from network/5xx
     throw err;
@@ -122,8 +126,8 @@ async function request(path, { method = "GET", body, formData, auth = true, time
 
 async function requestBlob(path) {
   const headers = {};
-  const t = tokenStore.get();
-  if (t) headers["Authorization"] = `Bearer ${t}`;
+  const capturedToken = tokenStore.get();
+  if (capturedToken) headers["Authorization"] = `Bearer ${capturedToken}`;
   const cleanPath = path.startsWith("/") ? path : `/${path}`;
   const { res, blob, detail } = await fetchWithTimeout(BASE + cleanPath, { headers }, 60000,
     async (r) => {
@@ -135,7 +139,7 @@ async function requestBlob(path) {
       return { res: r, blob: await r.blob(), detail: "" };
     });
   if (!res.ok) {
-    handleApiAuthFailure(res.status, cleanPath, detail);
+    handleApiAuthFailure(res.status, cleanPath, detail, capturedToken);
     const err = new Error(detail || `Request failed (${res.status})`);
     err.status = res.status;
     throw err;

@@ -74,6 +74,11 @@ class User(Base):
     # hidden, applications paused, login returns is_deactivated=true
     # with a limited token until POST /api/auth/reactivate.
     is_deactivated = Column(Boolean, default=False)
+    # Primary admin = the account seeded from the Render env vars.
+    # Only the primary admin may demote panel-created admins.
+    # Panel-created admins always have this False. (Column added to
+    # existing DBs by the startup migration in main.py.)
+    is_primary_admin = Column(Boolean, default=False)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     jobs = relationship("Job", back_populates="employer", cascade="all,delete")
@@ -371,6 +376,67 @@ class BlockedUser(Base):
 
     blocker = relationship("User", foreign_keys=[blocker_id])
     blocked = relationship("User", foreign_keys=[blocked_id])
+
+
+class JobView(Base):
+    """One counted detail-page view per viewer identity per job per
+    day (viewer_key = "user:<id>" when signed in, else "ip:<addr>").
+    The unique constraint is the dedupe; Job.views_count is only
+    incremented when a row is actually inserted. Owner/admin views
+    never create a row. New table: create_all() creates it; the
+    migration slice should also add it to main.py's table inventory.
+    FKs cascade so job/account deletion is never blocked by views."""
+    __tablename__ = "job_views"
+    __table_args__ = (
+        UniqueConstraint("job_id", "viewer_key", "view_date",
+                         name="uq_job_views_job_viewer_day"),
+        Index("ix_job_views_job_id", "job_id"),
+        Index("ix_job_views_view_date", "view_date"),
+    )
+    id = Column(Integer, primary_key=True)
+    job_id = Column(Integer, ForeignKey("jobs.id", ondelete="CASCADE"),
+                    nullable=False)
+    viewer_key = Column(String(80), nullable=False)
+    view_date = Column(Date, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class PendingAiAction(Base):
+    """One AI-assistant action proposal awaiting the user's explicit
+    confirmation (apply to a job / post a job). Server-side only: the
+    payload is what confirm will execute, bound to the proposing user,
+    single-use (status pending -> consumed/cancelled via a conditional
+    UPDATE) and short-lived (expires_at, 10 minutes). The id is an
+    unguessable uuid string, also reused as the job-create
+    client_request_id for idempotency. New table: create_all() creates
+    it on startup; no column migration needed."""
+    __tablename__ = "pending_ai_actions"
+    __table_args__ = (
+        Index("ix_pending_ai_actions_user_status", "user_id", "status"),
+    )
+    id = Column(String(36), primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"),
+                     nullable=False)
+    type = Column(String(20), nullable=False)  # apply_job / post_job
+    payload = Column(JSON, default=dict)
+    summary = Column(Text, default="")
+    details = Column(JSON, default=dict)
+    status = Column(String(20), default="pending")  # pending/consumed/cancelled
+    expires_at = Column(DateTime, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+def block_state(db, viewer_id, other_id):
+    """(blocked_by_me, blocked_by_them) for viewer vs other, one query."""
+    if not viewer_id or not other_id or viewer_id == other_id:
+        return (False, False)
+    rows = db.query(BlockedUser.blocker_id).filter(
+        ((BlockedUser.blocker_id == viewer_id)
+         & (BlockedUser.blocked_id == other_id))
+        | ((BlockedUser.blocker_id == other_id)
+           & (BlockedUser.blocked_id == viewer_id))).all()
+    blockers = {r[0] for r in rows}
+    return (viewer_id in blockers, other_id in blockers)
 
 
 def is_blocked(db, blocker_id, blocked_id) -> bool:

@@ -3,10 +3,21 @@ import { normalizePage } from "../core/format.js";
 import { Application } from "../models/application.model.js";
 
 export const employerVM = {
-  async applicants(jobId, limit = 20, offset = 0) {
-    const data = await api.get(`/api/applications/job/${jobId}?limit=${limit}&offset=${offset}`);
+  async applicants(jobId, limit = 20, offset = 0, { q = "", status = "" } = {}) {
+    const params = new URLSearchParams({ limit, offset });
+    if (q) params.set("q", q);
+    if (status) params.set("status", status);
+    const data = await api.get(`/api/applications/job/${jobId}?${params}`);
     const page = normalizePage(data, { keys: ["applications"], limit, offset });
     return { apps: page.rows.map(Application.from), total: page.total, hasMore: page.hasMore };
+  },
+  // One bulk call for the whole selection (not a parallel PATCH loop).
+  // Sends both `action` (current contract) and `status` (older field
+  // name) so either backend shape accepts it; returns the raw payload
+  // ({acted|updated: [ids], skipped: [{id, reason}]}).
+  async bulkStatus(jobId, applicationIds, status) {
+    return api.post(`/api/applications/job/${jobId}/bulk-status`,
+      { application_ids: applicationIds, action: status, status });
   },
   async setStatus(appId, status) {
     await api.patch(`/api/applications/${appId}/status?status=${status}`, {});
@@ -68,7 +79,7 @@ export const employerVM = {
     if (!res.ok) {
       // Route 401/suspended through the api layer's session-expired /
       // limited-access flow instead of surfacing a raw export error.
-      handleApiAuthFailure(res.status, `/api/jobs/${jobId}/applicants.csv`, detail);
+      handleApiAuthFailure(res.status, `/api/jobs/${jobId}/applicants.csv`, detail, token);
       const err = new Error(detail || `Export failed (${res.status})`);
       err.status = res.status;
       throw err;

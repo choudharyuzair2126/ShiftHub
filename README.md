@@ -1,4 +1,4 @@
-# ShiftHub — Updated 31 December 2026 (FINAL v23)
+# ShiftHub — Updated 31 December 2026 (FINAL v24)
 Verification system + Admin Panel + all bug fixes + admin creation via
 environment variables (no Render shell needed). If this line is at the top,
 you have the latest code.
@@ -51,7 +51,7 @@ and open **Admin Panel** from the top menu. Existing databases gain the new
 columns/tables automatically on startup.
 
 ## Security / bug-fix notes (backend audit)
-- Production refuses to start without a strong `SECRET_KEY` (Render generates one via `render.yaml`).
+- Production refuses to start without a strong `SECRET_KEY` (Render generates one via `render.yaml`); all-whitespace, whitespace-padded, repeated-character, or under-16-non-space-character secrets are refused too. `GET /health` reports honest config booleans (database type/tables, secret strength, email/Cloudinary/AI configured) plus warnings in every environment — `config_ok` is false until they all pass; secret values are never shown.
 - Resumes and verification files are private Cloudinary assets (authenticated delivery, unguessable ids); API responses contain short-lived signed URLs only.
 - Verify/reset tokens are stored hashed; verify links expire in 24h, reset links in 30 min; password reset revokes existing JWTs.
 - Rate limits: AI chat 20/hr/IP, register 10/hr, forgot/resend 5/hr, job draft 20/hr/user, recommendations 30/hr/user.
@@ -63,7 +63,10 @@ columns/tables automatically on startup.
 `ADMIN_NAME` in the Render dashboard under Environment, deploy/restart once,
 and the admin account is created automatically on startup. Log in, then
 **remove `ADMIN_PASSWORD`** from the environment — while it stays set, every
-restart resets the admin password to that value.
+restart resets the admin password to that value. This env-seeded account is
+the **primary admin** (`users.is_primary_admin`, exactly one — seeding a
+different `ADMIN_EMAIL` moves the flag); admins created in the panel or via
+`scripts/create_admin.py` are never primary.
 
 - Resumes are served only through authenticated endpoints: an employer can open a resume only for students who applied to their own jobs; no storage link is ever sent to the browser.
 - Second audit fixes: verified badge is removed if name/company changes after verification; rate limits key on the real client IP behind Render's proxy (`--forwarded-allow-ips='*'`) with per-user limits on resume/verification/job/message endpoints and a login limit; verification requests stay non-actionable (`uploading`) until files are stored; admin approve/reject is one transaction; uploads/AI parsing run off the event loop; resume extraction is capped (20 pages / 50k chars / DOCX uncompressed size, real-DOCX sniffing); admin seeding revokes old sessions/links; the public `/uploads` mount is removed (legacy local resumes are served only via the guarded endpoint); passwords need 8+ characters; forgot-password has a per-email cooldown and reset tokens are single-use; auto-shortlist never demotes; `/docs` is disabled outside development; secret-key guard fails closed unless `APP_ENV=development`; CORS never falls back to `*`.

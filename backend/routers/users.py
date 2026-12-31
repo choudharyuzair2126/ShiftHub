@@ -1,10 +1,11 @@
 import hashlib
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
@@ -16,7 +17,8 @@ from ..config import get_settings
 from ..database import get_db
 from ..deps import get_current_user
 from ..models import (Application, BlockedUser, ContactMessage, Job,
-                      Notification, SavedJob, User, VerificationRequest)
+                      JobView, Message, Notification, PendingAiAction,
+                      SavedJob, User, VerificationRequest)
 from sqlalchemy import update as sa_update
 from ..services import verification_storage as _vstorage
 from ..cities import validate_city
@@ -100,6 +102,8 @@ def me(u: User = Depends(get_current_user)):
     # the flag is present even for legacy NULL rows.
     payload = user_out(u).model_dump()
     payload["is_deactivated"] = bool(getattr(u, "is_deactivated", False))
+    payload["is_primary_admin"] = bool(
+        getattr(u, "is_primary_admin", False))
     return JSONResponse(content=jsonable_encoder(payload))
 
 
@@ -317,6 +321,21 @@ def resend_email_change(u: User = Depends(get_current_user),
     pending = (u.pending_email or "").strip().lower()
     if not pending:
         raise HTTPException(400, "No pending email change to resend")
+    # Recheck before sending: never mail a link that is already dead.
+    # An expired pending change must be requested again (410), and an
+    # address taken since the request is a clear 409 — in both cases
+    # no email is sent and the pending state is left for cancel/retry.
+    expires = u.email_change_expires
+    if expires is not None and expires.tzinfo is None:
+        expires = expires.replace(tzinfo=timezone.utc)
+    if expires is None or expires < datetime.now(timezone.utc):
+        raise HTTPException(
+            410, "This email-change request has expired. Please "
+                 "request the email change again.")
+    if _email_taken(db, pending, u.id):
+        raise HTTPException(
+            409, "That email is already in use. Please cancel this "
+                 "change and request a different address.")
     token = new_token()
     claimed = db.execute(
         sa_update(User)
@@ -360,7 +379,7 @@ def delete_my_account(data: DeleteAccountRequest,
     if u.role == "admin":
         raise HTTPException(
             403, "Admin accounts cannot be deleted from here. "
-                 "Another admin must remove admin access first.")
+                 "The primary admin must remove admin access first.")
     if not verify_password(data.password, u.password_hash):
         raise HTTPException(400, "Password is incorrect")
     try:
@@ -658,6 +677,53 @@ def deactivate_account(data: DeactivateRequest,
                     "message": "Your account is already deactivated."}
         raise HTTPException(
             409, "Your account changed meanwhile. Please log in again.")
+    # Tell active counterparties the account paused (deduped, one
+    # notification per person): employers holding this student's
+    # active applications, and applicants on this employer's jobs.
+    # Employer deactivating: applicants with a scheduled interview
+    # are excluded here — the interview cleanup below already
+    # notifies those students specifically. (It never notifies
+    # employers, so a deactivating student's employers always get
+    # this notice.)
+    _active = ("pending", "shortlisted", "hired")
+    _interview_holders = set()
+    _counterparties = {}  # user_id -> job title (first seen)
+    if u.role == "student":
+        for app, job in (db.query(Application, Job)
+                         .join(Job, Application.job_id == Job.id)
+                         .filter(Application.student_id == u.id,
+                                 Application.status.in_(_active))
+                         .all()):
+            _counterparties.setdefault(job.employer_id, job.title)
+        _note = ("{name} has deactivated their ShiftHub account, so "
+                 "their application for '{title}' is paused. They "
+                 "may reactivate later.")
+    else:
+        for app, job in (db.query(Application, Job)
+                         .join(Job, Application.job_id == Job.id)
+                         .filter(Job.employer_id == u.id,
+                                 Application.status.in_(_active))
+                         .all()):
+            if (app.interview_at is not None
+                    and app.status in ("pending", "shortlisted")):
+                _interview_holders.add(app.student_id)
+            _counterparties.setdefault(app.student_id, job.title)
+        _note = ("The employer for '{title}' has deactivated their "
+                 "ShiftHub account, so this job and your application "
+                 "are paused. They may reactivate later.")
+    for _uid, _title in _counterparties.items():
+        if _uid == u.id or _uid in _interview_holders:
+            continue
+        db.add(Notification(
+            user_id=_uid, type="account",
+            title="Account deactivated",
+            content=_note.format(name=u.full_name, title=_title)))
+    # A pending AI-action proposal must not execute after a quick
+    # deactivate/reactivate cycle.
+    db.query(PendingAiAction).filter(
+        PendingAiAction.user_id == u.id,
+        PendingAiAction.status == "pending").update(
+            {"status": "cancelled"}, synchronize_session=False)
     # Paused account: stranded interviews cleared + students told,
     # in this same transaction (mirrors admin suspension).
     from ..services.interview_cleanup import clear_interviews_for_user
@@ -714,94 +780,175 @@ def reactivate_my_account(data: ReactivateRequest,
 def export_my_data(u: User = Depends(get_current_user),
                    db: Session = Depends(get_db)):
     """Downloadable JSON of everything ShiftHub holds about the
-    signed-in user: profile, applications (+timeline), own jobs,
-    saved jobs, notifications, verification requests (status only —
-    no file storage keys), contact messages, blocked users. Password
-    hashes, tokens and storage paths are never included."""
-    cap = 1000
+    signed-in user: profile, applications (+timeline, interview
+    location/response), own jobs, saved jobs, notifications,
+    verification requests (status only — no file storage keys),
+    contact messages (+admin replies), chat messages sent/received,
+    blocked users. Password hashes, tokens and storage paths are
+    never included. Suspended/deactivated users may still export
+    (allowlisted in deps). Every section is capped in SQL
+    (LIMIT cap+1), never loaded unbounded then trimmed.
 
-    def capped(rows):
+    Other people's email addresses are redacted from free text
+    (contact messages/replies, chat, notifications, cover notes):
+    the export is the user's data, not a directory of third-party
+    addresses — including addresses embedded by older report rows."""
+    cap = 1000
+    _email_re = re.compile(
+        r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+    own_emails = {(u.email or "").strip().lower(),
+                  (u.pending_email or "").strip().lower()} - {""}
+
+    def redact(text):
+        if not text:
+            return text
+        return _email_re.sub(
+            lambda m: (m.group(0) if m.group(0).lower() in own_emails
+                       else "[redacted email]"),
+            str(text))
+
+    def capped(query):
+        """(rows, truncated) with the cap applied in SQL."""
+        rows = query.limit(cap + 1).all()
         return rows[:cap], len(rows) > cap
 
+    app_rows, applications_truncated = capped(
+        db.query(Application)
+        .filter(Application.student_id == u.id)
+        .order_by(Application.created_at, Application.id))
     applications = []
-    for app in (db.query(Application)
-                .filter(Application.student_id == u.id)
-                .order_by(Application.created_at, Application.id).all()):
+    for app in app_rows:
         job = db.get(Job, app.job_id)
         applications.append({
             "id": app.id, "job_id": app.job_id,
             "job_title": job.title if job else None,
-            "status": app.status, "cover_note": app.cover_note,
+            "status": app.status, "cover_note": redact(app.cover_note),
             "match_score": app.match_score,
             "interview_at": app.interview_at,
-            "interview_note": app.interview_note,
+            "interview_note": redact(app.interview_note),
+            "interview_location": redact(
+                getattr(app, "interview_location", "") or ""),
+            "interview_response": getattr(app, "interview_response", None),
             "created_at": app.created_at,
-            "timeline": app.timeline,
+            "timeline": [{**e, "note": redact(e.get("note"))}
+                         if isinstance(e, dict) else e
+                         for e in app.timeline],
         })
-    applications, applications_truncated = capped(applications)
 
+    job_rows, jobs_truncated = capped(
+        db.query(Job).filter(Job.employer_id == u.id)
+        .order_by(Job.created_at, Job.id))
     jobs = [{
-        "id": j.id, "title": j.title, "description": j.description,
+        "id": j.id, "title": j.title, "description": redact(j.description),
         "category": j.category, "city": j.city, "address": j.address,
         "pay": j.pay, "job_type": j.job_type,
         "required_skills": j.required_skills, "shift": j.shift,
         "is_active": j.is_active,
         "moderation_status": j.moderation_status,
-        "rejection_reason": j.rejection_reason,
+        "rejection_reason": redact(j.rejection_reason),
         "deadline": j.deadline, "created_at": j.created_at,
-    } for j in (db.query(Job).filter(Job.employer_id == u.id)
-                .order_by(Job.created_at, Job.id).all())]
-    jobs, jobs_truncated = capped(jobs)
+    } for j in job_rows]
 
+    saved_rows, saved_truncated = capped(
+        db.query(SavedJob).filter(SavedJob.user_id == u.id)
+        .order_by(SavedJob.created_at, SavedJob.id))
     saved = []
-    for row in (db.query(SavedJob).filter(SavedJob.user_id == u.id)
-                .order_by(SavedJob.created_at, SavedJob.id).all()):
+    for row in saved_rows:
         job = db.get(Job, row.job_id)
         saved.append({"job_id": row.job_id,
                       "job_title": job.title if job else None,
                       "saved_at": row.created_at})
-    saved, saved_truncated = capped(saved)
 
+    notif_rows, notifications_truncated = capped(
+        db.query(Notification)
+        .filter(Notification.user_id == u.id)
+        .order_by(Notification.created_at, Notification.id))
     notifications = [{
-        "id": n.id, "type": n.type, "title": n.title,
-        "content": n.content, "is_read": bool(n.is_read),
+        "id": n.id, "type": n.type, "title": redact(n.title),
+        "content": redact(n.content), "is_read": bool(n.is_read),
         "application_id": n.application_id, "created_at": n.created_at,
-    } for n in (db.query(Notification)
-                .filter(Notification.user_id == u.id)
-                .order_by(Notification.created_at, Notification.id).all())]
-    notifications, notifications_truncated = capped(notifications)
+    } for n in notif_rows]
 
+    verif_rows, verification_truncated = capped(
+        db.query(VerificationRequest)
+        .filter(VerificationRequest.user_id == u.id)
+        .order_by(VerificationRequest.created_at,
+                  VerificationRequest.id))
     verification = [{
         "id": r.id, "role": r.role, "organization": r.organization,
         "business_type": r.business_type, "address": r.address,
         "registration_number": r.registration_number,
         "document_type": r.document_type, "status": r.status,
-        "rejection_reason": r.rejection_reason,
+        "rejection_reason": redact(r.rejection_reason),
         "created_at": r.created_at, "reviewed_at": r.reviewed_at,
         "files_count": len(r.files),
-    } for r in (db.query(VerificationRequest)
-                .filter(VerificationRequest.user_id == u.id)
-                .order_by(VerificationRequest.created_at,
-                          VerificationRequest.id).all())]
+    } for r in verif_rows]
 
+    contact_rows, contact_truncated = capped(
+        db.query(ContactMessage)
+        .filter(ContactMessage.user_id == u.id)
+        .order_by(ContactMessage.created_at, ContactMessage.id))
     contact = [{
-        "id": m.id, "subject": m.subject, "message": m.message,
+        "id": m.id, "subject": m.subject,
+        "message": redact(m.message),
+        "is_read": bool(m.is_read),
+        "reply_text": redact(getattr(m, "reply_text", "") or ""),
+        "replied_at": getattr(m, "replied_at", None),
         "created_at": m.created_at,
-    } for m in (db.query(ContactMessage)
-                .filter(ContactMessage.user_id == u.id)
-                .order_by(ContactMessage.created_at,
-                          ContactMessage.id).all())]
-    contact, contact_truncated = capped(contact)
+    } for m in contact_rows]
 
+    # Chat: messages on applications the user is party to (as the
+    # student, or as the employer who owns the job), sent + received.
+    # Counterparties are identified by user id only — no emails.
+    chat_rows, chat_truncated = capped(
+        db.query(Message)
+        .join(Application, Message.application_id == Application.id)
+        .join(Job, Application.job_id == Job.id)
+        .filter(or_(Application.student_id == u.id,
+                    Job.employer_id == u.id))
+        .order_by(Message.created_at, Message.id))
+    chat = [{
+        "id": m.id, "application_id": m.application_id,
+        "sender_id": m.sender_id,
+        "direction": "sent" if m.sender_id == u.id else "received",
+        # Deleted messages stay deleted in the export too (legacy
+        # rows may carry is_deleted with the original body intact).
+        "content": ("Message deleted"
+                    if getattr(m, "is_deleted", False)
+                    else redact(m.content)),
+        "is_read": bool(m.is_read),
+        "is_deleted": bool(getattr(m, "is_deleted", False)),
+        "created_at": m.created_at,
+    } for m in chat_rows]
+
+    blocked_rows, blocked_truncated = capped(
+        db.query(BlockedUser)
+        .filter(BlockedUser.blocker_id == u.id)
+        .order_by(BlockedUser.created_at, BlockedUser.id))
     blocked = []
-    for row in (db.query(BlockedUser)
-                .filter(BlockedUser.blocker_id == u.id)
-                .order_by(BlockedUser.created_at, BlockedUser.id).all()):
+    for row in blocked_rows:
         target = db.get(User, row.blocked_id)
         blocked.append({
             "user_id": row.blocked_id,
             "full_name": target.full_name if target else None,
             "blocked_at": row.created_at})
+
+    ai_rows, ai_truncated = capped(
+        db.query(PendingAiAction)
+        .filter(PendingAiAction.user_id == u.id)
+        .order_by(PendingAiAction.created_at, PendingAiAction.id))
+    ai_actions = [{
+        "id": r.id, "type": r.type, "summary": redact(r.summary),
+        "status": r.status, "expires_at": r.expires_at,
+        "created_at": r.created_at,
+    } for r in ai_rows]
+
+    view_rows, views_truncated = capped(
+        db.query(JobView)
+        .filter(JobView.viewer_key == f"user:{u.id}")
+        .order_by(JobView.view_date, JobView.id))
+    job_views = [{"job_id": r.job_id, "view_date": r.view_date}
+                 for r in view_rows]
 
     payload = {
         "exported_at": datetime.now(timezone.utc),
@@ -815,6 +962,8 @@ def export_my_data(u: User = Depends(get_current_user),
             "verification_status": u.verification_status,
             "is_suspended": bool(u.is_suspended),
             "is_deactivated": bool(getattr(u, "is_deactivated", False)),
+            "is_primary_admin": bool(
+                getattr(u, "is_primary_admin", False)),
             "pending_email": u.pending_email or "",
             "has_resume": bool(u.resume_path),
             "has_avatar": bool(getattr(u, "has_avatar", False)),
@@ -828,14 +977,26 @@ def export_my_data(u: User = Depends(get_current_user),
         "notifications": notifications,
         "notifications_truncated": notifications_truncated,
         "verification_requests": verification,
+        "verification_requests_truncated": verification_truncated,
         "contact_messages": contact,
         "contact_messages_truncated": contact_truncated,
+        "chat_messages": chat,
+        "chat_messages_truncated": chat_truncated,
         "blocked_users": blocked,
+        "blocked_users_truncated": blocked_truncated,
+        "ai_actions": ai_actions,
+        "ai_actions_truncated": ai_truncated,
+        "job_views": job_views,
+        "job_views_truncated": views_truncated,
     }
     return JSONResponse(
         content=jsonable_encoder(payload),
-        headers={"Content-Disposition":
-                 'attachment; filename="shifthub-export.json"'})
+        headers={
+            "Content-Disposition":
+                'attachment; filename="shifthub-export.json"',
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        })
 
 
 # ---------------------------------------------------------------------------
@@ -908,8 +1069,19 @@ def unblock_user(user_id: int, u: User = Depends(get_current_user),
 
 class ReportUserRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    # Reason minimum is 10 characters after trimming (frontend
+    # validates the same); padding must not satisfy it.
     reason: str = Field(min_length=10, max_length=2000)
     category: str = Field(default="", max_length=60)
+
+    @field_validator("reason")
+    @classmethod
+    def _reason_trimmed(cls, v):
+        v = (v or "").strip()
+        if len(v) < 10:
+            raise ValueError(
+                "Please give a reason of at least 10 characters")
+        return v
 
 
 @router.post("/{user_id}/report",
@@ -919,15 +1091,42 @@ def report_user(user_id: int, data: ReportUserRequest,
                 u: User = Depends(get_current_user),
                 db: Session = Depends(get_db)):
     """Report a user: lands in the admin Contact Messages queue with
-    subject 'Report user' and notifies every admin."""
+    subject 'Report user' and notifies every admin (except a reported
+    admin). Reporting an admin is allowed.
+
+    Privacy / anti-oracle rules:
+    - The stored message carries the target's user ID ONLY — never
+      their email, name or role (admins look the ID up in the panel;
+      the reporter's own export must not leak the target's email).
+    - Nonexistent target returns the SAME 200 response as a real
+      report (and creates no row), so the endpoint cannot be used to
+      probe which user IDs exist. Self-report is still a clear 400
+      (the reporter knows their own ID).
+    - Duplicate dedupe: the same reporter reporting the same target
+      again within 24h while the first report is still unread gets
+      the same response with no duplicate row/notification."""
     if user_id == u.id:
         raise HTTPException(400, "You cannot report yourself")
+    response = {"ok": True,
+                "message": "Thanks — your report has been sent to the "
+                           "ShiftHub team."}
     target = db.get(User, user_id)
     if target is None:
-        raise HTTPException(404, "User not found")
+        return response  # indistinguishable; no row created
+    marker = f"Reported user #{target.id}."
+    since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=24)
+    duplicate = (db.query(ContactMessage.id)
+                 .filter(ContactMessage.user_id == u.id,
+                         ContactMessage.subject == "Report user",
+                         ContactMessage.message.like(marker + "%"),
+                         or_(ContactMessage.is_read == False,  # noqa: E712
+                             ContactMessage.is_read.is_(None)),
+                         ContactMessage.created_at >= since)
+                 .first())
+    if duplicate is not None:
+        return response
     category = clean_header_value(data.category, 60)
-    message = (f"Reported user #{target.id} ({target.full_name}, "
-               f"{target.role}, {target.email}).")
+    message = marker
     if category:
         message += f" Category: {category}."
     message += f" Reason: {data.reason.strip()}"
@@ -941,14 +1140,11 @@ def report_user(user_id: int, data: ReportUserRequest,
             continue  # reported admin does not get the heads-up
         db.add(Notification(
             user_id=admin.id, type="admin", title="User reported",
-            content=(f"{u.full_name} reported {target.full_name} "
-                     f"(#{target.id}). Read it in Admin Panel → "
+            content=(f"A user report about account #{target.id} was "
+                     "submitted. Read it in Admin Panel → "
                      "Contact Messages.")))
     db.commit()
-    db.refresh(msg)
-    return {"ok": True, "id": msg.id,
-            "message": "Thanks — your report has been sent to the "
-                       "ShiftHub team."}
+    return response
 
 
 # ---------------------------------------------------------------------------

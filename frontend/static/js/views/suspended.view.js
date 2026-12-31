@@ -1,5 +1,5 @@
 import { api } from "../core/api.js";
-import { session } from "../core/store.js";
+import { session, captureSession, isSessionCurrent } from "../core/store.js";
 import { toast } from "../core/toast.js";
 import { verificationCardHTML, bindVerificationCard } from "./verification.view.js";
 import { dangerZoneHTML, bindDangerZone, securitySectionHTML, bindSecuritySection } from "./account-sections.view.js";
@@ -96,13 +96,15 @@ export function bindSuspended() {
     form.dataset.submitting = "1";
     const btn = form.querySelector("[data-appeal-submit]");
     if (btn) { btn.disabled = true; btn.textContent = "Sending…"; }
+    const cap = captureSession();
     try {
       await api.post("/api/users/me/appeal", { message });
+      if (!isSessionCurrent(cap)) return;
       toast.success("Appeal sent — the admin will review it.");
       form.reset();
       if (count) count.textContent = "0";
     } catch (err) {
-      toast.error(err.message || "Could not send your appeal");
+      if (isSessionCurrent(cap)) toast.error(err.message || "Could not send your appeal");
     } finally {
       form.dataset.submitting = "";
       if (btn) { btn.disabled = false; btn.textContent = "Send appeal"; }

@@ -28,6 +28,8 @@ _SUSPENDED_ALLOWED = {
     ("POST", "/api/users/me/logout-everywhere"),
     ("POST", "/api/users/me/change-email/cancel"),
     ("POST", "/api/users/me/reactivate"),
+    # Own-data export stays available while suspended/deactivated.
+    ("GET", "/api/users/me/export"),
     ("GET", "/api/verification/me"),
     ("POST", "/api/verification/submit"),
     ("POST", "/api/verification/cancel"),
@@ -51,6 +53,7 @@ _DEACTIVATED_ALLOWED = {
     ("POST", "/api/users/me/logout-everywhere"),
     ("POST", "/api/users/me/change-email/cancel"),
     ("POST", "/api/users/me/appeal"),
+    ("GET", "/api/users/me/export"),
     ("GET", "/api/verification/me"),
     ("POST", "/api/contact"),
     ("POST", "/api/auth/resend-verification"),

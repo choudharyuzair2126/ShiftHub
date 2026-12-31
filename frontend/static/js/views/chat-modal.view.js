@@ -12,7 +12,24 @@ import { normalizePage, formatTime } from "../core/format.js";
 let pollInterval = null;
 let chatGeneration = 0; // bumped on open/close so stale async work dies
 let fetchSeq = 0; // overlapping polls: only the newest response may render
-let state = null; // {appId, messages:[], hasMoreOlder, loadingOlder, otherUserId, blocked, lastSig}
+let state = null; // {appId, messages, otherUserId, blockedByMe, blockedByThem, blockedUnknown, ...}
+const isBlocked = () => !!(state && (state.blockedByMe || state.blockedByThem || state.blockedUnknown));
+// Direction matters: only blocked_by_me can be undone here. A bare
+// is_blocked with no direction is "unknown" — never offer Unblock
+// for a block that may be theirs.
+function applyBlockedFields(src) {
+  if (!state || !src || typeof src !== "object") return;
+  const byMe = src.blocked_by_me ?? src.is_blocked_by_me;
+  const byThem = src.blocked_by_them ?? src.is_blocked_by_them;
+  if (typeof byMe === "boolean" || typeof byThem === "boolean") {
+    state.blockedByMe = !!byMe;
+    state.blockedByThem = !!byThem;
+    state.blockedUnknown = false;
+    state.directionKnown = true;
+  } else if (src.is_blocked || src.blocked) {
+    if (!state.directionKnown) state.blockedUnknown = true;
+  }
+}
 
 function stopPolling() {
   if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
@@ -23,14 +40,18 @@ function isChatActive(gen, appId) {
     && document.getElementById("chat-messages");
 }
 
-export async function openChatModal(appId, otherPersonName = null, jobTitle = null, otherUserId = null) {
+export async function openChatModal(appId, otherPersonName = null, jobTitle = null, otherUserId = null, blockedHint = null) {
   stopPolling();
   const gen = ++chatGeneration;
   const cap = captureSession();
   state = {
     appId: Number(appId), messages: [], hasMoreOlder: false,
     loadingOlder: false, otherUserId: otherUserId ? Number(otherUserId) : null,
-    blocked: false, lastSig: "", lastReadThroughId: 0, cap,
+    blockedByMe: !!blockedHint?.blockedByMe, blockedByThem: !!blockedHint?.blockedByThem,
+    blockedUnknown: !!blockedHint?.blockedUnknown,
+    directionKnown: !!(blockedHint && (blockedHint.blockedByMe || blockedHint.blockedByThem
+      || blockedHint.directionKnown)),
+    lastSig: "", lastReadThroughId: 0, cap,
   };
   const root = document.getElementById("modal-root");
   root.innerHTML = `
@@ -45,7 +66,7 @@ export async function openChatModal(appId, otherPersonName = null, jobTitle = nu
   });
 
   // Always learn the other party's id (block/report) when unknown.
-  if (!otherPersonName || !jobTitle || !state.otherUserId) {
+  if (!otherPersonName || !jobTitle || !state.otherUserId || !state.directionKnown) {
     try {
       const appData = await api.get(`/api/applications/${encodeURIComponent(appId)}`);
       const isMeStudent = session.user?.role === "student";
@@ -53,7 +74,7 @@ export async function openChatModal(appId, otherPersonName = null, jobTitle = nu
       jobTitle = jobTitle || appData.job_title;
       state.otherUserId = state.otherUserId
         || Number(isMeStudent ? (appData.employer_id ?? appData.job_employer_id) : appData.student_id) || null;
-      if (appData.is_blocked || appData.blocked) state.blocked = true;
+      applyBlockedFields(appData);
     } catch (e) {
       otherPersonName = otherPersonName || "Chat";
       jobTitle = jobTitle || "Job Application";
@@ -69,19 +90,19 @@ export async function openChatModal(appId, otherPersonName = null, jobTitle = nu
             <h3 style="margin:0;font-size:1.1rem">${escape(otherPersonName || "Chat")}</h3>
             <div class="text-xs text-muted">Re: ${escape(jobTitle || "Job")}</div>
             <div class="flex gap-2 mt-1" style="flex-wrap:wrap">
-              <button class="btn btn--ghost btn--sm" data-chat-block ${state.otherUserId ? "" : "disabled"}>${state.blocked ? "Unblock user" : "🚫 Block"}</button>
+              <button class="btn btn--ghost btn--sm" data-chat-block ${state.otherUserId ? "" : "disabled"}>${blockButtonLabel()}</button>
               <button class="btn btn--ghost btn--sm" data-chat-report ${state.otherUserId ? "" : "disabled"}>🚩 Report</button>
             </div>
           </div>
           <button class="btn btn--icon btn--ghost" data-close>✕</button>
         </div>
-        <div data-chat-blocked-banner>${state.blocked ? blockedBannerHTML() : ""}</div>
+        <div data-chat-blocked-banner>${isBlocked() ? blockedBannerHTML() : ""}</div>
         <div id="chat-messages" style="flex:1;overflow-y:auto;padding:1rem;display:flex;flex-direction:column;gap:.75rem;background:var(--c-bg-soft)">
           <div class="text-center text-muted text-sm mt-4">Loading…</div>
         </div>
         <form id="chat-form" style="padding:1rem;border-top:1px solid var(--c-border);display:flex;gap:.5rem;background:var(--c-surface)">
-          <input class="input" id="chat-input" placeholder="Type a message…" autocomplete="off" maxlength="2000" required ${state.blocked ? "disabled" : ""} />
-          <button class="btn btn--primary" type="submit" id="chat-send-btn" ${state.blocked ? "disabled" : ""}>Send</button>
+          <input class="input" id="chat-input" placeholder="Type a message…" autocomplete="off" maxlength="2000" required ${isBlocked() ? "disabled" : ""} />
+          <button class="btn btn--primary" type="submit" id="chat-send-btn" ${isBlocked() ? "disabled" : ""}>Send</button>
         </form>
       </div>
     </div>`;
@@ -89,6 +110,7 @@ export async function openChatModal(appId, otherPersonName = null, jobTitle = nu
   root.querySelectorAll("[data-close]").forEach(el => el.addEventListener("click", closeChatModal));
   root.querySelector("[data-modal]").addEventListener("click", e => e.stopPropagation());
   bindHeaderActions(gen, otherPersonName);
+  paintBlocked();
 
   fetchMessages(appId, true, gen);
   stopPolling();
@@ -101,7 +123,7 @@ export async function openChatModal(appId, otherPersonName = null, jobTitle = nu
   let isSending = false;
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (isSending || state.blocked) return;
+    if (isSending || isBlocked()) return;
     const input = document.getElementById("chat-input");
     const btn = document.getElementById("chat-send-btn");
     const content = input.value.trim();
@@ -114,28 +136,48 @@ export async function openChatModal(appId, otherPersonName = null, jobTitle = nu
       if (gen === chatGeneration && isSessionCurrent(cap)) await fetchMessages(appId, false, gen, true);
     } catch (err) {
       if (gen !== chatGeneration || !isSessionCurrent(cap)) return;
-      if (err.status === 403 && /block/i.test(err.message || "")) {
-        setBlocked(true);
-        toast.error("You can't message this user — one of you has blocked the other.");
+      // Backend: 403 "Messaging is unavailable between you and this
+      // user" (no literal "block" in the message).
+      if (err.status === 403 && /block|messaging is unavailable/i.test(err.message || "")) {
+        // Learn the direction before labelling it; sending was
+        // possible a moment ago, so this is most likely their block.
+        try { applyBlockedFields(await api.get(`/api/applications/${encodeURIComponent(appId)}`)); } catch {}
+        if (!state.directionKnown) { state.blockedByThem = true; state.blockedUnknown = false; }
+        paintBlocked();
+        toast.error(state.blockedByMe && !state.blockedByThem
+          ? "You blocked this user — unblock them to send messages."
+          : "You are blocked by this user, so messages can't be sent.");
       } else {
         toast.error(err.message || "Failed to send message");
         input.value = content;
       }
     } finally {
       isSending = false;
-      if (btn.isConnected) btn.disabled = state.blocked;
-      if (isChatActive(gen, appId) && !state.blocked) input.focus();
+      if (btn.isConnected) btn.disabled = isBlocked();
+      if (isChatActive(gen, appId) && !isBlocked()) input.focus();
     }
   });
 }
 
-function blockedBannerHTML() {
-  return `<div class="text-sm" style="padding:.6rem 1rem;background:rgba(220,38,38,.08);color:var(--c-danger);border-bottom:1px solid var(--c-border)">
-    🚫 This conversation is blocked. Messages can't be sent.</div>`;
+function blockButtonLabel() {
+  if (state?.blockedByMe) return "Unblock user";
+  return "🚫 Block";
 }
-function setBlocked(blocked) {
+function blockedBannerHTML() {
+  const lines = [];
+  if (state.blockedByMe) lines.push("🚫 You blocked this user. Messages can't be sent — unblock to resume.");
+  if (state.blockedByThem) lines.push("🚫 You are blocked by this user. Messages can't be sent.");
+  if (!lines.length) lines.push("🚫 This conversation is blocked. Messages can't be sent.");
+  return `<div class="text-sm" style="padding:.6rem 1rem;background:rgba(220,38,38,.08);color:var(--c-danger);border-bottom:1px solid var(--c-border)">
+    ${lines.join("<br>")}</div>`;
+}
+// Repaint banner/input/button from state. The block button only
+// exists when there is something THIS user can do: Block (nobody
+// blocked) or Unblock (I blocked them). Blocked-by-them/unknown
+// shows no button — there is nothing to undo.
+function paintBlocked() {
   if (!state) return;
-  state.blocked = blocked;
+  const blocked = isBlocked();
   const banner = document.querySelector("[data-chat-blocked-banner]");
   if (banner) banner.innerHTML = blocked ? blockedBannerHTML() : "";
   const input = document.getElementById("chat-input");
@@ -143,7 +185,11 @@ function setBlocked(blocked) {
   if (input) input.disabled = blocked;
   if (btn) btn.disabled = blocked;
   const blockBtn = document.querySelector("[data-chat-block]");
-  if (blockBtn) blockBtn.textContent = blocked ? "Unblock user" : "🚫 Block";
+  if (blockBtn) {
+    const actionable = state.blockedByMe || !blocked;
+    blockBtn.style.display = actionable ? "" : "none";
+    blockBtn.textContent = blockButtonLabel();
+  }
 }
 
 function bindHeaderActions(gen, otherPersonName) {
@@ -151,19 +197,23 @@ function bindHeaderActions(gen, otherPersonName) {
   blockBtn?.addEventListener("click", async () => {
     if (blockBtn.disabled || !state?.otherUserId) return;
     const cap = state.cap;
-    const unblocking = state.blocked;
+    const unblocking = state.blockedByMe;
     if (!unblocking && !confirm(`Block ${otherPersonName || "this user"}? They won't be able to message you.`)) return;
     blockBtn.disabled = true;
     try {
       if (unblocking) {
         await api.del(`/api/users/${state.otherUserId}/block`);
         if (gen !== chatGeneration || !isSessionCurrent(cap)) return;
-        setBlocked(false);
-        toast.success("User unblocked.");
+        state.blockedByMe = false; state.blockedUnknown = false; state.directionKnown = true;
+        paintBlocked();
+        toast.success(state.blockedByThem
+          ? "User unblocked — but they have blocked you, so messages still can't be sent."
+          : "User unblocked.");
       } else {
         await api.post(`/api/users/${state.otherUserId}/block`, {});
         if (gen !== chatGeneration || !isSessionCurrent(cap)) return;
-        setBlocked(true);
+        state.blockedByMe = true; state.blockedUnknown = false; state.directionKnown = true;
+        paintBlocked();
         toast.success("User blocked.");
       }
     } catch (e) {
@@ -177,10 +227,14 @@ function bindHeaderActions(gen, otherPersonName) {
   const reportBtn = document.querySelector("[data-chat-report]");
   reportBtn?.addEventListener("click", async () => {
     if (reportBtn.disabled || !state?.otherUserId) return;
-    let reason = prompt(`Report ${otherPersonName || "this user"} — why? (the admin will review it)`);
+    let reason = prompt(`Report ${otherPersonName || "this user"} — why? (at least 10 characters; the admin will review it)`);
     if (reason === null) return;
     reason = reason.trim().slice(0, 500);
-    if (reason.length < 3) { toast.error("Please give a short reason for the report."); return; }
+    while (reason.length < 10) {
+      const again = prompt("Please give a reason of at least 10 characters for the report:", reason);
+      if (again === null) return;
+      reason = again.trim().slice(0, 500);
+    }
     const cap = state.cap;
     reportBtn.disabled = true;
     try {
@@ -225,15 +279,18 @@ async function fetchPage(appId, params) {
   const qs = new URLSearchParams(params).toString();
   const data = await api.get(`/api/messages/application/${encodeURIComponent(appId)}${qs ? "?" + qs : ""}`);
   const page = normalizePage(data, { keys: ["messages"], limit: Number(params.limit) || 0, offset: Number(params.offset) || 0 });
-  return { messages: page.rows, hasMore: page.hasMore, total: page.total };
+  return { messages: page.rows, hasMore: page.hasMore, total: page.total, raw: data };
 }
 
 async function fetchMessages(appId, isInitial = false, gen = chatGeneration, forceScroll = false) {
   const seq = ++fetchSeq;
   const cap = state?.cap;
   try {
-    const { messages, hasMore } = await fetchPage(appId, { limit: 50 });
+    const { messages, hasMore, raw } = await fetchPage(appId, { limit: 50 });
     if (seq !== fetchSeq || gen !== chatGeneration || !state) return;
+    const wasBlocked = isBlocked();
+    applyBlockedFields(raw);
+    if (isBlocked() !== wasBlocked || state.directionKnown) paintBlocked();
     if (!isChatActive(gen, appId) || (cap && !isSessionCurrent(cap))) return;
     if (isInitial) state.hasMoreOlder = hasMore;
     const { merged, added } = mergeMessages(state.messages, messages);
@@ -244,6 +301,7 @@ async function fetchMessages(appId, isInitial = false, gen = chatGeneration, for
         state.otherUserId = Number(other.sender_id) || null;
         document.querySelectorAll("[data-chat-block], [data-chat-report]")
           .forEach(b => { b.disabled = !state.otherUserId; });
+        paintBlocked();
       }
     }
     renderMessages(gen, { isInitial, forceScroll, added });

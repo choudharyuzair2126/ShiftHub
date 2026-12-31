@@ -1,0 +1,882 @@
+"""AI assistant actions: apply to a job / post a job from chat.
+
+Safety model:
+- Only the CURRENT user message can trigger an action intent. History,
+  job descriptions and bios are never intent sources (history is used
+  only to resolve *which* job "that job" refers to, or to fill fields
+  the user themselves gave earlier — and the confirmation summary
+  shows exactly what will happen before anything executes).
+- Nothing executes from chat alone: chat creates a server-side
+  PendingAiAction proposal (bound to the user, 10-minute expiry,
+  single-use); execution needs POST /api/ai/actions/{id}/confirm
+  (buttons) or an exact 'yes'/'confirm'/'haan' chat message.
+- Confirm reuses the real apply / job-create endpoint functions, so
+  every rule (email-verified, published/active/unexpired, blocked
+  pair, duplicate/withdrawn re-apply, city all-Pakistan validation,
+  pay/shift/category/type allowlists, gibberish, pending moderation,
+  client_request_id idempotency) is enforced by the same code as UI.
+- Intent/field extraction: AI structured JSON when a provider is
+  available (ai_service.extract_action_intent), merged over a
+  deterministic parser so apply-by-title and 'post a job: ...' work
+  with no AI at all. AI output is untrusted and fully re-validated;
+  job existence/authorization are always verified in the DB.
+"""
+import re
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Optional
+
+from fastapi import HTTPException
+from pydantic import ValidationError
+from sqlalchemy import or_, update
+from sqlalchemy.orm import Session
+
+from ..cities import CITIES, looks_gibberish, validate_city
+from ..models import (Application, BlockedUser, Job, PendingAiAction,
+                      User, blocked_pair_exists, pkt_today)
+from ..ratelimit import check_rate_limit
+from ..schemas import JOB_CATEGORIES, JOB_TYPES, ApplicationCreate, JobCreate
+from ..shift import normalize_shift
+from . import ai_service
+
+PROPOSAL_TTL = timedelta(minutes=10)
+_CONFIRM_WORDS = {"yes", "confirm", "haan"}
+_CITY_ALIASES = {"arif wala": "Arifwala", "dg khan": "Dera Ghazi Khan",
+                 "di khan": "Dera Ismail Khan", "isb": "Islamabad",
+                 "sahiwal city": "Sahiwal", "rahimyar khan": "Rahim Yar Khan"}
+# Longest first so "Rahim Yar Khan" wins over "Khan"-length fragments.
+_KNOWN_CITIES = sorted(set(CITIES) | set(_CITY_ALIASES.values()),
+                       key=len, reverse=True)
+_CATEGORY_SKILLS = {
+    "Cafe": ["Customer service", "Communication"],
+    "Restaurant": ["Customer service", "Teamwork"],
+    "Retail": ["Customer service", "Cash handling"],
+    "Tutoring": ["Subject knowledge", "Communication"],
+    "Delivery": ["Driving", "Time management"],
+    "Office": ["Computer skills", "Communication"],
+    "Events": ["Communication", "Teamwork"],
+    "General": ["Communication", "Teamwork"],
+}
+
+
+# ---------------------------------------------------------------------------
+# Intent detection (current message only)
+# ---------------------------------------------------------------------------
+
+_POST_RE = re.compile(
+    r"\b(post|create|publish|add)\b[^.\n]{0,40}\b(job|vacancy|posting|advert)\b"
+    r"|\bjob post kar\b|\bpost kar do\b"
+    r"|\b(i (want|need) to hire|hire (a|an)|hiring (a|an)|looking for (a|an))\b"
+    r"|\bmujhe\b[^.\n]{0,60}\bchahiye\b", re.IGNORECASE)
+_APPLY_RE = re.compile(
+    r"^\s*(please\s+)?apply\b"
+    r"|\bapply\b[^.\n]{0,30}\b(for me|kar do|kar dein|kardo)\b"
+    r"|\b(apply|application)\s+(to|for|on)\b"
+    r"|\bsubmit (my )?application\b|\bsign me up\b"
+    r"|\bapply kar\b|\bapplication (bhej|submit) kar\b", re.IGNORECASE)
+_QUESTION_RE = re.compile(
+    r"^\s*(how|what|where|when|why|can i|do i|is it|steps|guide)\b",
+    re.IGNORECASE)
+
+
+def detect_intent(message: str) -> Optional[str]:
+    """'apply_job' | 'post_job' | None from the current message only.
+    How-to questions are Q&A, never actions."""
+    text = " ".join(str(message or "").split())
+    low = text.lower()
+    if not text or low.rstrip(".!") in _CONFIRM_WORDS:
+        return None
+    if _QUESTION_RE.match(text) and "for me" not in low \
+            and not re.search(r"\bapply to (that|this)\b", low):
+        return None
+    if re.search(r"\b(can i apply|jobs? (i|to) apply|where can i apply)\b", low):
+        return None
+    if _POST_RE.search(text) and not re.search(
+            r"\bneed (a|an) job\b", low):
+        # "post a job so students can apply" is a post, not an apply.
+        return "post_job"
+    if _APPLY_RE.search(text):
+        return "apply_job"
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Deterministic field parsing
+# ---------------------------------------------------------------------------
+
+_KV_KEYS = ("cover note", "job type", "title", "city", "pay", "salary",
+            "shift", "category", "type", "skills", "description",
+            "address", "deadline", "note")
+
+
+def _kv_pairs(text: str) -> dict:
+    """'title: Barista, city: Lahore, pay: Rs 400/hr' -> dict. Values
+    run until the next known key, so commas inside a description are
+    kept."""
+    out = {}
+    pattern = re.compile(
+        r"\b(" + "|".join(_KV_KEYS) + r")\s*:\s*", re.IGNORECASE)
+    matches = list(pattern.finditer(text or ""))
+    for i, m in enumerate(matches):
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+        value = text[m.end():end].strip(" ,;\n")
+        if value:
+            out[m.group(1).lower()] = value
+    return out
+
+
+def _known_city(text: str) -> str:
+    low = f" {str(text or '').lower()} "
+    for alias, canonical in _CITY_ALIASES.items():
+        if re.search(r"\b" + re.escape(alias) + r"\b", low):
+            return canonical
+    for city in _KNOWN_CITIES:
+        if re.search(r"\b" + re.escape(city.lower()) + r"\b", low):
+            return city
+    return ""
+
+
+_PAY_RE = re.compile(
+    r"(negotiable|(?:rs\.?|pkr)?\s*\d[\d,]*\s*"
+    r"(?:-\s*(?:rs\.?|pkr)?\s*\d[\d,]*)?\s*"
+    r"(?:/\s*(?:hr|hour|day|week|month)|per\s+(?:hour|day|week|month)))",
+    re.IGNORECASE)
+_UNIT = {"hr": "/hr", "hour": "/hr", "day": "/day",
+         "week": "/week", "month": "/month"}
+
+
+def _normalize_pay(raw: str) -> str:
+    """'400 per hour' / 'Rs. 40,000 per month' -> 'Rs 400/hr' /
+    'Rs 40000/month'. Returns '' when nothing pay-like is present."""
+    text = " ".join(str(raw or "").split())
+    if text.lower() == "negotiable":
+        return "Negotiable"
+    m = _PAY_RE.search(text)
+    if not m:
+        # Bare amount only counts as pay in an explicit pay: field.
+        amounts = re.findall(r"\d[\d,]*", text)
+        if amounts and re.fullmatch(r"(rs\.?|pkr)?\s*\d[\d,]*", text,
+                                    re.IGNORECASE):
+            amount = int(amounts[0].replace(",", ""))
+            return f"Rs {amount}/hr" if amount < 2000 else f"Rs {amount}/month"
+        return ""
+    found = m.group(1)
+    if found.lower() == "negotiable":
+        return "Negotiable"
+    amounts = [a.replace(",", "") for a in re.findall(r"\d[\d,]*", found)]
+    unit_m = re.search(r"(?:/|per\s+)(hr|hour|day|week|month)\b",
+                       found, re.IGNORECASE)
+    unit = _UNIT.get(unit_m.group(1).lower(), "/hr") if unit_m else "/hr"
+    return f"Rs {'-'.join(amounts)}{unit}"
+
+
+def _parse_shift(text: str, kv: dict) -> str:
+    if kv.get("shift"):
+        return kv["shift"].strip()
+    m = re.search(
+        r"\b(morning|afternoon|evening|night|flexible|weekend)s?\b"
+        r"(?:\s+shift)?(?:\s*\(?\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)?"
+        r"\s*(?:-|–|to)\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)?\s*\)?)?",
+        text or "", re.IGNORECASE)
+    if m:
+        # "evening shift" -> "Evening"; timed forms keep their times.
+        return re.sub(r"\s+shift\b", "", " ".join(m.group(0).split()),
+                      flags=re.IGNORECASE)
+    m = re.search(
+        r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\s*(?:-|–|to)\s*"
+        r"\d{1,2}(?::\d{2})?\s*(?:am|pm)\b", text or "", re.IGNORECASE)
+    return " ".join(m.group(0).split()) if m else ""
+
+
+def _allowlisted(text: str, allowlist, kv_value: str = "") -> str:
+    if kv_value:
+        for item in allowlist:
+            if item.lower() == kv_value.strip().lower():
+                return item
+        return kv_value.strip()  # invalid: schema validation will reject
+    for item in allowlist:
+        if item != "General" and re.search(
+                r"\b" + re.escape(item.lower()) + r"\b",
+                str(text or "").lower()):
+            return item
+    return ""
+
+
+def _clean_title(raw: str) -> str:
+    title = " ".join(str(raw or "").split()).strip(" ,.;:-")
+    title = re.sub(r"^(a|an|the)\s+", "", title, flags=re.IGNORECASE)
+    title = re.sub(r"\s+(job|vacancy|posting|position)$", "", title,
+                   flags=re.IGNORECASE)
+    city = _known_city(title)
+    if city:
+        title = re.sub(r"\s+in\s+" + re.escape(city) + r"$", "", title,
+                       flags=re.IGNORECASE).strip(" ,.;:-")
+    if title.lower() in ("job", "vacancy", "posting", "that", "this",
+                         "it", "that one", "this one", ""):
+        return ""
+    return title[:150]
+
+
+def _ai_fields(message: str, role: str) -> dict:
+    """AI-extracted fields (untrusted, capped) or {} without a provider."""
+    try:
+        data = ai_service.extract_action_intent(message, role)
+    except Exception:
+        data = None
+    if not isinstance(data, dict):
+        return {}
+    out = {}
+    for key, cap in (("job_title", 150), ("title", 150), ("city", 80),
+                     ("pay", 60), ("shift", 60), ("category", 60),
+                     ("job_type", 40), ("description", 5000),
+                     ("address", 200), ("cover_note", 2000)):
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            out[key] = value.strip()[:cap]
+    if isinstance(data.get("job_id"), int):
+        out["job_id"] = data["job_id"]
+    skills = data.get("required_skills")
+    if isinstance(skills, list):
+        out["required_skills"] = [str(s).strip()[:60] for s in skills
+                                  if str(s).strip()][:15]
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Proposal storage
+# ---------------------------------------------------------------------------
+
+def _proposal_dict(row: PendingAiAction) -> dict:
+    expires = row.expires_at
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=timezone.utc)
+    return {"id": row.id, "type": row.type, "summary": row.summary,
+            "details": row.details or {}, "expires_at": expires.isoformat()}
+
+
+def _create_proposal(db: Session, user: User, type_: str, payload: dict,
+                     summary: str, details: dict) -> dict:
+    check_rate_limit(f"ai-action-proposal:user:{user.id}", 10)
+    # A new proposal supersedes any earlier pending one for this user,
+    # so a later exact 'yes' can only confirm the latest summary shown.
+    db.execute(update(PendingAiAction)
+               .where(PendingAiAction.user_id == user.id,
+                      PendingAiAction.status == "pending")
+               .values(status="cancelled"))
+    row = PendingAiAction(
+        id=str(uuid.uuid4()), user_id=user.id, type=type_,
+        payload=payload, summary=summary, details=details,
+        status="pending",
+        expires_at=datetime.utcnow() + PROPOSAL_TTL)
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return _proposal_dict(row)
+
+
+def _reply(text: str, proposal: Optional[dict] = None) -> dict:
+    out = {"reply": text}
+    if proposal is not None:
+        out["action_proposal"] = proposal
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Apply
+# ---------------------------------------------------------------------------
+
+def _published_jobs(db: Session, viewer: User):
+    """Live jobs a student may apply to: approved (legacy NULL/''
+    counts), active, unexpired, employer not suspended/deactivated,
+    and not in a block pair with the viewer."""
+    filters = [
+        or_(Job.is_active == True, Job.is_active.is_(None)),  # noqa: E712
+        or_(Job.moderation_status == "approved",
+            Job.moderation_status.is_(None),
+            Job.moderation_status == ""),
+        or_(Job.deadline.is_(None), Job.deadline >= pkt_today()),
+        or_(User.is_suspended == False, User.is_suspended.is_(None)),  # noqa: E712
+        or_(User.is_deactivated == False,  # noqa: E712
+            User.is_deactivated.is_(None)),
+    ]
+    jobs = (db.query(Job).join(User, Job.employer_id == User.id)
+            .filter(*filters)
+            .order_by(Job.created_at.desc(), Job.id.desc())
+            .limit(500).all())
+    if not jobs:
+        return []
+    # One query for every block pair touching the viewer (was one
+    # blocked_pair_exists query per job).
+    blocked_ids = set()
+    for blocker, blocked in db.query(
+            BlockedUser.blocker_id, BlockedUser.blocked_id).filter(
+            or_(BlockedUser.blocker_id == viewer.id,
+                BlockedUser.blocked_id == viewer.id)).all():
+        blocked_ids.add(blocked if blocker == viewer.id else blocker)
+    return [j for j in jobs if j.employer_id not in blocked_ids]
+
+
+def _published_job_by_id(db: Session, viewer: User, job_id: int):
+    """Single live job by id with the same visibility rules as
+    _published_jobs — an explicit '#123' must work even when the job
+    is older than the newest-500 title-search window."""
+    job = (db.query(Job).join(User, Job.employer_id == User.id)
+           .filter(Job.id == job_id,
+                   or_(Job.is_active == True, Job.is_active.is_(None)),  # noqa: E712
+                   or_(Job.moderation_status == "approved",
+                       Job.moderation_status.is_(None),
+                       Job.moderation_status == ""),
+                   or_(Job.deadline.is_(None),
+                       Job.deadline >= pkt_today()),
+                   or_(User.is_suspended == False,  # noqa: E712
+                       User.is_suspended.is_(None)),
+                   or_(User.is_deactivated == False,  # noqa: E712
+                       User.is_deactivated.is_(None)))
+           .first())
+    if job is None or blocked_pair_exists(db, viewer.id, job.employer_id):
+        return None
+    return job
+
+
+def _job_line(job: Job) -> str:
+    employer = job.employer
+    company = (getattr(employer, "company_name", "") or
+               getattr(employer, "full_name", "") or "Employer")
+    return (f"#{job.id} {job.title} at {company}, {job.city}"
+            f" — {job.pay or 'pay not listed'}")
+
+
+def _norm(text: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9]+", str(text or "").lower()))
+
+
+def _match_jobs(jobs, phrase: str, city: str):
+    """(matches, city_mismatch): title-phrase matches, narrowed by
+    city when one was named."""
+    phrase_n = _norm(phrase)
+    if not phrase_n:
+        return [], []
+    scored = []
+    phrase_tokens = set(phrase_n.split())
+    for job in jobs:
+        title_n = _norm(job.title)
+        if title_n == phrase_n or phrase_n in title_n or title_n in phrase_n:
+            score = 3
+        else:
+            overlap = len(phrase_tokens & set(title_n.split()))
+            score = 2 if overlap and overlap >= min(2, len(phrase_tokens)) \
+                else (1 if overlap else 0)
+        if score:
+            scored.append((score, job))
+    if not scored:
+        return [], []
+    top = max(s for s, _ in scored)
+    matches = [j for s, j in scored if s == top]
+    if city:
+        in_city = [j for j in matches if j.city.lower() == city.lower()]
+        if in_city:
+            return in_city, []
+        return [], matches
+    return matches, []
+
+
+def _resolve_apply_job(db, user, message, history, ai):
+    """(job, error_reply). Exactly one of the two is set, unless the
+    error reply lists ambiguous matches."""
+    jobs = _published_jobs(db, user)
+    kv = _kv_pairs(message)
+
+    # 1) Explicit id in the current message (AI-extracted id counts
+    # only if the digits really are in the message).
+    job_id = None
+    m = re.search(r"#\s*(\d+)|\bjob\s*(?:id\s*)?#?\s*(\d+)\b",
+                  message, re.IGNORECASE)
+    if m:
+        job_id = int(m.group(1) or m.group(2))
+    elif ai.get("job_id") and str(ai["job_id"]) in message:
+        job_id = ai["job_id"]
+    if job_id is not None:
+        job = _published_job_by_id(db, user, job_id)
+        if job is not None:
+            return job, None
+        return None, _reply(
+            f"Job #{job_id} is not available to apply to right now "
+            "(it may be closed, expired, or not published yet). "
+            "Tell me the job title and city and I will look again.")
+
+    # 2) Title (+city) named in the current message.
+    phrase = ""
+    quoted = re.search(r"[\"'“]([^\"'”]{3,80})[\"'”]", message)
+    if quoted:
+        phrase = quoted.group(1)
+    if not phrase:
+        m = re.search(
+            r"\bapply\s+(?:to|for|on)\s+(?:the\s+|that\s+|this\s+|a\s+|an\s+)?"
+            r"(.+?)(?=\s+in\s+[A-Z]|\s*[,.;]|\s+cover note\b|\s+note\s*:"
+            r"|\s+please\b|$)", message, re.IGNORECASE)
+        if m:
+            phrase = m.group(1)
+    phrase = _clean_title(phrase)
+    if not phrase and ai.get("job_title"):
+        phrase = _clean_title(ai["job_title"])
+    city = _known_city(message) or _known_city(ai.get("city", ""))
+    if phrase:
+        matches, elsewhere = _match_jobs(jobs, phrase, city)
+        if len(matches) == 1:
+            return matches[0], None
+        if len(matches) > 1:
+            lines = "\n".join(_job_line(j) for j in matches[:5])
+            return None, _reply(
+                f"I found more than one matching job. Which one should "
+                f"I apply to? Reply with its number (like #{matches[0].id}) "
+                f"or its city:\n{lines}")
+        if elsewhere:
+            lines = "\n".join(_job_line(j) for j in elsewhere[:5])
+            return None, _reply(
+                f"I could not find a '{phrase}' job in {city} right now. "
+                f"Matching jobs in other cities:\n{lines}\n"
+                "ShiftHub works in all cities in Pakistan — tell me if "
+                "you want one of these.")
+        return None, _reply(
+            f"I could not find a published '{phrase}' job"
+            + (f" in {city}" if city else "")
+            + " right now. Check the exact title/city, or ask me to "
+              "show current jobs first.")
+
+    # 3) "apply to that job" — resolve the reference from history.
+    # History can only point at a job; the DB check above (published,
+    # unexpired, employer live, not blocked) and the confirmation
+    # summary are what make this safe.
+    for turn in reversed(history or []):
+        content = str(turn.get("content") or "")
+        m = re.search(r"#\s*(\d+)", content)
+        if m:
+            job = _published_job_by_id(db, user, int(m.group(1)))
+            if job is not None:
+                return job, None
+        mentioned = [j for j in jobs
+                     if _norm(j.title) and _norm(j.title) in _norm(content)]
+        if len(mentioned) == 1:
+            return mentioned[0], None
+        if len(mentioned) > 1:
+            lines = "\n".join(_job_line(j) for j in mentioned[:5])
+            return None, _reply(
+                "Which of these should I apply to? Reply with its "
+                f"number:\n{lines}")
+    return None, _reply(
+        "Which job should I apply to? Tell me the job title and city "
+        "(for example: apply to the Barista job in Lahore), or ask me "
+        "to show current jobs first.")
+
+
+def _apply_proposal(db, user, message, history):
+    ai = _ai_fields(message, user.role)
+    job, error = _resolve_apply_job(db, user, message, history, ai)
+    if error is not None:
+        return error
+    existing = (db.query(Application)
+                .filter(Application.job_id == job.id,
+                        Application.student_id == user.id).first())
+    if existing and existing.status != "withdrawn":
+        return _reply(
+            f"You have already applied to {_job_line(job)} "
+            f"(status: {existing.status}), so I did not apply again.")
+    kv = _kv_pairs(message)
+    cover_note = (kv.get("cover note") or kv.get("note")
+                  or ai.get("cover_note") or "")[:2000].strip()
+    if not cover_note:
+        m = re.search(r"\bsaying[: ]+(.+)$", message, re.IGNORECASE)
+        if m:
+            cover_note = m.group(1).strip(" .")[:2000]
+    employer = job.employer
+    company = (getattr(employer, "company_name", "") or
+               getattr(employer, "full_name", "") or "Employer")
+    reapply = bool(existing and existing.status == "withdrawn")
+    summary = (f"{'Re-apply' if reapply else 'Apply'} to {job.title} at "
+               f"{company}, {job.city} — {job.pay or 'pay not listed'}"
+               + (f", shift {normalize_shift(job.shift)}" if job.shift else "")
+               + (f". Cover note: \"{cover_note}\"" if cover_note else "")
+               + ".")
+    details = {"job_id": job.id, "title": job.title, "company": company,
+               "city": job.city, "pay": job.pay or "",
+               "shift": normalize_shift(job.shift) if job.shift else "",
+               "category": job.category or "General",
+               "job_type": job.job_type or "Part-time",
+               "cover_note": cover_note, "reapply": reapply}
+    proposal = _create_proposal(
+        db, user, "apply_job",
+        {"job_id": job.id, "cover_note": cover_note}, summary, details)
+    return _reply(
+        summary + " Tap Confirm and I will submit your application, "
+        "or Cancel. This expires in 10 minutes.", proposal)
+
+
+# ---------------------------------------------------------------------------
+# Post a job
+# ---------------------------------------------------------------------------
+
+def _post_title(message: str, kv: dict) -> str:
+    if kv.get("title"):
+        return _clean_title(kv["title"])
+    m = re.search(r":\s*(.+)$", message)
+    if m and re.search(r"\b(post|create|publish|add)\b", message,
+                       re.IGNORECASE):
+        segment = re.split(r"[,;]", m.group(1))[0]
+        title = _clean_title(re.split(r"\s+in\s+", segment,
+                                      flags=re.IGNORECASE)[0])
+        if title:
+            return title
+    m = re.search(
+        r"\b(?:post|create|publish|add)\s+(?:a\s+|an\s+|the\s+)?"
+        r"(?:job|vacancy|posting|advert)?\s*(?:for\s+(?:a\s+|an\s+)?)?"
+        r"(.+?)(?=\s+in\s+[A-Z]|\s*[,.;:]|\s+pay\b|\s+shift\b|$)",
+        message, re.IGNORECASE)
+    if m:
+        title = _clean_title(m.group(1))
+        if title:
+            return title
+    m = re.search(
+        r"\b(?:hire|hiring|need|looking for|chahiye)\s+(?:a\s+|an\s+)?"
+        r"(.+?)(?=\s+in\s+[A-Z]|\s*[,.;:]|\s+pay\b|\s+shift\b|$)",
+        message, re.IGNORECASE)
+    if m:
+        return _clean_title(m.group(1))
+    return ""
+
+
+def _post_fields(message: str, history, ai: dict) -> dict:
+    """Employer-given fields from the current message, then the user's
+    own earlier turns for anything missing, then AI extraction.
+    Assistant turns are never a field source."""
+    texts = [message] + [str(h.get("content") or "")
+                         for h in reversed(history or [])
+                         if h.get("role") == "user"]
+    fields = {"title": "", "city": "", "pay": "", "shift": "",
+              "category": "", "job_type": "", "description": "",
+              "address": "", "deadline": "", "required_skills": []}
+    for text in texts:
+        kv = _kv_pairs(text)
+        if not fields["title"]:
+            fields["title"] = _post_title(text, kv)
+        if not fields["city"]:
+            fields["city"] = (kv.get("city") or _known_city(text)
+                              or _city_capture(text))
+        if not fields["pay"]:
+            fields["pay"] = _normalize_pay(kv.get("pay")
+                                           or kv.get("salary") or text)
+        if not fields["shift"]:
+            fields["shift"] = _parse_shift(text, kv)
+        if not fields["category"]:
+            fields["category"] = _allowlisted(text, JOB_CATEGORIES,
+                                              kv.get("category", ""))
+        if not fields["job_type"]:
+            fields["job_type"] = _allowlisted(
+                text, JOB_TYPES, kv.get("job type") or kv.get("type", ""))
+        if not fields["description"] and kv.get("description"):
+            fields["description"] = kv["description"][:5000]
+        if not fields["address"] and kv.get("address"):
+            fields["address"] = kv["address"][:200]
+        if not fields["deadline"] and kv.get("deadline"):
+            m = re.search(r"\d{4}-\d{2}-\d{2}", kv["deadline"])
+            fields["deadline"] = m.group(0) if m else ""
+        if not fields["required_skills"] and kv.get("skills"):
+            fields["required_skills"] = [
+                s.strip()[:60] for s in re.split(r",|\band\b", kv["skills"])
+                if s.strip()][:15]
+    # AI extraction fills only what deterministic parsing missed.
+    if not fields["title"] and ai.get("title"):
+        fields["title"] = _clean_title(ai["title"])
+    if not fields["city"] and ai.get("city"):
+        fields["city"] = ai["city"]
+    if not fields["pay"] and ai.get("pay"):
+        fields["pay"] = _normalize_pay(ai["pay"])
+    if not fields["shift"] and ai.get("shift"):
+        fields["shift"] = ai["shift"]
+    if not fields["category"] and ai.get("category"):
+        fields["category"] = _allowlisted("", JOB_CATEGORIES, ai["category"])
+    if not fields["job_type"] and ai.get("job_type"):
+        fields["job_type"] = _allowlisted("", JOB_TYPES, ai["job_type"])
+    if not fields["description"] and ai.get("description"):
+        fields["description"] = ai["description"]
+    if not fields["address"] and ai.get("address"):
+        fields["address"] = ai["address"]
+    if not fields["required_skills"] and ai.get("required_skills"):
+        fields["required_skills"] = ai["required_skills"]
+    return fields
+
+
+def _city_capture(text: str) -> str:
+    """'in Zxqwville' style capture for a city not in the known list;
+    validate_city() decides whether it is real (all-Pakistan list +
+    AI check). Capitalized phrase only, to avoid eating prose."""
+    m = re.search(r"\bin\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})\b", text or "")
+    if m and m.group(1).lower() not in ("the", "a", "an"):
+        return m.group(1)
+    return ""
+
+
+def _draft_description_skills(fields: dict):
+    """AI draft fills description/skills ONLY (employer fields stay
+    authoritative). Deterministic template when AI is unavailable so
+    posting still works; invents no location/benefits."""
+    description = fields["description"]
+    skills = fields["required_skills"]
+    if description and skills:
+        return description, skills
+    if not description:
+        try:
+            draft = ai_service.generate_job_draft(
+                title=fields["title"], pay=fields["pay"],
+                city=fields["city"], category=fields["category"],
+                job_type=fields["job_type"], shift=fields["shift"],
+                address=fields["address"])
+            draft_desc = str(draft.get("description") or "").strip()
+            if draft_desc and not looks_gibberish(draft_desc):
+                description = draft_desc[:5000]
+            if not skills and isinstance(draft.get("required_skills"), list):
+                skills = [str(s).strip()[:60]
+                          for s in draft["required_skills"]
+                          if str(s).strip()][:15]
+        except Exception:
+            pass  # AI unavailable: template below
+    if not description:
+        description = (
+            f"We are hiring a {fields['title']} in {fields['city']}. "
+            "The selected candidate will handle the day-to-day duties "
+            f"of this {fields['job_type'].lower()} role, work "
+            "responsibly with the team, and communicate politely with "
+            "customers and colleagues. Students are welcome to apply.")
+    if not skills:
+        skills = list(_CATEGORY_SKILLS.get(fields["category"],
+                                           _CATEGORY_SKILLS["General"]))
+    return description, skills
+
+
+def _post_proposal(db, user, message, history):
+    ai = _ai_fields(message, user.role)
+    fields = _post_fields(message, history, ai)
+    missing = [name for name in ("title", "city") if not fields[name]]
+    if missing:
+        ask = ("What job title should I post, and in which city? "
+               if len(missing) == 2 else
+               f"Which {'city in Pakistan' if missing[0] == 'city' else 'job title'} "
+               "should I use? ")
+        return _reply(
+            ask + "For example: post a job: Barista in Lahore, "
+            "Rs 400/hr, evening shift. ShiftHub works in all cities "
+            "in Pakistan, and I will show you the full post to "
+            "confirm before anything is published.")
+    if not fields["category"]:
+        fields["category"] = ai_service._infer_category(fields["title"])
+    if not fields["job_type"]:
+        fields["job_type"] = "Part-time"
+    pay_is_suggestion = not fields["pay"]
+    if pay_is_suggestion:
+        fields["pay"] = ai_service._suggest_pay(
+            "", fields["category"], fields["title"])
+    if fields["description"] and looks_gibberish(fields["description"]):
+        return _reply(
+            "That description looks like random letters, so I did not "
+            "post anything. Please write a real description, or leave "
+            "it out and I will draft one for you to confirm.")
+    description, skills = _draft_description_skills(fields)
+    # Reuse the exact job-create validation: schema allowlists,
+    # pay/shift normalization, title/address gibberish, deadline
+    # window, then the full all-Pakistan city check (list + AI).
+    try:
+        data = JobCreate(
+            title=fields["title"], description=description,
+            category=fields["category"], city=fields["city"],
+            address=fields["address"], pay=fields["pay"],
+            job_type=fields["job_type"], required_skills=skills,
+            shift=fields["shift"],
+            deadline=fields["deadline"] or None)
+        canonical_city = validate_city(data.city)
+    except ValidationError as e:
+        first = e.errors()[0] if e.errors() else {}
+        msg = str(first.get("msg") or "Please check the job details.")
+        return _reply("I did not post anything: "
+                      + msg.replace("Value error, ", "")
+                      + " Please correct it and ask me again.")
+    except ValueError as e:
+        return _reply(f"I did not post anything: {e} "
+                      "Please correct it and ask me again.")
+    payload = data.model_dump(mode="json")
+    payload["city"] = canonical_city
+    payload.pop("client_request_id", None)
+    pay_label = payload["pay"] + (" (suggested pay — confirm only if "
+                                  "this rate is right)" if pay_is_suggestion
+                                  else "")
+    summary = (f"Post job: {payload['title']} in {canonical_city}, "
+               f"{pay_label}, {payload['job_type']}, "
+               f"{payload['category']} category"
+               + (f", shift {payload['shift']}" if payload["shift"] else "")
+               + ". It will go to admin approval before students see it.")
+    details = {**payload, "pay_is_suggestion": pay_is_suggestion,
+               "moderation_status": "pending"}
+    proposal = _create_proposal(db, user, "post_job", payload,
+                                summary, details)
+    return _reply(
+        summary + " Tap Confirm to submit it for admin approval, or "
+        "Cancel. This expires in 10 minutes.", proposal)
+
+
+# ---------------------------------------------------------------------------
+# Chat entry point
+# ---------------------------------------------------------------------------
+
+def handle_chat_action(db: Session, user: Optional[User], message: str,
+                       history) -> Optional[dict]:
+    """Action handling for one chat message. Returns the chat response
+    dict when the message is an action intent (or an exact text
+    confirmation of a pending proposal), else None for normal Q&A.
+    Suspended/deactivated tokens never reach here: the chat endpoint's
+    optional_current_user dependency already 403s them."""
+    text = " ".join(str(message or "").split())
+    if user is not None and text.lower().rstrip(".!") in _CONFIRM_WORDS:
+        latest = (db.query(PendingAiAction)
+                  .filter(PendingAiAction.user_id == user.id,
+                          PendingAiAction.status == "pending",
+                          PendingAiAction.expires_at > datetime.utcnow())
+                  .order_by(PendingAiAction.created_at.desc())
+                  .first())
+        if latest is not None:
+            check_rate_limit(f"ai-action-confirm:user:{user.id}", 10)
+            result = confirm_action(db, user, latest.id)
+            return {"reply": result["message"], "action_result": result}
+        return None  # plain 'yes' with nothing pending: normal chat
+
+    intent = detect_intent(text)
+    if intent is None:
+        return None
+    if user is None:
+        return _reply(
+            "Please log in first — I can only "
+            + ("apply to a job for you" if intent == "apply_job"
+               else "post a job for you")
+            + " from your ShiftHub account. Log in and ask me again.")
+    if user.role == "admin":
+        return _reply(
+            "Admin accounts cannot apply or post jobs through the "
+            "assistant. Please use the admin panel instead.")
+    if intent == "apply_job" and user.role != "student":
+        return _reply(
+            "Only student accounts can apply to jobs. Employers can "
+            "ask me to post a job instead.")
+    if intent == "post_job" and user.role != "employer":
+        return _reply(
+            "Only employer accounts can post jobs. Students can ask "
+            "me to apply to a job instead.")
+    if not user.is_verified:
+        return _reply(
+            "Please verify your email first, then ask me again — "
+            "ShiftHub requires a verified email before "
+            + ("applying to jobs." if intent == "apply_job"
+               else "posting a job."))
+    if intent == "apply_job":
+        return _apply_proposal(db, user, text, history)
+    return _post_proposal(db, user, text, history)
+
+
+# ---------------------------------------------------------------------------
+# Confirm / cancel
+# ---------------------------------------------------------------------------
+
+def _claim(db: Session, user: User, action_id: str, new_status: str):
+    """Atomically consume a pending action (single-use). Raises 404
+    when the id is unknown or belongs to another user, 410 when it
+    expired or was already consumed/cancelled."""
+    now = datetime.utcnow()
+    claimed = db.execute(
+        update(PendingAiAction)
+        .where(PendingAiAction.id == action_id,
+               PendingAiAction.user_id == user.id,
+               PendingAiAction.status == "pending",
+               PendingAiAction.expires_at > now)
+        .values(status=new_status))
+    if claimed.rowcount == 1:
+        db.commit()
+        return db.get(PendingAiAction, action_id)
+    db.rollback()
+    row = (db.query(PendingAiAction)
+           .filter(PendingAiAction.id == action_id,
+                   PendingAiAction.user_id == user.id).first())
+    if row is None:
+        raise HTTPException(404, "Action not found")
+    if row.status == "pending":
+        raise HTTPException(
+            410, "This action expired. Ask the assistant again to "
+                 "create a new one.")
+    raise HTTPException(410, "This action was already used or cancelled.")
+
+
+def confirm_action(db: Session, user: User, action_id: str) -> dict:
+    """Consume + execute a pending action by reusing the real apply /
+    job-create endpoint functions (all UI rules re-checked at confirm
+    time). Business failures return {ok: False, message} — the action
+    is still consumed, so it can never execute twice."""
+    row = _claim(db, user, action_id, "consumed")
+    payload = row.payload or {}
+    fresh = db.get(User, user.id) or user
+    try:
+        if row.type == "apply_job":
+            if fresh.role != "student":
+                return {"ok": False, "type": row.type,
+                        "message": "Only student accounts can apply to jobs."}
+            from ..routers.applications import apply as apply_endpoint
+            result = apply_endpoint(
+                int(payload["job_id"]),
+                ApplicationCreate(cover_note=payload.get("cover_note") or ""),
+                user=fresh, db=db)
+            return {"ok": True, "type": row.type,
+                    "message": (f"Application submitted for "
+                                f"'{result.job_title}' in {result.job_city}. "
+                                "The employer will review it."),
+                    "application_id": result.id, "job_id": result.job_id,
+                    "status": result.status}
+        if row.type == "post_job":
+            if fresh.role != "employer":
+                return {"ok": False, "type": row.type,
+                        "message": "Only employer accounts can post jobs."}
+            from ..routers.jobs import create_job as create_job_endpoint
+            data = JobCreate(**payload,
+                             client_request_id=f"ai-action-{row.id}"[:64])
+            result = create_job_endpoint(data, user=fresh, db=db)
+            return {"ok": True, "type": row.type,
+                    "message": (f"Job '{result.title}' in {result.city} "
+                                "submitted for admin approval. Students "
+                                "will see it once an admin approves it."),
+                    "job_id": result.id,
+                    "moderation_status": result.moderation_status,
+                    "status": result.moderation_status}
+        return {"ok": False, "type": row.type,
+                "message": "Unknown action type."}
+    except HTTPException as e:
+        db.rollback()
+        detail = e.detail
+        if isinstance(detail, list):  # validation-style detail
+            detail = "; ".join(
+                str(d.get("msg") or d) if isinstance(d, dict) else str(d)
+                for d in detail)
+        out = {"ok": False, "type": row.type, "message": str(detail)}
+        if row.type == "apply_job" and payload.get("job_id"):
+            out["job_id"] = payload["job_id"]
+            existing = (db.query(Application)
+                        .filter(Application.job_id == payload["job_id"],
+                                Application.student_id == fresh.id).first())
+            if existing is not None:
+                out["application_id"] = existing.id
+                out["status"] = existing.status
+        return out
+    except Exception as e:  # never 500 the confirm button
+        db.rollback()
+        print(f"⚠️ AI action confirm failed: {type(e).__name__}: {e}")
+        return {"ok": False, "type": row.type,
+                "message": "Something went wrong and the action was "
+                           "not completed. Please try again."}
+
+
+def cancel_action(db: Session, user: User, action_id: str) -> dict:
+    row = _claim(db, user, action_id, "cancelled")
+    return {"ok": True, "type": row.type,
+            "message": "Cancelled — nothing was submitted."}

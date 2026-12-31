@@ -18,12 +18,13 @@ content becomes "Message deleted", is_deleted=true in payloads.
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, or_
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..deps import get_current_user
-from ..models import Application, Job, Message, Notification, User
+from ..models import (Application, BlockedUser, Job, Message,
+                      Notification, User, block_state)
 from ..ratelimit import rate_limit
 from ..schemas import MessageCreate, MessageOut, MessagesPage
 
@@ -46,6 +47,23 @@ def _blocked_between(db: Session, a_id: int, b_id: int) -> bool:
     """Block enforcement: either direction blocks messaging."""
     from ..models import blocked_pair_exists
     return blocked_pair_exists(db, a_id, b_id)
+
+
+def _block_fields(db: Session, viewer_id, other_id) -> dict:
+    by_me, by_them = block_state(db, viewer_id, other_id)
+    return {"is_blocked": bool(by_me or by_them),
+            "blocked_by_me": bool(by_me),
+            "blocked_by_them": bool(by_them)}
+
+
+def _display_name(user, viewer_id) -> str:
+    """Deactivated counterparty identity is redacted everywhere
+    (history stays readable); your own name is never redacted."""
+    if user is None:
+        return "Unknown"
+    if getattr(user, "is_deactivated", False) and user.id != viewer_id:
+        return "Deactivated user"
+    return user.full_name or "Unknown"
 
 
 def _verify_access(app_id: int, user: User, db: Session,
@@ -82,18 +100,6 @@ def _counterpart(app, job, user, db, lock=False):
     return db.get(User, other_id)
 
 
-def _employer_read_guard(app, job, user, db):
-    """Employer READ access: history stays readable even after the
-    job is edited back to pending / admin-rejected / the application
-    is rejected (messages can only exist from when it was approved).
-    A suspended/deactivated student still blocks employer access."""
-    if user.id == job.employer_id:
-        student = db.get(User, app.student_id)
-        if _hidden(student):
-            db.rollback()
-            raise HTTPException(403, "This student account is unavailable")
-
-
 def _out(m: Message, sender_name: str) -> MessageOut:
     out = MessageOut.model_validate(m)
     out.sender_name = sender_name
@@ -112,39 +118,33 @@ def conversations(limit: int = Query(50, ge=1, le=100),
                   user: User = Depends(get_current_user),
                   db: Session = Depends(get_db)):
     """Inbox: one row per application that has at least one message,
-    newest activity first. Shape per row:
-    {application_id, job_id, job_title, application_status,
-     other_user_id, other_name, other_role, other_has_avatar,
-     last_message: {id, content, sender_id, is_read, is_deleted,
-     created_at}, unread_count, interview_at}
-    Employers do not see conversations for unapproved jobs or
-    suspended/deactivated students; students keep their history."""
+    newest activity first, paginated IN SQL (limit/offset in the
+    query). History is readable by BOTH parties even for pending/
+    rejected jobs and suspended/deactivated counterparties
+    (read-only: sending stays blocked in those states); a
+    deactivated counterparty's identity is redacted. Deleted
+    messages never count as unread. Block fields are relative to
+    the viewer: blocked_by_me / blocked_by_them / is_blocked."""
     last_id = (db.query(Message.application_id,
                         func.max(Message.id).label("mid"))
                .group_by(Message.application_id).subquery())
-    q = (db.query(Application, Job, Message)
+    # The counterparty row joins in SQL: student for the employer,
+    # employer for the student.
+    if user.role == "employer":
+        participant = Job.employer_id == user.id
+        other_join = User.id == Application.student_id
+    else:
+        participant = Application.student_id == user.id
+        other_join = User.id == Job.employer_id
+    q = (db.query(Application, Job, Message, User)
          .join(Job, Application.job_id == Job.id)
          .join(last_id, last_id.c.application_id == Application.id)
-         .join(Message, Message.id == last_id.c.mid))
-    if user.role == "employer":
-        q = q.filter(Job.employer_id == user.id,
-                     or_(Job.moderation_status == "approved",
-                         Job.moderation_status.is_(None),
-                         Job.moderation_status == ""))
-    else:
-        q = q.filter(Application.student_id == user.id)
-    rows = q.order_by(Message.id.desc()).all()
-    # Employer-side student availability filter (needs the student row).
-    kept = []
-    for app, job, last in rows:
-        other_id = (app.student_id if user.id == job.employer_id
-                    else job.employer_id)
-        other = db.get(User, other_id)
-        if user.id == job.employer_id and _hidden(other):
-            continue
-        kept.append((app, job, last, other))
-    total = len(kept)
-    page = kept[offset:offset + limit]
+         .join(Message, Message.id == last_id.c.mid)
+         .outerjoin(User, other_join)
+         .filter(participant))
+    total = (q.with_entities(func.count(Application.id)).scalar() or 0)
+    page = (q.order_by(Message.id.desc())
+            .offset(offset).limit(limit).all())
     unread = {}
     if page:
         for app_id, count in (db.query(Message.application_id,
@@ -153,22 +153,47 @@ def conversations(limit: int = Query(50, ge=1, le=100),
                                           [a.id for a, *_ in page]),
                                       Message.sender_id != user.id,
                                       or_(Message.is_read == False,  # noqa: E712
-                                          Message.is_read.is_(None)))
+                                          Message.is_read.is_(None)),
+                                      or_(Message.is_deleted == False,  # noqa: E712
+                                          Message.is_deleted.is_(None)),
+                                      Message.content != DELETED_BODY)
                               .group_by(Message.application_id).all()):
             unread[app_id] = count
+    # Block direction for the whole page in one query.
+    block_pairs = {}
+    other_ids = [o.id for _a, _j, _m, o in page if o is not None]
+    if other_ids:
+        for blocker, blocked_id in db.query(
+                BlockedUser.blocker_id, BlockedUser.blocked_id).filter(
+                or_(and_(BlockedUser.blocker_id == user.id,
+                         BlockedUser.blocked_id.in_(other_ids)),
+                    and_(BlockedUser.blocked_id == user.id,
+                         BlockedUser.blocker_id.in_(other_ids)))).all():
+            other = blocked_id if blocker == user.id else blocker
+            me, them = block_pairs.get(other, (False, False))
+            block_pairs[other] = (me or blocker == user.id,
+                                  them or blocker != user.id)
     out = []
     for app, job, last, other in page:
+        deactivated = bool(other is not None
+                           and getattr(other, "is_deactivated", False)
+                           and other.id != user.id)
+        by_me, by_them = block_pairs.get(
+            other.id if other else None, (False, False))
         out.append({
             "application_id": app.id,
             "job_id": job.id,
             "job_title": job.title,
             "application_status": app.status,
             "other_user_id": other.id if other else None,
-            "other_name": other.full_name if other else "Unknown",
+            "other_name": _display_name(other, user.id),
             "other_role": other.role if other else None,
-            "other_has_avatar": bool(other and other.has_avatar),
+            "other_has_avatar": bool(other and other.has_avatar
+                                     and not deactivated),
+            "other_deactivated": deactivated,
             "company_name": (other.company_name if other
-                             and other.role == "employer" else None),
+                             and other.role == "employer"
+                             and not deactivated else None),
             "last_message": {
                 "id": last.id,
                 "content": (DELETED_BODY
@@ -182,13 +207,55 @@ def conversations(limit: int = Query(50, ge=1, le=100),
                 "created_at": last.created_at,
             },
             "unread_count": unread.get(app.id, 0),
-            "is_blocked": _blocked_between(db, user.id, other.id)
-            if other else False,
+            "is_blocked": bool(by_me or by_them),
+            "blocked_by_me": bool(by_me),
+            "blocked_by_them": bool(by_them),
             "last_message_at": last.created_at,
             "interview_at": getattr(app, "interview_at", None),
         })
     return {"conversations": out, "total": total,
             "has_more": offset + len(out) < total}
+
+
+@router.get("/blocked-users",
+            dependencies=[Depends(rate_limit("blocked-list", 120,
+                                             per_user=True))])
+def blocked_users(user: User = Depends(get_current_user),
+                  db: Session = Depends(get_db)):
+    """Users the CURRENT user has blocked (only their own blocks;
+    people who blocked them are not listed).
+    -> {blocked: [{user_id, full_name, role, blocked_at}]}"""
+    rows = (db.query(BlockedUser, User)
+            .outerjoin(User, User.id == BlockedUser.blocked_id)
+            .filter(BlockedUser.blocker_id == user.id)
+            .order_by(BlockedUser.created_at.desc(),
+                      BlockedUser.id.desc())
+            .limit(500).all())
+    return {"blocked": [
+        {"user_id": row.blocked_id,
+         "full_name": _display_name(target, user.id),
+         "role": target.role if target else None,
+         "blocked_at": row.created_at}
+        for row, target in rows]}
+
+
+@router.delete("/blocked-users/{user_id}",
+               dependencies=[Depends(rate_limit("unblock", 60,
+                                                per_user=True))])
+def unblock_user(user_id: int,
+                 user: User = Depends(get_current_user),
+                 db: Session = Depends(get_db)):
+    """Unblock: removes only the current user's block. If the other
+    party also blocked them, the response says so honestly:
+    {ok, blocked_by_me: false, blocked_by_them: true,
+     is_blocked: true} — still blocked, not by you."""
+    db.query(BlockedUser).filter(
+        BlockedUser.blocker_id == user.id,
+        BlockedUser.blocked_id == user_id).delete(
+            synchronize_session=False)
+    db.commit()
+    return {"ok": True, "blocked_user_id": user_id,
+            **_block_fields(db, user.id, user_id)}
 
 
 @router.get("/application/{app_id}", response_model=MessagesPage,
@@ -200,7 +267,6 @@ def get_messages(app_id: int, limit: int = Query(100, ge=1, le=200),
                  user: User = Depends(get_current_user),
                  db: Session = Depends(get_db)):
     app, job = _verify_access(app_id, user, db)
-    _employer_read_guard(app, job, user, db)
     q = db.query(Message).filter(Message.application_id == app_id)
     if before_id is not None:
         q = q.filter(Message.id < before_id)
@@ -212,13 +278,21 @@ def get_messages(app_id: int, limit: int = Query(100, ge=1, le=200),
     names = {}
     sender_ids = {m.sender_id for m in rows}
     if sender_ids:
-        names = {u.id: u.full_name for u in
+        names = {u.id: _display_name(u, user.id) for u in
                  db.query(User).filter(User.id.in_(sender_ids)).all()}
     messages = [_out(m, names.get(m.sender_id, "Unknown")) for m in rows]
     oldest = rows[0].id if rows else None
+    other = _counterpart(app, job, user, db)
     return {"messages": messages, "has_more": has_more,
             "oldest_id": oldest,
-            "next_before_id": oldest if has_more else None}
+            "next_before_id": oldest if has_more else None,
+            **_block_fields(db, user.id, other.id if other else None),
+            "other_user_id": other.id if other else None,
+            "other_name": _display_name(other, user.id),
+            "other_deactivated": bool(
+                other is not None
+                and getattr(other, "is_deactivated", False)
+                and other.id != user.id)}
 
 
 @router.post("/application/{app_id}", response_model=MessageOut,
@@ -254,8 +328,9 @@ def send_message(app_id: int, data: MessageCreate,
                                  "messaging is closed")
     if _blocked_between(db, user.id, other.id if other else -1):
         db.rollback()
-        raise HTTPException(403, "Messaging is unavailable between "
-                                 "you and this user")
+        raise HTTPException(403, "Messaging is blocked between you "
+                                 "and this user because one of you "
+                                 "has blocked the other")
     m = Message(application_id=app_id, sender_id=user.id,
                 content=data.content.strip())
     db.add(m)
@@ -274,7 +349,6 @@ def send_message(app_id: int, data: MessageCreate,
 def mark_read(app_id: int, user: User = Depends(get_current_user),
               db: Session = Depends(get_db)):
     app, job = _verify_access(app_id, user, db)
-    _employer_read_guard(app, job, user, db)
     db.query(Message).filter(
         Message.application_id == app_id,
         Message.sender_id != user.id,

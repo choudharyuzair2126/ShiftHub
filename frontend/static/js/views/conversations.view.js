@@ -30,7 +30,10 @@ function normalizeConversation(c) {
     lastMessage: c.last_message?.content || c.last_message || c.last_content || "",
     lastAt: c.last_message_at || c.updated_at || c.created_at || "",
     unread: Number(c.unread_count ?? c.unread ?? 0) || 0,
-    blocked: !!(c.is_blocked || c.blocked),
+    blockedByMe: !!c.blocked_by_me,
+    blockedByThem: !!c.blocked_by_them,
+    blockedUnknown: !c.blocked_by_me && !c.blocked_by_them && !!(c.is_blocked || c.blocked),
+    directionKnown: typeof c.blocked_by_me === "boolean" || typeof c.blocked_by_them === "boolean",
   };
 }
 
@@ -70,7 +73,7 @@ export function conversationsView() {
   const mySeq = ++seq;
   const cap = captureSession();
   state = { rows: [], offset: 0, hasMore: false, loadingMore: false, fallback: false };
-  setTimeout(() => load(mySeq, cap), 0);
+  setTimeout(() => { load(mySeq, cap); loadBlockedUsers(mySeq, cap); }, 0);
   return `
   <section class="section"><div class="container" style="max-width:820px">
     <div class="badge badge--brand">Inbox</div>
@@ -79,6 +82,7 @@ export function conversationsView() {
     <div id="conversations-list" class="mt-4">
       <div class="empty"><div class="text-muted">Loading conversations…</div></div>
     </div>
+    <div id="blocked-users" class="mt-6"></div>
   </div></section>`;
 }
 
@@ -111,9 +115,13 @@ function rowHTML(c) {
   return `
   <button type="button" class="card" data-conversation="${escape(c.appId)}"
     data-name="${escape(c.name)}" data-job="${escape(c.jobTitle)}" data-other-id="${escape(c.otherUserId || "")}"
+    data-blocked-by-me="${c.blockedByMe ? "1" : ""}" data-blocked-by-them="${c.blockedByThem ? "1" : ""}"
+    data-blocked-unknown="${c.blockedUnknown ? "1" : ""}" data-direction-known="${c.directionKnown ? "1" : ""}"
     style="display:block;width:100%;text-align:left;cursor:pointer;margin-bottom:.75rem">
     <div class="flex justify-between gap-2" style="flex-wrap:wrap">
-      <b>${escape(c.name)}${c.blocked ? ` <span class="badge badge--rose">Blocked</span>` : ""}</b>
+      <b>${escape(c.name)}${c.blockedByMe ? ` <span class="badge badge--rose" data-block-badge>You blocked</span>`
+        : c.blockedByThem ? ` <span class="badge badge--rose" data-block-badge>Blocked you</span>`
+        : c.blockedUnknown ? ` <span class="badge badge--rose" data-block-badge>Blocked</span>` : ""}</b>
       <span class="text-xs text-muted">${c.lastAt ? escape(formatDateTime(c.lastAt)) : ""}</span>
     </div>
     <div class="text-sm text-muted">Re: ${escape(c.jobTitle)}</div>
@@ -162,7 +170,74 @@ function bindRows(list) {
     btn.dataset.bound = "1";
     btn.addEventListener("click", () => {
       openChatModal(Number(btn.dataset.conversation), btn.dataset.name,
-        btn.dataset.job, Number(btn.dataset.otherId) || null);
+        btn.dataset.job, Number(btn.dataset.otherId) || null, {
+          blockedByMe: btn.dataset.blockedByMe === "1",
+          blockedByThem: btn.dataset.blockedByThem === "1",
+          blockedUnknown: btn.dataset.blockedUnknown === "1",
+          directionKnown: btn.dataset.directionKnown === "1",
+        });
     });
   });
+}
+
+// Blocked-users list: a block must be undoable without opening the
+// chat (the chat may be unreachable / the other party blocked too).
+async function fetchBlockedUsers() {
+  try {
+    return await api.get("/api/messages/blocked-users");
+  } catch (e) {
+    if (e.status !== 404 && e.status !== 405) throw e;
+    return api.get("/api/users/me/blocked"); // older backend route
+  }
+}
+async function loadBlockedUsers(mySeq, cap) {
+  const mount = document.getElementById("blocked-users");
+  if (!mount) return;
+  try {
+    const data = await fetchBlockedUsers();
+    if (mySeq !== seq || !mount.isConnected || !isSessionCurrent(cap)) return;
+    const rows = Array.isArray(data?.blocked) ? data.blocked
+      : Array.isArray(data) ? data : [];
+    if (!rows.length) { mount.innerHTML = ""; return; }
+    mount.innerHTML = `
+      <h2 style="font-size:1.15rem">Blocked users</h2>
+      <p class="text-muted text-sm">People you have blocked. They can't message you. Unblock to allow messages again.</p>
+      ${rows.map(u => `
+        <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:.75rem;flex-wrap:wrap;margin-bottom:.75rem" data-blocked-user="${escape(u.user_id)}">
+          <span><b>${escape(u.full_name || `User #${u.user_id}`)}</b>
+            <span class="text-xs text-muted">${escape(u.role || "")}${u.blocked_at ? ` · blocked ${escape(formatDateTime(u.blocked_at))}` : ""}</span></span>
+          <button type="button" class="btn btn--ghost btn--sm" data-unblock="${escape(u.user_id)}">Unblock</button>
+        </div>`).join("")}`;
+    mount.querySelectorAll("[data-unblock]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        const userId = Number(btn.dataset.unblock);
+        try {
+          await api.del(`/api/users/${userId}/block`);
+          if (!isSessionCurrent(cap)) return;
+          toast.success("User unblocked.");
+          document.querySelectorAll(`[data-conversation][data-other-id="${userId}"]`)
+            .forEach(row => {
+              row.dataset.blockedByMe = "";
+              row.dataset.directionKnown = "1";
+              if (row.dataset.blockedByThem === "1") {
+                const badge = row.querySelector("[data-block-badge]");
+                if (badge) badge.textContent = "Blocked you";
+              } else {
+                row.querySelector("[data-block-badge]")?.remove();
+              }
+            });
+          loadBlockedUsers(mySeq, cap);
+        } catch (e) {
+          if (isSessionCurrent(cap)) toast.error(e.message || "Could not unblock this user.");
+          if (btn.isConnected) btn.disabled = false;
+        }
+      });
+    });
+  } catch {
+    // Non-fatal: the inbox itself already loaded. Leave section empty
+    // rather than erroring the whole page for a secondary list.
+    if (mount.isConnected && isSessionCurrent(cap)) mount.innerHTML = "";
+  }
 }

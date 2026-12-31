@@ -12,7 +12,7 @@ import { authVM } from "../viewmodels/auth.vm.js";
 import { changePasswordHTML, bindChangePassword } from "./change-password.view.js";
 import { avatarHtml } from "./avatar.view.js";
 import { avatarSectionHTML, bindAvatarSection, emailChangeHTML, bindEmailChange, emailPrefsHTML, bindEmailPrefs, dangerZoneHTML, bindDangerZone, securitySectionHTML, bindSecuritySection } from "./account-sections.view.js";
-import { formatDate, formatInterviewPKT, matchScoreLabel, todayPKT, addDaysDateStr, mailtoHref, telHref } from "../core/format.js";
+import { formatDate, formatInterviewPKT, matchScoreLabel, todayPKT, addDaysDateStr, mailtoHref, telHref, safeLinkHtml } from "../core/format.js";
 import { shiftPickerHTML, bindShiftPicker } from "./shift-picker.view.js";
 
 let currentApplicants = []; // module-scoped: applicant PII never goes on window
@@ -356,7 +356,7 @@ function openPostModal(editJob = null, duplicate = false) {
         </div>
 
         <!-- AI DRAFT BUTTON BANNER -->
-        <div style="background:rgba(99, 102, 241, 0.1);border:1px solid rgba(99, 102, 241, 0.2);color:var(--brand-700);padding:.75rem;border-radius:var(--radius-sm);font-size:.85rem;margin-bottom:1.25rem;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.5rem;">
+        <div style="background:rgba(99, 102, 241, 0.1);border:1px solid rgba(99, 102, 241, 0.2);color:var(--c-brand-text);padding:.75rem;border-radius:var(--radius-sm);font-size:.85rem;margin-bottom:1.25rem;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.5rem;">
           <span><b>Short on time?</b> Just enter a title and let AI write the rest.</span>
           <button type="button" class="btn btn--primary btn--sm" id="ai-draft-btn">✨ AI Auto-Fill</button>
         </div>
@@ -715,7 +715,7 @@ function applicantRowHTML(a, job) {
           ${a.student_city ? `📍 ${escape(a.student_city)}` : ""}
           ${a.student_experience ? ` · ⏰ ${escape(a.student_experience)}` : ""}
         </div>
-        ${a.interview_at && a.status !== "rejected" && a.status !== "withdrawn" ? `<div class="text-xs mt-1" style="color:var(--brand-700,#0f766e);font-weight:600">📅 Interview: ${escape(formatInterviewPKT(a.interview_at))}${location ? `<div class="text-muted" style="font-weight:400">📍 ${escape(location)}</div>` : ""}${a.interview_note ? `<div class="text-muted" style="font-weight:400;white-space:pre-wrap;word-break:break-word">${escape(a.interview_note)}</div>` : ""}${response ? `<div class="text-muted" style="font-weight:400">Response: ${escape(response.replace(/_/g, " "))}</div>` : ""}</div>` : ""}
+        ${a.interview_at && a.status !== "rejected" && a.status !== "withdrawn" ? `<div class="text-xs mt-1" style="color:var(--c-brand-text);font-weight:600">📅 Interview: ${escape(formatInterviewPKT(a.interview_at))}${location ? `<div class="text-muted" style="font-weight:400">📍 ${safeLinkHtml(location, escape)}</div>` : ""}${a.interview_note ? `<div class="text-muted" style="font-weight:400;white-space:pre-wrap;word-break:break-word">${escape(a.interview_note)}</div>` : ""}${response ? `<div class="text-muted" style="font-weight:400">Response: ${escape(response.replace(/_/g, " "))}</div>` : ""}</div>` : ""}
       </td>
       <td><span class="badge badge--brand">${escape(matchScoreLabel(a.match_score))}</span></td>
       <td>
@@ -798,7 +798,7 @@ async function openApplicants(jobId, jobs) {
             </table>
           </div>
           <p class="text-muted text-sm mt-3" data-applicants-showing></p>
-          ${page.hasMore ? `<div class="text-center mt-3"><button class="btn btn--ghost btn--sm" data-applicants-load-more>Load more applicants</button></div>` : ""}`
+          <div class="text-center mt-3" data-applicants-more-wrap></div>`
           : `<div class="empty"><p>No applications yet.</p></div>`}
       </div>
     </div>`;
@@ -879,8 +879,12 @@ async function openApplicants(jobId, jobs) {
     });
   };
 
+  // Only checked AND visible rows: a row hidden by a filter must
+  // never be bulk-acted on sight-unseen.
   const selectedIds = () =>
-    [...root.querySelectorAll("[data-bulk-select]:checked")].map(el => Number(el.dataset.bulkSelect));
+    [...root.querySelectorAll("[data-bulk-select]:checked")]
+      .filter(el => el.closest("[data-applicant-row]")?.style.display !== "none")
+      .map(el => Number(el.dataset.bulkSelect));
   const syncBulk = () => {
     const n = selectedIds().length;
     root.querySelectorAll("[data-bulk-shortlist], [data-bulk-reject]")
@@ -888,17 +892,57 @@ async function openApplicants(jobId, jobs) {
     const label = root.querySelector("[data-bulk-count]");
     if (label) label.textContent = n ? `${n} selected` : "";
   };
-  const applyApplicantFilter = () => {
-    const q = (root.querySelector("[data-applicant-search]")?.value || "").trim().toLowerCase();
-    const status = root.querySelector("[data-applicant-status-filter]")?.value || "";
-    root.querySelectorAll("[data-applicant-row]").forEach(row => {
-      const matches = (!q || (row.dataset.search || "").includes(q))
-        && (!status || row.dataset.rowStatus === status);
-      row.style.display = matches ? "" : "none";
-    });
+  // Search/status go to the SERVER (q + status params, debounced):
+  // filtering only the loaded page hid matching applicants on later
+  // pages. Reload replaces the list from offset 0.
+  const applicantQuery = { q: "", status: "" };
+  let reloadSeq = 0;
+  let searchTimer = null;
+  const paintLoadMore = () => {
+    const wrap = root.querySelector("[data-applicants-more-wrap]");
+    if (!wrap) return;
+    wrap.innerHTML = applicantsState.hasMore
+      ? `<button class="btn btn--ghost btn--sm" data-applicants-load-more>Load more applicants</button>` : "";
+    wrap.querySelector("[data-applicants-load-more]")
+      ?.addEventListener("click", loadMoreApplicants);
   };
-  root.querySelector("[data-applicant-search]")?.addEventListener("input", applyApplicantFilter);
-  root.querySelector("[data-applicant-status-filter]")?.addEventListener("change", applyApplicantFilter);
+  const reloadApplicants = async () => {
+    const myReload = ++reloadSeq;
+    const cap = captureSession();
+    try {
+      const next = await employerVM.applicants(jobId, APPLICANTS_PAGE_SIZE, 0, applicantQuery);
+      if (myReload !== reloadSeq || !isModalCurrent(modalEl) || !isSessionCurrent(cap)) return;
+      currentApplicants = next.apps;
+      applicantsState = { offset: next.apps.length, hasMore: next.hasMore,
+                          total: next.total, loadingMore: false };
+      const tbody = root.querySelector("[data-applicants-tbody]");
+      if (tbody) tbody.innerHTML = next.apps.length
+        ? next.apps.map(a => applicantRowHTML(a, job)).join("")
+        : `<tr><td colspan="5"><div class="empty"><p>No applicants match your search.</p></div></td></tr>`;
+      const countEl = root.querySelector("[data-applicants-count]");
+      if (countEl) countEl.textContent = String(next.total ?? `${next.apps.length}${next.hasMore ? "+" : ""}`);
+      const selectAll = root.querySelector("[data-bulk-select-all]");
+      if (selectAll) selectAll.checked = false;
+      bindRows();
+      syncBulk();
+      showingLabel();
+      paintLoadMore();
+    } catch (err) {
+      if (myReload === reloadSeq && isModalCurrent(modalEl) && isSessionCurrent(cap)) {
+        toast.error(err.message || "Could not search applicants.");
+      }
+    }
+  };
+  const applyApplicantFilter = () => { /* server-filtered: nothing to hide client-side */ };
+  root.querySelector("[data-applicant-search]")?.addEventListener("input", (e) => {
+    applicantQuery.q = e.currentTarget.value.trim();
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(reloadApplicants, 300);
+  });
+  root.querySelector("[data-applicant-status-filter]")?.addEventListener("change", (e) => {
+    applicantQuery.status = e.currentTarget.value || "";
+    reloadApplicants();
+  });
   root.querySelector("[data-bulk-select-all]")?.addEventListener("change", (e) => {
     root.querySelectorAll("[data-applicant-row]").forEach(row => {
       if (row.style.display === "none") return; // only visible rows
@@ -914,23 +958,43 @@ async function openApplicants(jobId, jobs) {
     const cap = captureSession();
     root.querySelectorAll("[data-bulk-shortlist], [data-bulk-reject]")
       .forEach(b => { b.disabled = true; });
-    const results = await Promise.allSettled(ids.map(id => employerVM.setStatus(id, status)));
-    if (!isModalCurrent(modalEl) || !isSessionCurrent(cap)) return;
-    let ok = 0;
-    results.forEach((r, i) => {
-      if (r.status !== "fulfilled") return;
-      ok++;
-      const cached = currentApplicants.find(x => x.id === ids[i]);
-      if (cached) cached.status = status;
-      const row = root.querySelector(`[data-applicant-row="${ids[i]}"]`);
-      if (row && cached) row.outerHTML = applicantRowHTML(cached, job); // chat/interview buttons follow status
-    });
-    bindRows();
-    applyApplicantFilter();
-    syncBulk();
-    const failed = ids.length - ok;
-    if (ok) toast.success(`${ok} applicant${ok === 1 ? "" : "s"} ${status}.`);
-    if (failed) toast.error(`${failed} could not be updated — please retry.`);
+    try {
+      // Bulk endpoint, chunked to its 100-id contract maximum (a
+      // selection spanning several loaded pages can exceed it).
+      const acted = [];
+      const skipped = [];
+      for (let i = 0; i < ids.length; i += 100) {
+        const chunk = ids.slice(i, i + 100);
+        const res = await employerVM.bulkStatus(jobId, chunk, status);
+        if (!isModalCurrent(modalEl) || !isSessionCurrent(cap)) return;
+        const actedRaw = res?.acted ?? res?.updated ?? res?.application_ids;
+        acted.push(...(Array.isArray(actedRaw) ? actedRaw.map(Number)
+          : (res?.ok ? chunk : [])));
+        if (Array.isArray(res?.skipped)) skipped.push(...res.skipped);
+      }
+      acted.forEach(id => {
+        const cached = currentApplicants.find(x => x.id === id);
+        if (cached) cached.status = status;
+        const row = root.querySelector(`[data-applicant-row="${id}"]`);
+        if (row && cached) row.outerHTML = applicantRowHTML(cached, job);
+      });
+      bindRows();
+      syncBulk();
+      if (acted.length) toast.success(`${acted.length} applicant${acted.length === 1 ? "" : "s"} ${status}.`);
+      if (skipped.length) {
+        const reason = skipped[0]?.reason ? ` (${skipped[0].reason})` : "";
+        toast.error(`${skipped.length} skipped${reason}.`);
+      }
+      if (!acted.length && !skipped.length) toast.error("No applicants were updated.");
+      // With a status/search filter active, acted rows may no longer
+      // belong in the list — reload so the list tells the truth.
+      if (acted.length && (applicantQuery.status || applicantQuery.q)) reloadApplicants();
+    } catch (err) {
+      if (isModalCurrent(modalEl) && isSessionCurrent(cap)) {
+        toast.error(err.message || "Bulk update failed — please retry.");
+      }
+      syncBulk();
+    }
   };
   root.querySelector("[data-bulk-shortlist]")?.addEventListener("click", (e) => bulkAction("shortlisted", e.currentTarget));
   root.querySelector("[data-bulk-reject]")?.addEventListener("click", (e) => bulkAction("rejected", e.currentTarget));
@@ -991,15 +1055,16 @@ async function openApplicants(jobId, jobs) {
   };
   bindRows();
 
-  root.querySelector("[data-applicants-load-more]")?.addEventListener("click", async (e) => {
+  async function loadMoreApplicants(e) {
     const btn = e.currentTarget;
     if (btn.disabled || applicantsState.loadingMore || !applicantsState.hasMore) return;
     applicantsState.loadingMore = true;
     btn.disabled = true; btn.textContent = "Loading…";
     const requestedOffset = applicantsState.offset;
+    const cap = captureSession();
     try {
-      const next = await employerVM.applicants(jobId, APPLICANTS_PAGE_SIZE, requestedOffset);
-      if (!isModalCurrent(modalEl)) return;
+      const next = await employerVM.applicants(jobId, APPLICANTS_PAGE_SIZE, requestedOffset, applicantQuery);
+      if (!isModalCurrent(modalEl) || !isSessionCurrent(cap)) return;
       const seen = new Set(currentApplicants.map(a => String(a.id)));
       const fresh = next.apps.filter(a => !seen.has(String(a.id)));
       currentApplicants = [...currentApplicants, ...fresh];
@@ -1009,15 +1074,14 @@ async function openApplicants(jobId, jobs) {
       root.querySelector("[data-applicants-tbody]")
         ?.insertAdjacentHTML("beforeend", fresh.map(a => applicantRowHTML(a, job)).join(""));
       bindRows();
-      applyApplicantFilter();
       showingLabel();
-      if (!applicantsState.hasMore) btn.remove();
-      else { btn.disabled = false; btn.textContent = "Load more applicants"; }
+      paintLoadMore();
     } catch (err) {
       if (isModalCurrent(modalEl)) toast.error(err.message || "Could not load more applicants.");
       if (btn.isConnected) { btn.disabled = false; btn.textContent = "Load more applicants"; }
     } finally { applicantsState.loadingMore = false; }
-  });
+  }
+  paintLoadMore();
 
   root.querySelector("[data-auto-shortlist]")?.addEventListener("click", async (e) => {
     const btn = e.currentTarget;
@@ -1200,13 +1264,13 @@ function openProfileModal(a) {
           <div class="card" style="padding:1rem">
             <div class="stat__label">Email</div>
             <div style="margin-top:.25rem;font-size:.92rem;word-break:break-all">
-              ${a.student_email ? `<a href="${escape(mailtoHref(a.student_email))}" style="color:var(--brand-600)">${escape(a.student_email)}</a>` : "—"}
+              ${a.student_email ? `<a href="${escape(mailtoHref(a.student_email))}" style="color:var(--c-brand-text)">${escape(a.student_email)}</a>` : "—"}
             </div>
           </div>
           <div class="card" style="padding:1rem">
             <div class="stat__label">Phone</div>
             <div style="margin-top:.25rem;font-size:.92rem">
-              ${a.student_phone ? `<a href="${escape(telHref(a.student_phone))}" style="color:var(--brand-600)">${escape(a.student_phone)}</a>` : "—"}
+              ${a.student_phone ? `<a href="${escape(telHref(a.student_phone))}" style="color:var(--c-brand-text)">${escape(a.student_phone)}</a>` : "—"}
             </div>
           </div>
           <div class="card" style="padding:1rem">

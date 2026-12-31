@@ -6,8 +6,10 @@ from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
-from fastapi.responses import Response
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse, Response
+from pydantic import (BaseModel, ConfigDict, EmailStr, Field,
+                      ValidationError, field_validator)
 from sqlalchemy import func, or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -16,8 +18,8 @@ from ..database import get_db
 from ..ratelimit import rate_limit
 from ..deps import require_role
 from ..models import (
-    AdminAuditLog, Application, ContactMessage, Job, Notification, User,
-    VerificationRequest, deadline_is_expired,
+    AdminAuditLog, Application, ContactMessage, Job, Notification,
+    PendingAiAction, User, VerificationRequest, deadline_is_expired,
 )
 from ..schemas import (
     AdminApplicationOut, AdminDeleteUserRequest, AdminJobOut, AdminJobRejectRequest,
@@ -33,7 +35,8 @@ from ..services.interview_cleanup import (
     clear_interviews_for_job, clear_interviews_for_user,
 )
 from ..security import hash_password, hash_token, new_token
-from ..services.email_service import (admin_invite_email, announcement_email,
+from ..services.email_service import (admin_demoted_email,
+                                      admin_invite_email, announcement_email,
                                       clean_header_value, contact_reply_email,
                                       email_pref, job_decision_email,
                                       reactivation_email, reset_email,
@@ -80,12 +83,58 @@ def _email_mismatch_for(msg: ContactMessage, db: Session,
         func.lower(User.email) == claimed).first() is not None
 
 
-def _queue_email(**kwargs) -> None:
+def _queue_email(**kwargs) -> bool:
+    """Queue one email; True only if it actually entered the bounded
+    send queue (False = dropped, e.g. queue full). Callers that report
+    counts (broadcast) must use this, not the intended count."""
     try:
-        send_email(**kwargs)
+        return bool(send_email(**kwargs))
     except Exception as e:  # send_email queues; guard anyway
         print(f"⚠️  Admin-triggered email queue failed: "
               f"{type(e).__name__}: {e}")
+        return False
+
+
+def _lock_state(user: User):
+    """(is_locked, locked_until) for the admin LOCKED badge. Locked
+    only while lockout_until is in the future; an expired timestamp
+    left on the row is not a lock. DB datetimes are naive UTC."""
+    until = getattr(user, "lockout_until", None)
+    if until is None:
+        return False, None
+    aware = until if until.tzinfo else until.replace(tzinfo=timezone.utc)
+    if aware > datetime.now(timezone.utc):
+        return True, until
+    return False, None
+
+
+# --- Admin list pagination contract -------------------------------------
+# Every admin list accepts ?limit=&offset=. limit is capped per list
+# (default = the historical cap when omitted). When the caller passes
+# limit explicitly, the response is an envelope
+#   {"items": [...], "has_more": bool, "total": int,
+#    "limit": int, "offset": int}
+# Without limit, the historical bare JSON list is returned (existing
+# callers/tests). Both shapes carry X-Has-More / X-Total-Count headers.
+def _page(query, limit, offset, default_limit, max_limit):
+    """Apply limit/offset in SQL (fetching one extra row to know
+    has_more) and return (rows, has_more, total, effective_limit)."""
+    effective = default_limit if limit is None else max(1, min(limit, max_limit))
+    total = query.order_by(None).count()
+    rows = query.offset(offset).limit(effective + 1).all()
+    return rows[:effective], len(rows) > effective, total, effective
+
+
+def _page_response(items, limit, offset, has_more, total, effective):
+    headers = {"X-Has-More": "true" if has_more else "false",
+               "X-Total-Count": str(total)}
+    if limit is None:  # legacy bare-list shape
+        return JSONResponse(content=jsonable_encoder(items), headers=headers)
+    return JSONResponse(
+        content=jsonable_encoder({
+            "items": items, "has_more": has_more, "total": total,
+            "limit": effective, "offset": offset}),
+        headers=headers)
 
 
 @router.get("/stats", dependencies=[Depends(rate_limit("admin-list", 600, per_user=True))])
@@ -123,6 +172,7 @@ def stats(admin: User = Depends(require_role("admin")), db: Session = Depends(ge
             dependencies=[Depends(rate_limit("admin-list", 600, per_user=True))])
 def list_verifications(status: str = "pending",
                        q: Optional[str] = None,
+                       limit: Optional[int] = Query(None, ge=1),
                        offset: int = Query(0, ge=0),
                        admin: User = Depends(require_role("admin")),
                        db: Session = Depends(get_db)):
@@ -139,11 +189,12 @@ def list_verifications(status: str = "pending",
                      VerificationRequest.registration_number.ilike(like, escape="\\"),
                      User.full_name.ilike(like, escape="\\"),
                      User.email.ilike(like, escape="\\"))))
-    q = query
-    rows = (q.order_by(VerificationRequest.created_at.desc(),
-                       VerificationRequest.id.desc())
-            .offset(offset).limit(200).all())
-    return [request_out(r, db, enrich=True) for r in rows]
+    rows, has_more, total, effective = _page(
+        query.order_by(VerificationRequest.created_at.desc(),
+                       VerificationRequest.id.desc()),
+        limit, offset, default_limit=200, max_limit=200)
+    items = [request_out(r, db, enrich=True) for r in rows]
+    return _page_response(items, limit, offset, has_more, total, effective)
 
 
 def _claim_review(request_id: int, admin: User, new_status: str, reason: str,
@@ -278,6 +329,7 @@ def reject(request_id: int, data: AdminRejectRequest,
 @router.get("/users", response_model=List[AdminUserOut], dependencies=[Depends(rate_limit("admin-list", 600, per_user=True))])
 def list_users(q: Optional[str] = None, role: Optional[str] = None,
                status: Optional[str] = None,
+               limit: Optional[int] = Query(None, ge=1),
                offset: int = Query(0, ge=0),
                admin: User = Depends(require_role("admin")),
                db: Session = Depends(get_db)):
@@ -294,17 +346,20 @@ def list_users(q: Optional[str] = None, role: Optional[str] = None,
         like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         query = query.filter(or_(User.full_name.ilike(like, escape="\\"), User.email.ilike(like, escape="\\"),
                                  User.company_name.ilike(like, escape="\\")))
-    rows = (query.order_by(User.created_at.desc(), User.id.desc())
-            .offset(offset).limit(200).all())
+    rows, has_more, total, effective = _page(
+        query.order_by(User.created_at.desc(), User.id.desc()),
+        limit, offset, default_limit=200, max_limit=200)
     out = []
     for u in rows:
         item = AdminUserOut.model_validate(u)
+        item.is_primary_admin = bool(getattr(u, "is_primary_admin", False))
+        item.is_locked, item.locked_until = _lock_state(u)
         item.jobs_count = db.query(func.count(Job.id)).filter(Job.employer_id == u.id).scalar() or 0
         item.applications_count = (
             db.query(func.count(Application.id)).filter(Application.student_id == u.id).scalar() or 0
         )
         out.append(item)
-    return out
+    return _page_response(out, limit, offset, has_more, total, effective)
 
 
 @router.get("/users/{user_id}", response_model=AdminUserDetailOut,
@@ -318,6 +373,8 @@ def user_detail(user_id: int, admin: User = Depends(require_role("admin")),
     if not u:
         raise HTTPException(404, "User not found")
     item = AdminUserDetailOut.model_validate(u)
+    item.is_primary_admin = bool(getattr(u, "is_primary_admin", False))
+    item.is_locked, item.locked_until = _lock_state(u)
     item.email_verified = bool(u.is_verified)
     item.has_resume = bool(u.resume_path)
     item.applications_count = (
@@ -448,6 +505,12 @@ def suspend_user(user_id: int, data: AdminSuspendRequest,
                 "suspended_at": fresh.suspended_at}
     db.expire(user)  # reload claimed values
     if data.suspended:
+        # A pending AI-action proposal must not survive suspension
+        # and execute after a quick reactivation.
+        db.query(PendingAiAction).filter(
+            PendingAiAction.user_id == user.id,
+            PendingAiAction.status == "pending").update(
+                {"status": "cancelled"}, synchronize_session=False)
         # Stranded interviews (own, or on an employer's jobs) are
         # cleared + students notified, in this same transaction.
         clear_interviews_for_user(
@@ -458,6 +521,13 @@ def suspend_user(user_id: int, data: AdminSuspendRequest,
                f"Your account has been suspended. Reason: {reason}. "
                "You can log in with limited access to appeal or "
                "resubmit verification.")
+    elif getattr(user, "is_deactivated", False):
+        # Suspension lifted but the user paused the account themselves:
+        # do not promise normal login — they must reactivate first.
+        notify(db, user.id, "Suspension lifted",
+               "Your suspension has been lifted. Your account is "
+               "still deactivated, so log in and choose Reactivate "
+               "to come back to ShiftHub.")
     else:
         notify(db, user.id, "Account reactivated",
                "Your account has been reactivated. Welcome back to ShiftHub.")
@@ -468,6 +538,7 @@ def suspend_user(user_id: int, data: AdminSuspendRequest,
     # Capture everything the email needs, commit first, then queue the
     # mail: a mail failure must never fail/roll back the suspension.
     email_to, email_name = user.email, user.full_name
+    email_deactivated = bool(getattr(user, "is_deactivated", False))
     result = {"ok": True, "is_suspended": bool(user.is_suspended),
               "suspension_reason": user.suspension_reason or "",
               "suspended_at": user.suspended_at}
@@ -484,8 +555,11 @@ def suspend_user(user_id: int, data: AdminSuspendRequest,
         else:
             send_email(
                 to=email_to,
-                subject="Your ShiftHub account has been reactivated",
-                html=reactivation_email(email_name),
+                subject=("Your ShiftHub suspension has been lifted"
+                         if email_deactivated else
+                         "Your ShiftHub account has been reactivated"),
+                html=reactivation_email(email_name,
+                                        deactivated=email_deactivated),
                 to_name=email_name,
             )
     except Exception as e:  # send_email queues; guard anyway
@@ -597,10 +671,20 @@ def override_verification(user_id: int, data: AdminVerificationOverride,
     audit(db, admin, "verification_override", "user", user.id, f"Set to {data.status}")
     email_to, email_name = user.email, user.full_name
     db.commit()
-    if data.status == "verified":  # essential decision mail
+    # Essential decision mail either way: losing the verified badge by
+    # admin override must not be silent.
+    if data.status == "verified":
         _queue_email(to=email_to, to_name=email_name,
                      subject="Verification approved ✓",
                      html=verification_decision_email(email_name, True))
+    else:
+        _queue_email(
+            to=email_to, to_name=email_name,
+            subject="Your ShiftHub verification was removed",
+            html=verification_decision_email(
+                email_name, False, "",
+                "An admin removed your verified status. You can "
+                "submit verification again from your account."))
     for provider, key, rtype in file_metas:  # storage cleanup after commit
         storage.delete_file(provider, key, rtype)
     return {"ok": True, "verification_status": user.verification_status}
@@ -609,6 +693,7 @@ def override_verification(user_id: int, data: AdminVerificationOverride,
 @router.get("/jobs", response_model=List[AdminJobOut], dependencies=[Depends(rate_limit("admin-list", 600, per_user=True))])
 def list_jobs(q: Optional[str] = None,
               status: Optional[str] = None,
+              limit: Optional[int] = Query(None, ge=1),
               offset: int = Query(0, ge=0),
               admin: User = Depends(require_role("admin")),
               db: Session = Depends(get_db)):
@@ -620,9 +705,33 @@ def list_jobs(q: Optional[str] = None,
     elif status in ("pending", "rejected"):
         query = query.filter(Job.moderation_status == status)
     if q:
-        query = query.filter(Job.title.ilike("%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%", escape="\\"))
-    rows = (query.order_by(Job.created_at.desc(), Job.id.desc())
-            .offset(offset).limit(200).all())
+        like = _like(q.strip())
+        query = (query.join(User, Job.employer_id == User.id)
+                 .filter(or_(Job.title.ilike(like, escape="\\"),
+                             Job.city.ilike(like, escape="\\"),
+                             User.full_name.ilike(like, escape="\\"),
+                             User.company_name.ilike(like, escape="\\"),
+                             User.email.ilike(like, escape="\\"))))
+    rows, has_more, total, effective = _page(
+        query.order_by(Job.created_at.desc(), Job.id.desc()),
+        limit, offset, default_limit=200, max_limit=200)
+    # applicant_count uses THE shared definition (jobs.py
+    # _applicant_count_query): non-withdrawn applications from
+    # students neither suspended nor deactivated — batched for the
+    # page instead of one query per row.
+    counts = {}
+    if rows:
+        counts = {job_id: n for job_id, n in
+                  db.query(Application.job_id,
+                           func.count(Application.id))
+                  .join(User, Application.student_id == User.id)
+                  .filter(Application.job_id.in_([j.id for j in rows]),
+                          Application.status != "withdrawn",
+                          or_(User.is_suspended == False,  # noqa: E712
+                              User.is_suspended.is_(None)),
+                          or_(User.is_deactivated == False,  # noqa: E712
+                              User.is_deactivated.is_(None)))
+                  .group_by(Application.job_id).all()}
     out = []
     for j in rows:
         item = AdminJobOut.model_validate(j)
@@ -633,13 +742,9 @@ def list_jobs(q: Optional[str] = None,
         item.employer_verification_status = (
             (j.employer.verification_status or "unverified") if j.employer else "unverified"
         )
-        item.applicant_count = (
-            db.query(func.count(Application.id))
-            .filter(Application.job_id == j.id,
-                    Application.status != "withdrawn").scalar() or 0
-        )
+        item.applicant_count = counts.get(j.id, 0)
         out.append(item)
-    return out
+    return _page_response(out, limit, offset, has_more, total, effective)
 
 
 def _claim_moderation(job_id: int, new_status: str, reason: str,
@@ -797,12 +902,37 @@ def reject_job(job_id: int, data: AdminJobRejectRequest,
 
 
 @router.get("/applications", response_model=List[AdminApplicationOut], dependencies=[Depends(rate_limit("admin-list", 600, per_user=True))])
-def list_applications(offset: int = Query(0, ge=0),
+def list_applications(q: Optional[str] = None,
+                      status: Optional[str] = None,
+                      limit: Optional[int] = Query(None, ge=1),
+                      offset: int = Query(0, ge=0),
                       admin: User = Depends(require_role("admin")),
                       db: Session = Depends(get_db)):
-    rows = (db.query(Application)
-            .order_by(Application.created_at.desc(), Application.id.desc())
-            .offset(offset).limit(100).all())
+    """q searches student name/email, employer name/company/email and
+    job title/city; status filters the application status exactly."""
+    from sqlalchemy.orm import aliased
+    query = db.query(Application)
+    if status:
+        query = query.filter(Application.status == status.strip())
+    if q:
+        like = _like(q.strip())
+        student = aliased(User)
+        employer = aliased(User)
+        query = (query
+                 .join(Job, Application.job_id == Job.id)
+                 .join(student, Application.student_id == student.id)
+                 .join(employer, Job.employer_id == employer.id)
+                 .filter(or_(
+                     student.full_name.ilike(like, escape="\\"),
+                     student.email.ilike(like, escape="\\"),
+                     employer.full_name.ilike(like, escape="\\"),
+                     employer.company_name.ilike(like, escape="\\"),
+                     employer.email.ilike(like, escape="\\"),
+                     Job.title.ilike(like, escape="\\"),
+                     Job.city.ilike(like, escape="\\"))))
+    rows, has_more, total, effective = _page(
+        query.order_by(Application.created_at.desc(), Application.id.desc()),
+        limit, offset, default_limit=100, max_limit=200)
     out = []
     for a in rows:
         item = AdminApplicationOut.model_validate(a)
@@ -814,12 +944,13 @@ def list_applications(offset: int = Query(0, ge=0),
             employer = db.get(User, job.employer_id)
             item.employer_name = employer.full_name if employer else None
         out.append(item)
-    return out
+    return _page_response(out, limit, offset, has_more, total, effective)
 
 
 @router.get("/audit-logs", response_model=List[AuditLogOut], dependencies=[Depends(rate_limit("admin-list", 600, per_user=True))])
 def audit_logs(q: Optional[str] = None,
                action: Optional[str] = None,
+               limit: Optional[int] = Query(None, ge=1),
                offset: int = Query(0, ge=0),
                admin: User = Depends(require_role("admin")),
                db: Session = Depends(get_db)):
@@ -828,30 +959,45 @@ def audit_logs(q: Optional[str] = None,
         query = query.filter(AdminAuditLog.action == action.strip())
     if q:
         like = _like(q.strip())
-        query = query.filter(or_(
-            AdminAuditLog.action.ilike(like, escape="\\"),
-            AdminAuditLog.target_type.ilike(like, escape="\\"),
-            AdminAuditLog.details.ilike(like, escape="\\")))
-    rows = (query
-            .order_by(AdminAuditLog.created_at.desc(), AdminAuditLog.id.desc())
-            .offset(offset).limit(100).all())
+        query = (query.outerjoin(User, AdminAuditLog.admin_id == User.id)
+                 .filter(or_(
+                     AdminAuditLog.action.ilike(like, escape="\\"),
+                     AdminAuditLog.target_type.ilike(like, escape="\\"),
+                     AdminAuditLog.details.ilike(like, escape="\\"),
+                     User.full_name.ilike(like, escape="\\"),
+                     User.email.ilike(like, escape="\\"))))
+    rows, has_more, total, effective = _page(
+        query.order_by(AdminAuditLog.created_at.desc(),
+                       AdminAuditLog.id.desc()),
+        limit, offset, default_limit=100, max_limit=200)
     out = []
     for r in rows:
         item = AuditLogOut.model_validate(r)
         item.admin_name = r.admin.full_name if r.admin else None
         out.append(item)
-    return out
+    return _page_response(out, limit, offset, has_more, total, effective)
 
 
 @router.get("/contact-messages", response_model=List[ContactMessageOut], dependencies=[Depends(rate_limit("admin-list", 600, per_user=True))])
 def list_contact_messages(q: Optional[str] = None,
                           status: Optional[str] = None,
                           subject: Optional[str] = None,
+                          filter: Optional[str] = None,
+                          limit: Optional[int] = Query(None, ge=1),
                           offset: int = Query(0, ge=0),
                           admin: User = Depends(require_role("admin")),
                           db: Session = Depends(get_db)):
     """Filters: q (name/email/subject/message), status=unread|read,
-    subject (exact, e.g. 'Report user' / 'Account suspension appeal')."""
+    subject (exact, e.g. 'Report user' / 'Account suspension appeal').
+    filter is an alias the frontend sends: 'unread'/'read' mean status,
+    any other value is treated as an exact subject. Explicit
+    status/subject win over filter."""
+    if filter:
+        f = filter.strip()
+        if f in ("unread", "read"):
+            status = status or f
+        elif f and f != "all":
+            subject = subject or f
     query = db.query(ContactMessage)
     if status == "unread":
         query = query.filter(or_(ContactMessage.is_read == False,  # noqa: E712
@@ -867,9 +1013,10 @@ def list_contact_messages(q: Optional[str] = None,
             ContactMessage.email.ilike(like, escape="\\"),
             ContactMessage.subject.ilike(like, escape="\\"),
             ContactMessage.message.ilike(like, escape="\\")))
-    rows = (query
-            .order_by(ContactMessage.created_at.desc(), ContactMessage.id.desc())
-            .offset(offset).limit(200).all())
+    rows, has_more, total, effective = _page(
+        query.order_by(ContactMessage.created_at.desc(),
+                       ContactMessage.id.desc()),
+        limit, offset, default_limit=200, max_limit=200)
     # Impersonation flag: claimed email != logged-in sender's email, or an
     # anonymous sender claimed a registered user's email.
     emails = {(r.email or "").strip().lower() for r in rows}
@@ -883,7 +1030,7 @@ def list_contact_messages(q: Optional[str] = None,
         # Snapshot at submission; live compute only for legacy rows.
         item.email_mismatch = _email_mismatch_for(r, db, registered)
         out.append(item)
-    return out
+    return _page_response(out, limit, offset, has_more, total, effective)
 
 
 @router.patch("/contact-messages/{message_id}/read",
@@ -988,6 +1135,24 @@ def _target_user_or_404(user_id: int, db: Session) -> User:
     return user
 
 
+def _locked_out_help_target(user_id: int, admin: User, db: Session) -> User:
+    """Locked-out help (reset / verification resend / unlock) is for
+    student/employer accounts only. It must never be usable against
+    another admin (that would let one admin reset another admin's
+    password and take over the account) nor against yourself (use
+    the normal forgot-password / account flows for your own)."""
+    user = _target_user_or_404(user_id, db)
+    if user.id == admin.id:
+        raise HTTPException(
+            403, "You cannot use locked-out help on your own account. "
+                 "Use Forgot password or your account settings instead.")
+    if user.role == "admin":
+        raise HTTPException(
+            403, "Locked-out help cannot be used on another admin "
+                 "account.")
+    return user
+
+
 @router.post("/users/{user_id}/send-password-reset",
              dependencies=[Depends(rate_limit("admin-account-help", 30,
                                               per_user=True))])
@@ -997,7 +1162,8 @@ def send_password_reset(user_id: int,
     """Email the user a fresh 30-minute password-reset link (locked-out
     help). Replaces any previous reset link; completing the reset
     invalidates other credential paths and clears lockout."""
-    user = _target_user_or_404(user_id, db)
+    user = _locked_out_help_target(user_id, admin, db)
+    token = new_token()
     user.reset_token = hash_token(token)
     user.reset_expires = (datetime.now(timezone.utc)
                           + timedelta(minutes=30))
@@ -1021,9 +1187,10 @@ def resend_verification_email(user_id: int,
                               admin: User = Depends(require_role("admin")),
                               db: Session = Depends(get_db)):
     """Email the user a fresh 24-hour email-verification link."""
-    user = _target_user_or_404(user_id, db)
+    user = _locked_out_help_target(user_id, admin, db)
     if user.is_verified:
         raise HTTPException(400, "This user's email is already verified")
+    token = new_token()
     user.verify_token = hash_token(token)
     user.verify_expires = (datetime.now(timezone.utc)
                            + timedelta(hours=24))
@@ -1046,7 +1213,7 @@ def unlock_user(user_id: int,
                 db: Session = Depends(get_db)):
     """Clear failed-login attempts/lockout so the user can log in
     again immediately (idempotent)."""
-    user = _target_user_or_404(user_id, db)
+    user = _locked_out_help_target(user_id, admin, db)
     was_locked = bool(user.lockout_until
                       or (user.failed_login_attempts or 0) > 0)
     user.failed_login_attempts = 0
@@ -1057,6 +1224,69 @@ def unlock_user(user_id: int,
     db.commit()
     return {"ok": True, "was_locked": was_locked,
             "message": "Account unlocked."}
+
+
+@router.post("/users/{user_id}/demote",
+             dependencies=[Depends(rate_limit("admin-demote", 10,
+                                              per_user=True))])
+def demote_admin(user_id: int,
+                 admin: User = Depends(require_role("admin")),
+                 db: Session = Depends(get_db)):
+    """Remove admin access from a panel-created admin. ONLY the
+    primary admin (the env-seeded account, is_primary_admin) may do
+    this — other admins get 403. The primary admin can never be
+    demoted (including by themselves). The account continues as a
+    student: email stays verified, identity verification resets to
+    unverified, and token_version bumps so every existing session is
+    revoked immediately. There is deliberately no promote endpoint:
+    admins are created only from the panel (email + password)."""
+    if not getattr(admin, "is_primary_admin", False):
+        raise HTTPException(
+            403, "Only the primary admin can remove admin access.")
+    user = _target_user_or_404(user_id, db)
+    if user.id == admin.id:
+        raise HTTPException(
+            400, "You cannot demote your own account.")
+    if getattr(user, "is_primary_admin", False):
+        raise HTTPException(
+            403, "The primary admin cannot be demoted.")
+    if user.role != "admin":
+        raise HTTPException(400, "This user is not an admin.")
+    # Atomic claim on role='admin' (and not primary): a concurrent
+    # demote/delete loses cleanly instead of double-notifying.
+    claimed = db.execute(
+        update(User)
+        .where(User.id == user.id, User.role == "admin",
+               func.coalesce(User.is_primary_admin, False) == False)  # noqa: E712
+        .values(role="student", verification_status="unverified",
+                is_primary_admin=False,
+                token_version=func.coalesce(User.token_version, 0) + 1))
+    if claimed.rowcount == 0:
+        db.rollback()
+        fresh = db.get(User, user_id)
+        if fresh is None:
+            raise HTTPException(404, "User not found")
+        raise HTTPException(
+            409, "This account changed meanwhile. Please reload.")
+    db.query(PendingAiAction).filter(
+        PendingAiAction.user_id == user.id,
+        PendingAiAction.status == "pending").update(
+            {"status": "cancelled"}, synchronize_session=False)
+    notify(db, user.id, "Admin access removed",
+           "The primary admin has removed your admin access. Your "
+           "account now continues as a student account; please log "
+           "in again.")
+    audit(db, admin, "admin_demoted", "user", user.id,
+          f"Primary admin demoted admin {user.id} to student")
+    email_to, email_name = user.email, user.full_name
+    db.commit()
+    _queue_email(to=email_to, to_name=email_name,
+                 subject="Your ShiftHub admin access was removed",
+                 html=admin_demoted_email(email_name))
+    return {"ok": True, "user_id": user_id, "role": "student",
+            "is_primary_admin": False,
+            "message": "Admin access removed. The account is now a "
+                       "student account and its sessions were revoked."}
 
 
 class BroadcastRequest(BaseModel):
@@ -1075,7 +1305,15 @@ def broadcast_announcement(data: BroadcastRequest,
     """Announcement to all/students/employers: in-app notification for
     every active recipient + email gated by each recipient's
     announcements pref. Suspended/deactivated accounts are skipped.
-    The announcements toggle is therefore real: off = no email."""
+    The announcements toggle is therefore real: off = no email.
+
+    Target semantics (frontend label contract): "all" = Everyone =
+    students + employers + other admins, excluding the sending admin
+    (they wrote it). "students"/"employers" are that role only.
+    Response counts are honest: emails_queued counts only mail that
+    actually entered the send queue; emails_dropped counts intended
+    mail the queue refused; emails_skipped counts recipients not
+    emailed at all (unverified address or announcements pref off)."""
     target = (data.target or "all").strip().lower()
     if target not in ("all", "students", "employers"):
         raise HTTPException(
@@ -1084,10 +1322,11 @@ def broadcast_announcement(data: BroadcastRequest,
     message = data.message.strip()
     if not title or not message:
         raise HTTPException(422, "Title and message are required")
-    roles = (("student", "employer") if target == "all"
+    roles = (("student", "employer", "admin") if target == "all"
              else (target[:-1],))  # students->student, employers->employer
     recipients = (db.query(User)
                   .filter(User.role.in_(roles),
+                          User.id != admin.id,  # sender excluded
                           func.coalesce(User.is_suspended, False) == False,  # noqa: E712
                           func.coalesce(User.is_deactivated, False) == False)  # noqa: E712
                   .all())
@@ -1098,16 +1337,61 @@ def broadcast_announcement(data: BroadcastRequest,
             email_list.append((user.email, user.full_name))
     audit(db, admin, "announcement_broadcast", "announcement", None,
           f"Broadcast to {target}: {title} "
-          f"({len(recipients)} recipients, {len(email_list)} emails)")
+          f"({len(recipients)} recipients, {len(email_list)} emails "
+          f"intended)")
     db.commit()
+    # Queue AFTER commit and count what the bounded queue actually
+    # accepted — never report intended mail as queued.
+    emails_queued = 0
     for email_to, email_name in email_list:
-        _queue_email(to=email_to, to_name=email_name, subject=title,
-                     html=announcement_email(email_name, title, message))
+        if _queue_email(to=email_to, to_name=email_name, subject=title,
+                        html=announcement_email(email_name, title, message)):
+            emails_queued += 1
+    emails_dropped = len(email_list) - emails_queued
+    emails_skipped = len(recipients) - len(email_list)
+    message_text = (
+        f"Broadcast sent to {len(recipients)} "
+        f"user{'s' if len(recipients) != 1 else ''} "
+        f"({emails_queued} email{'s' if emails_queued != 1 else ''} queued"
+        + (f", {emails_dropped} dropped — mail queue full"
+           if emails_dropped else "")
+        + ").")
     return {"ok": True, "target": target,
             "recipients": len(recipients),
             "notifications_created": len(recipients),
-            "emails_queued": len(email_list),
-            "emails_skipped": len(recipients) - len(email_list)}
+            "emails_queued": emails_queued,
+            "emails_dropped": emails_dropped,
+            "emails_skipped": emails_skipped,
+            "message": message_text}
+
+
+_COMMON_PASSWORDS = {
+    "12345678", "123456789", "1234567890", "password", "password1",
+    "password123", "qwerty", "qwerty123", "qwertyuiop", "letmein",
+    "admin123", "administrator", "welcome", "welcome123", "iloveyou",
+    "football", "monkey", "dragon", "sunshine", "princess", "abc12345",
+    "11111111", "00000000", "87654321", "shifthub", "shifthub123",
+}
+
+
+def _weak_admin_password(password: str) -> bool:
+    """Common/weak admin passwords: known-common list, all-same-char,
+    simple ascending/descending sequences (12345678, abcdefgh, ...),
+    and keyboard walks. The error message never echoes the password."""
+    pw = password or ""
+    low = pw.lower()
+    if low in _COMMON_PASSWORDS:
+        return True
+    if len(set(pw)) == 1:
+        return True
+    if len(pw) >= 6:
+        diffs = {ord(b) - ord(a) for a, b in zip(low, low[1:])}
+        if diffs == {1} or diffs == {-1}:
+            return True
+    for walk in ("qwertyuiop", "asdfghjkl", "zxcvbnm", "0123456789"):
+        if len(low) >= 6 and (low in walk or low in walk[::-1]):
+            return True
+    return False
 
 
 class CreateAdminRequest(BaseModel):
@@ -1116,21 +1400,55 @@ class CreateAdminRequest(BaseModel):
     full_name: str = Field(min_length=1, max_length=120)
     password: str = Field(min_length=8, max_length=200)
 
+    @field_validator("full_name")
+    @classmethod
+    def _name_not_blank(cls, v):
+        v = " ".join(str(v or "").split())
+        if not v:
+            raise ValueError("Full name is required")
+        return v
+
+    @field_validator("password")
+    @classmethod
+    def _password_not_weak(cls, v):
+        if _weak_admin_password(v):
+            raise ValueError(
+                "That password is too common or predictable for an "
+                "admin account. Choose a stronger password.")
+        return v
+
 
 @router.post("/admins",
              dependencies=[Depends(rate_limit("admin-manage", 10,
                                               per_user=True))])
-def create_admin_account(data: CreateAdminRequest,
+def create_admin_account(payload: dict = Body(...),
                          admin: User = Depends(require_role("admin")),
                          db: Session = Depends(get_db)):
     """Create a new admin account from the admin panel with the email
     and password the admin enters. The password is hashed directly;
     the new admin can log in immediately. A notification email (no
-    password, no link) tells them the account exists."""
+    password, no link) tells them the account exists.
+
+    Body is validated manually so a 422 NEVER echoes the submitted
+    password (pydantic/FastAPI validation errors include the raw
+    input by default on this stack). Error detail carries only
+    loc/msg/type per field."""
+    try:
+        data = CreateAdminRequest.model_validate(payload)
+    except ValidationError as e:
+        raise HTTPException(422, detail=[
+            {"loc": ["body", *err["loc"]], "msg": err["msg"],
+             "type": err["type"]}
+            for err in e.errors()])
     email = str(data.email).strip().lower()
+    # Only an UNEXPIRED pending email change blocks reuse — an expired
+    # pending address is dead and must not block creating the admin.
+    now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
     clash = db.query(User.id).filter(
         or_(func.lower(User.email) == email,
-            func.lower(func.coalesce(User.pending_email, "")) == email)
+            (func.lower(func.coalesce(User.pending_email, "")) == email)
+            & (User.email_change_expires.isnot(None))
+            & (User.email_change_expires > now_naive))
     ).first()
     if clash:
         raise HTTPException(409, "That email is already in use")
@@ -1141,6 +1459,9 @@ def create_admin_account(data: CreateAdminRequest,
         role="admin", city="", is_verified=True,
         verification_status="verified", is_suspended=False,
         is_deactivated=False, token_version=0,
+        # Panel-created admins are never primary; only the env-seeded
+        # account is (and only it may demote other admins).
+        is_primary_admin=False,
     )
     db.add(user)
     try:
@@ -1156,6 +1477,6 @@ def create_admin_account(data: CreateAdminRequest,
                  subject="Your ShiftHub admin account",
                  html=admin_invite_email(email_name))
     return {"ok": True, "user_id": new_id, "email": email,
-            "role": "admin",
+            "role": "admin", "is_primary_admin": False,
             "message": "Admin account created. They can log in "
                        "immediately with the email and password you set."}

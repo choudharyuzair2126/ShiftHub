@@ -11,7 +11,7 @@ import { changePasswordHTML, bindChangePassword } from "./change-password.view.j
 import { avatarSectionHTML, bindAvatarSection, emailChangeHTML, bindEmailChange, emailPrefsHTML, bindEmailPrefs, dangerZoneHTML, bindDangerZone, securitySectionHTML, bindSecuritySection } from "./account-sections.view.js";
 import { saveJobButtonHTML, bindSaveJobButtons } from "./save-job.view.js";
 import { deadlineHtml, shareJobButtonHTML, bindShareJobButtons } from "./jobs.view.js";
-import { formatDate, formatInterviewPKT, matchScoreLabel, scorePercent, todayPKT } from "../core/format.js";
+import { formatDate, formatInterviewPKT, matchScoreLabel, scorePercent, todayPKT, safeLinkHtml } from "../core/format.js";
 import { verificationBadge } from "../viewmodels/verification.vm.js";
 import { currentModalEl, isModalCurrent, anyModalOpen } from "../core/modal.js";
 
@@ -63,18 +63,21 @@ function interviewRowHTML(a) {
     reschedule_requested: "↩ You asked to reschedule",
     reschedule: "↩ You asked to reschedule" }[response] || "";
   const location = a.interview_location || a.location || "";
+  const interviewPast = new Date(a.interview_at).getTime() <= Date.now();
   return `<tr><td colspan="5" style="padding-top:0">
     <div class="card" data-interview-banner="${escape(a.id)}" style="background:var(--c-bg-soft);border:1px solid var(--brand-500,#0f766e);padding:.85rem 1rem">
-      <div style="font-weight:700">📅 Interview scheduled</div>
+      <div style="font-weight:700">📅 Interview ${interviewPast ? "(time has passed)" : "scheduled"}</div>
       <div class="text-sm mt-1">${escape(formatInterviewPKT(a.interview_at))}</div>
-      ${location ? `<div class="text-sm mt-1">📍 ${escape(location)}</div>` : ""}
+      ${location ? `<div class="text-sm mt-1">📍 ${safeLinkHtml(location, escape)}</div>` : ""}
       ${a.interview_note ? `<div class="text-sm text-muted mt-1" style="white-space:pre-wrap;word-break:break-word">${escape(a.interview_note)}</div>` : ""}
       ${responseLabel ? `<div class="text-sm mt-2" style="font-weight:600">${escape(responseLabel)}</div>` : ""}
-      <div class="flex gap-2 mt-2" style="flex-wrap:wrap">
+      ${interviewPast
+        ? `<div class="text-sm text-muted mt-2">This interview time has passed, so it can no longer be accepted or declined.</div>`
+        : `<div class="flex gap-2 mt-2" style="flex-wrap:wrap">
         <button class="btn btn--primary btn--sm" data-interview-respond="accept" data-app-id="${escape(a.id)}" ${response === "accepted" ? "disabled" : ""}>Accept</button>
         <button class="btn btn--ghost btn--sm" data-interview-respond="decline" data-app-id="${escape(a.id)}" ${response === "declined" ? "disabled" : ""}>Decline</button>
         <button class="btn btn--ghost btn--sm" data-interview-respond="reschedule" data-app-id="${escape(a.id)}">Request reschedule</button>
-      </div>
+      </div>`}
     </div>
   </td></tr>`;
 }
@@ -158,7 +161,7 @@ export async function studentDashboardView(ctx) {
           </div>
         `).join("")}
         <div style="grid-column: 1 / -1; text-align:center; padding: 1rem;">
-          <span class="text-sm text-brand" style="font-weight: 600; color: var(--brand-500);">✨ AI is finding your best matches...</span>
+          <span class="text-sm text-brand" style="font-weight: 600; color: var(--c-brand-text);">✨ AI is finding your best matches...</span>
         </div>
       </div>
     </div>
@@ -446,7 +449,7 @@ async function loadDashboardData(ctx, seq = dashboardSeq) {
               
               ${r.job.match_reason ? `
                 <div style="background:var(--c-bg-soft);padding:.6rem;border-radius:var(--radius-sm);font-size:.75rem;color:var(--c-text-soft);margin-top:.5rem;flex:1;">
-                  <span style="color:var(--brand-500);font-weight:700">✨ AI Insight:</span> ${escape(r.job.match_reason)}
+                  <span style="color:var(--c-brand-text);font-weight:700">✨ AI Insight:</span> ${escape(r.job.match_reason)}
                 </div>
               ` : ""}
               
@@ -633,7 +636,7 @@ function openProfile(preserved = {}) {
           <button class="btn btn--icon btn--ghost" data-close>✕</button>
         </div>
         
-        <div style="background:rgba(99, 102, 241, 0.1);border:1px solid rgba(99, 102, 241, 0.2);color:var(--brand-700);padding:.75rem;border-radius:var(--radius-sm);font-size:.85rem;margin-bottom:1.25rem;display:flex;gap:.5rem;align-items:center;">
+        <div style="background:rgba(99, 102, 241, 0.1);border:1px solid rgba(99, 102, 241, 0.2);color:var(--c-brand-text);padding:.75rem;border-radius:var(--radius-sm);font-size:.85rem;margin-bottom:1.25rem;display:flex;gap:.5rem;align-items:center;">
           <span style="font-size:1.2rem">💡</span>
           <span><b>Tip:</b> Upload your CV below to automatically extract and fill your profile details!</span>
         </div>
@@ -822,7 +825,7 @@ function openProfile(preserved = {}) {
 
     saveBtn.disabled = true;
     saveBtn.textContent = "Processing CV...";
-    statusText.innerHTML = `<span style="color:var(--brand-600);font-weight:600">⏳ AI is reading your resume...</span>`;
+    statusText.innerHTML = `<span style="color:var(--c-brand-text);font-weight:600">⏳ AI is reading your resume...</span>`;
 
     const cap = captureSession();
     try {

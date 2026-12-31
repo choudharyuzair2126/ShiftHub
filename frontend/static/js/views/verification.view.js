@@ -40,12 +40,13 @@ export async function bindVerificationCard() {
       const original = btn.textContent; btn.textContent = "Cancelling…";
       try {
         await verificationVM.cancel();
+        if (!isSessionCurrent(cap)) return; // logged out / switched meanwhile
         toast.success("Verification request cancelled");
         if (btn.isConnected) bindVerificationCard();
       } catch (err) {
+        if (!isSessionCurrent(cap)) return;
         toast.error(err.message);
-        btn.disabled = false;
-        btn.textContent = original;
+        if (btn.isConnected) { btn.disabled = false; btn.textContent = original; }
       }
     });
   } catch (e) {

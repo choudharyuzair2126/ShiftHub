@@ -1,6 +1,7 @@
 import os
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import inspect, text
@@ -73,6 +74,42 @@ def _run_if(sql: str, guard_sql: str, warn: str = "") -> bool:
     return True
 
 
+def _count(sql: str) -> int:
+    """Aggregate count for migration logging (bounded: one row back)."""
+    rows = _rows(sql)
+    try:
+        return int(rows[0][0]) if rows else 0
+    except (TypeError, ValueError, IndexError):
+        return 0
+
+
+def _delete_applications_where(condition: str, label: str, has) -> None:
+    """Delete applications matching `condition` FK-safely: their
+    messages and timeline events go with them, notifications are
+    detached (application_id NULL) so the user's inbox history
+    survives. Used for NULL-FK and orphan applications, which can
+    never be shown or acted on. Logged + surfaced in /health for
+    this startup only (a later clean startup reports nothing)."""
+    count = _count(f"SELECT COUNT(*) FROM applications WHERE {condition}")
+    if not count:
+        return
+    print(f"🧹 Migration: deleting {count} {label} application(s) "
+          "with their messages/events (notifications detached)")
+    MIGRATION_WARNINGS.append(
+        f"Deleted {count} {label} application(s) at startup "
+        "(messages/events removed, notifications detached)")
+    subquery = f"(SELECT id FROM applications WHERE {condition})"
+    if has("messages"):
+        _run(f"DELETE FROM messages WHERE application_id IN {subquery}")
+    if has("application_events"):
+        _run("DELETE FROM application_events "
+             f"WHERE application_id IN {subquery}")
+    if has("notifications"):
+        _run("UPDATE notifications SET application_id = NULL "
+             f"WHERE application_id IN {subquery}")
+    _run(f"DELETE FROM applications WHERE {condition}")
+
+
 # Every column the ORM expects, per table, for repairing partial/legacy
 # tables. create_all() makes whole missing tables; this covers tables
 # that exist but predate newer columns.
@@ -108,6 +145,8 @@ _TABLE_COLUMNS = {
         "suspension_reason": "TEXT DEFAULT ''",
         "suspended_at": "TIMESTAMP",
         "is_deactivated": "BOOLEAN DEFAULT FALSE",
+        # Primary admin (env-seeded account only; see _seed_admin_from_env).
+        "is_primary_admin": "BOOLEAN DEFAULT FALSE",
         "created_at": "TIMESTAMP",
     },
     "jobs": {
@@ -226,6 +265,24 @@ _TABLE_COLUMNS = {
         "blocker_id": "INTEGER", "blocked_id": "INTEGER",
         "created_at": "TIMESTAMP",
     },
+    # Job-view dedupe (one counted view per viewer per job per day).
+    "job_views": {
+        "job_id": "INTEGER",
+        "viewer_key": "VARCHAR(80) DEFAULT ''",
+        "view_date": "DATE",
+        "created_at": "TIMESTAMP",
+    },
+    # AI-assistant action proposals awaiting confirmation.
+    "pending_ai_actions": {
+        "user_id": "INTEGER",
+        "type": "VARCHAR(20) DEFAULT ''",
+        "payload": "JSON DEFAULT '{}'",
+        "summary": "TEXT DEFAULT ''",
+        "details": "JSON DEFAULT '{}'",
+        "status": "VARCHAR(20) DEFAULT 'pending'",
+        "expires_at": "TIMESTAMP",
+        "created_at": "TIMESTAMP",
+    },
 }
 
 # NULLs that would break Out schemas / logic, repaired in ONE guarded
@@ -238,6 +295,7 @@ _TABLE_COALESCE = {
         "company_name": "''", "is_verified": "FALSE",
         "verification_status": "'unverified'", "is_suspended": "FALSE",
         "suspension_reason": "''", "is_deactivated": "FALSE",
+        "is_primary_admin": "FALSE",
         "failed_login_attempts": "0", "token_version": "0",
         "pending_email": "''", "email_change_token": "''",
     },
@@ -278,6 +336,13 @@ _TABLE_COALESCE = {
     "contact_messages": {
         "name": "''", "email": "''", "subject": "''", "message": "''",
         "is_read": "FALSE", "reply_text": "''",
+    },
+    # payload/details JSON NULLs are tolerated by the confirm path
+    # (payload or {}); a NULL expires_at coalesces to now = expired,
+    # never to a live proposal.
+    "pending_ai_actions": {
+        "type": "''", "summary": "''", "status": "'pending'",
+        "expires_at": "CURRENT_TIMESTAMP",
     },
 }
 
@@ -344,7 +409,7 @@ def _ensure_schema_columns():
             "SELECT vf.provider, vf.storage_key, vf.resource_type "
             "FROM verification_files vf "
             "JOIN verification_requests vr ON vf.request_id = vr.id "
-            "WHERE vr.status = 'uploading'")
+            "WHERE vr.status = 'uploading' LIMIT 1000")
         _run_if(
             "DELETE FROM verification_files WHERE request_id IN "
             "(SELECT id FROM verification_requests "
@@ -365,56 +430,98 @@ def _ensure_schema_columns():
             "SELECT 1 FROM verification_requests "
             "WHERE status = 'pending' GROUP BY user_id "
             "HAVING COUNT(*) > 1 LIMIT 1")
-        # Orphan files/requests (parent row gone).
+        # Orphan files/requests (parent row gone). NOT EXISTS, not
+        # NOT IN: a NULL request_id/user_id makes NOT IN evaluate to
+        # NULL and the orphan row would survive every startup.
         orphan_file_metas += _rows(
             "SELECT provider, storage_key, resource_type "
-            "FROM verification_files WHERE request_id NOT IN "
-            "(SELECT id FROM verification_requests)")
+            "FROM verification_files vf WHERE NOT EXISTS "
+            "(SELECT 1 FROM verification_requests vr "
+            "WHERE vr.id = vf.request_id) LIMIT 1000")
         _run_if(
-            "DELETE FROM verification_files WHERE request_id NOT IN "
-            "(SELECT id FROM verification_requests)",
-            "SELECT 1 FROM verification_files WHERE request_id NOT IN "
-            "(SELECT id FROM verification_requests) LIMIT 1")
+            "DELETE FROM verification_files WHERE NOT EXISTS "
+            "(SELECT 1 FROM verification_requests vr "
+            "WHERE vr.id = verification_files.request_id)",
+            "SELECT 1 FROM verification_files vf WHERE NOT EXISTS "
+            "(SELECT 1 FROM verification_requests vr "
+            "WHERE vr.id = vf.request_id) LIMIT 1")
         if has("users"):
+            orphan_user_request = (
+                "user_id IS NULL OR NOT EXISTS "
+                "(SELECT 1 FROM users u "
+                "WHERE u.id = verification_requests.user_id)")
             orphan_file_metas += _rows(
                 "SELECT vf.provider, vf.storage_key, vf.resource_type "
                 "FROM verification_files vf "
                 "JOIN verification_requests vr ON vf.request_id = vr.id "
-                "WHERE vr.user_id NOT IN (SELECT id FROM users)")
+                "WHERE vr.user_id IS NULL OR NOT EXISTS "
+                "(SELECT 1 FROM users u WHERE u.id = vr.user_id) "
+                "LIMIT 1000")
             _run_if(
                 "DELETE FROM verification_files WHERE request_id IN "
                 "(SELECT id FROM verification_requests "
-                "WHERE user_id NOT IN (SELECT id FROM users))",
+                f"WHERE {orphan_user_request})",
                 "SELECT 1 FROM verification_requests "
-                "WHERE user_id NOT IN (SELECT id FROM users) LIMIT 1")
+                f"WHERE {orphan_user_request} LIMIT 1")
             _run_if(
                 "DELETE FROM verification_requests "
-                "WHERE user_id NOT IN (SELECT id FROM users)",
+                f"WHERE {orphan_user_request}",
                 "SELECT 1 FROM verification_requests "
-                "WHERE user_id NOT IN (SELECT id FROM users) LIMIT 1")
+                f"WHERE {orphan_user_request} LIMIT 1")
             # Users stuck at 'pending' with no live request (cancelled
             # above / legacy) go back to unverified so they can resubmit.
             _run_if(
                 "UPDATE users SET verification_status = 'unverified' "
-                "WHERE verification_status = 'pending' AND id NOT IN "
-                "(SELECT user_id FROM verification_requests "
-                "WHERE status IN ('pending', 'uploading'))",
+                "WHERE verification_status = 'pending' AND NOT EXISTS "
+                "(SELECT 1 FROM verification_requests vr "
+                "WHERE vr.user_id = users.id "
+                "AND vr.status IN ('pending', 'uploading'))",
                 "SELECT 1 FROM users "
-                "WHERE verification_status = 'pending' AND id NOT IN "
-                "(SELECT user_id FROM verification_requests "
-                "WHERE status IN ('pending', 'uploading')) LIMIT 1")
+                "WHERE verification_status = 'pending' AND NOT EXISTS "
+                "(SELECT 1 FROM verification_requests vr "
+                "WHERE vr.user_id = users.id "
+                "AND vr.status IN ('pending', 'uploading')) LIMIT 1")
 
-    # 2b) Duplicate applications BEFORE the timeline backfill: keep the
-    # earliest, move its messages/notifications/events onto the keeper
-    # (conversations survive), then delete the duplicates.
+    # 2b) Invalid applications first: NULL job/student (legacy rows;
+    # grouping them used to crash startup on int(None)) and orphans
+    # whose job/student is gone. Neither can ever be displayed or
+    # acted on, and both block the unique index / timeline backfill.
+    if has("applications"):
+        _delete_applications_where(
+            "job_id IS NULL OR student_id IS NULL",
+            "NULL job/student", has)
+        orphan_parts = []
+        if has("jobs"):
+            orphan_parts.append(
+                "NOT EXISTS (SELECT 1 FROM jobs j "
+                "WHERE j.id = applications.job_id)")
+        if has("users"):
+            orphan_parts.append(
+                "NOT EXISTS (SELECT 1 FROM users u "
+                "WHERE u.id = applications.student_id)")
+        if orphan_parts:
+            _delete_applications_where(
+                " OR ".join(orphan_parts), "orphan (job/student gone)",
+                has)
+
+    # 2b2) Duplicate applications BEFORE the timeline backfill: keep
+    # the earliest, move its messages/notifications/events onto the
+    # keeper (conversations survive), then delete the duplicates.
+    # Bounded per startup (1000 groups x 1000 rows); a larger legacy
+    # backlog keeps shrinking on each restart and the unique-index
+    # warning stays visible in /health until it is done.
     if has("applications"):
         dup_groups = _rows(
             "SELECT job_id, student_id, MIN(id) FROM applications "
-            "GROUP BY job_id, student_id HAVING COUNT(*) > 1")
+            "WHERE job_id IS NOT NULL AND student_id IS NOT NULL "
+            "GROUP BY job_id, student_id HAVING COUNT(*) > 1 "
+            "LIMIT 1000")
         for job_id, student_id, keeper_id in dup_groups:
+            if job_id is None or student_id is None or keeper_id is None:
+                continue  # defensive: cleaned above, never crash startup
             dup_ids = [r[0] for r in _rows(
                 "SELECT id FROM applications WHERE job_id = %s "
-                "AND student_id = %s AND id <> %s"
+                "AND student_id = %s AND id <> %s LIMIT 1000"
                 % (int(job_id), int(student_id), int(keeper_id)))]
             if not dup_ids:
                 continue
@@ -427,49 +534,65 @@ def _ensure_schema_columns():
                          f"WHERE application_id IN ({id_list})")
             _run(f"DELETE FROM applications WHERE id IN ({id_list})")
 
-    # 2c) Orphan timeline events + detached actors.
+    # 2c) Orphan timeline events + detached actors. NOT EXISTS so a
+    # NULL application_id is cleaned too (NOT IN would skip it).
     if has("application_events") and has("applications"):
         _run_if(
-            "DELETE FROM application_events WHERE application_id NOT IN "
-            "(SELECT id FROM applications)",
-            "SELECT 1 FROM application_events WHERE application_id "
-            "NOT IN (SELECT id FROM applications) LIMIT 1")
+            "DELETE FROM application_events WHERE NOT EXISTS "
+            "(SELECT 1 FROM applications a "
+            "WHERE a.id = application_events.application_id)",
+            "SELECT 1 FROM application_events e WHERE NOT EXISTS "
+            "(SELECT 1 FROM applications a "
+            "WHERE a.id = e.application_id) LIMIT 1")
         if has("users"):
             _run_if(
                 "UPDATE application_events SET actor_id = NULL "
-                "WHERE actor_id IS NOT NULL AND actor_id NOT IN "
-                "(SELECT id FROM users)",
-                "SELECT 1 FROM application_events "
-                "WHERE actor_id IS NOT NULL AND actor_id NOT IN "
-                "(SELECT id FROM users) LIMIT 1")
+                "WHERE actor_id IS NOT NULL AND NOT EXISTS "
+                "(SELECT 1 FROM users u "
+                "WHERE u.id = application_events.actor_id)",
+                "SELECT 1 FROM application_events e "
+                "WHERE e.actor_id IS NOT NULL AND NOT EXISTS "
+                "(SELECT 1 FROM users u WHERE u.id = e.actor_id) "
+                "LIMIT 1")
 
-    # 2d) Saved jobs: orphans out, duplicates deduped (keep earliest)
-    # so the unique index can be created.
+    # 2d) Saved jobs: NULL/orphan rows out, duplicates deduped (keep
+    # earliest) so the unique index can be created.
     if has("saved_jobs"):
-        if has("users") and has("jobs"):
-            _run_if(
-                "DELETE FROM saved_jobs WHERE user_id NOT IN "
-                "(SELECT id FROM users) OR job_id NOT IN "
-                "(SELECT id FROM jobs)",
-                "SELECT 1 FROM saved_jobs WHERE user_id NOT IN "
-                "(SELECT id FROM users) OR job_id NOT IN "
-                "(SELECT id FROM jobs) LIMIT 1")
+        saved_bad = "user_id IS NULL OR job_id IS NULL"
+        if has("users"):
+            saved_bad += (" OR NOT EXISTS (SELECT 1 FROM users u "
+                          "WHERE u.id = saved_jobs.user_id)")
+        if has("jobs"):
+            saved_bad += (" OR NOT EXISTS (SELECT 1 FROM jobs j "
+                          "WHERE j.id = saved_jobs.job_id)")
+        _run_if(f"DELETE FROM saved_jobs WHERE {saved_bad}",
+                f"SELECT 1 FROM saved_jobs WHERE {saved_bad} LIMIT 1")
         _run_if(
             "DELETE FROM saved_jobs WHERE id NOT IN "
             "(SELECT MIN(id) FROM saved_jobs GROUP BY user_id, job_id)",
             "SELECT 1 FROM saved_jobs GROUP BY user_id, job_id "
             "HAVING COUNT(*) > 1 LIMIT 1")
 
-    # 2e) Blocked users: orphans + duplicates.
+    # 2e) Blocked users: NULL blocker/blocked + orphans + duplicates.
+    # (NULL rows survived the old NOT IN check forever and are
+    # meaningless: nobody is blocked by/from a missing user.)
     if has("blocked_users"):
+        blocked_bad = "blocker_id IS NULL OR blocked_id IS NULL"
         if has("users"):
-            _run_if(
-                "DELETE FROM blocked_users WHERE blocker_id NOT IN "
-                "(SELECT id FROM users) OR blocked_id NOT IN "
-                "(SELECT id FROM users)",
-                "SELECT 1 FROM blocked_users WHERE blocker_id NOT IN "
-                "(SELECT id FROM users) OR blocked_id NOT IN "
-                "(SELECT id FROM users) LIMIT 1")
+            blocked_bad += (
+                " OR NOT EXISTS (SELECT 1 FROM users u "
+                "WHERE u.id = blocked_users.blocker_id)"
+                " OR NOT EXISTS (SELECT 1 FROM users u "
+                "WHERE u.id = blocked_users.blocked_id)")
+        bad_blocks = _count(
+            f"SELECT COUNT(*) FROM blocked_users WHERE {blocked_bad}")
+        if bad_blocks:
+            print(f"🧹 Migration: deleting {bad_blocks} blocked-user "
+                  "row(s) with NULL/missing blocker or blocked user")
+            MIGRATION_WARNINGS.append(
+                f"Deleted {bad_blocks} blocked-user row(s) with "
+                "NULL/missing blocker or blocked user at startup")
+            _run(f"DELETE FROM blocked_users WHERE {blocked_bad}")
         _run_if(
             "DELETE FROM blocked_users WHERE id NOT IN "
             "(SELECT MIN(id) FROM blocked_users "
@@ -478,14 +601,57 @@ def _ensure_schema_columns():
             "GROUP BY blocker_id, blocked_id "
             "HAVING COUNT(*) > 1 LIMIT 1")
 
-    # 2e2) City-check cache duplicates (keep earliest) so its unique
-    # index can be created.
+    # 2e2) City-check cache: NULL/'' keys are useless and would
+    # collide after the NULL coalesce below; duplicates keep the
+    # earliest so its unique index can be created.
     if has("city_checks"):
+        _run_if(
+            "DELETE FROM city_checks "
+            "WHERE name_lower IS NULL OR name_lower = ''",
+            "SELECT 1 FROM city_checks "
+            "WHERE name_lower IS NULL OR name_lower = '' LIMIT 1")
         _run_if(
             "DELETE FROM city_checks WHERE id NOT IN "
             "(SELECT MIN(id) FROM city_checks GROUP BY name_lower)",
             "SELECT 1 FROM city_checks GROUP BY name_lower "
             "HAVING COUNT(*) > 1 LIMIT 1")
+
+    # 2e3) Job views: NULL/orphan rows out, duplicates deduped (keep
+    # earliest) so the dedupe unique index can be created.
+    if has("job_views"):
+        views_bad = ("job_id IS NULL OR viewer_key IS NULL "
+                     "OR viewer_key = '' OR view_date IS NULL")
+        if has("jobs"):
+            views_bad += (" OR NOT EXISTS (SELECT 1 FROM jobs j "
+                          "WHERE j.id = job_views.job_id)")
+        _run_if(f"DELETE FROM job_views WHERE {views_bad}",
+                f"SELECT 1 FROM job_views WHERE {views_bad} LIMIT 1")
+        _run_if(
+            "DELETE FROM job_views WHERE id NOT IN "
+            "(SELECT MIN(id) FROM job_views "
+            "GROUP BY job_id, viewer_key, view_date)",
+            "SELECT 1 FROM job_views "
+            "GROUP BY job_id, viewer_key, view_date "
+            "HAVING COUNT(*) > 1 LIMIT 1")
+
+    # 2e4) Pending AI actions: orphan/NULL-user rows and expired
+    # pending proposals are dead weight (confirm would 410 them);
+    # delete at startup so the table cannot grow unboundedly.
+    # Consumed/cancelled history rows are kept (audit/export).
+    if has("pending_ai_actions"):
+        pending_bad = "user_id IS NULL"
+        if has("users"):
+            pending_bad += (" OR NOT EXISTS (SELECT 1 FROM users u "
+                            "WHERE u.id = pending_ai_actions.user_id)")
+        _run_if(f"DELETE FROM pending_ai_actions WHERE {pending_bad}",
+                f"SELECT 1 FROM pending_ai_actions WHERE {pending_bad} "
+                "LIMIT 1")
+        expired_pending = ("status = 'pending' AND (expires_at IS NULL "
+                           "OR expires_at <= CURRENT_TIMESTAMP)")
+        _run_if(
+            f"DELETE FROM pending_ai_actions WHERE {expired_pending}",
+            f"SELECT 1 FROM pending_ai_actions WHERE {expired_pending} "
+            "LIMIT 1")
 
     # 2f) Jobs client_request_id: '' means none; duplicate
     # (employer, client_request_id) rows keep the earliest idempotency
@@ -509,53 +675,55 @@ def _ensure_schema_columns():
                 "WHERE moderation_status = ''",
                 "SELECT 1 FROM jobs WHERE moderation_status = '' LIMIT 1")
 
-    # 2g) Other orphans / detached references.
+    # 2g) Other orphans / detached references (NOT EXISTS throughout
+    # so NULL foreign keys are handled, not silently skipped).
     if has("messages") and has("applications") and has("users"):
-        _run_if(
-            "DELETE FROM messages WHERE application_id NOT IN "
-            "(SELECT id FROM applications) OR sender_id NOT IN "
-            "(SELECT id FROM users)",
-            "SELECT 1 FROM messages WHERE application_id NOT IN "
-            "(SELECT id FROM applications) OR sender_id NOT IN "
-            "(SELECT id FROM users) LIMIT 1")
+        msg_bad = (
+            "NOT EXISTS (SELECT 1 FROM applications a "
+            "WHERE a.id = messages.application_id) "
+            "OR NOT EXISTS (SELECT 1 FROM users u "
+            "WHERE u.id = messages.sender_id)")
+        _run_if(f"DELETE FROM messages WHERE {msg_bad}",
+                f"SELECT 1 FROM messages WHERE {msg_bad} LIMIT 1")
     if has("notifications") and has("users"):
-        _run_if(
-            "DELETE FROM notifications WHERE user_id NOT IN "
-            "(SELECT id FROM users)",
-            "SELECT 1 FROM notifications WHERE user_id NOT IN "
-            "(SELECT id FROM users) LIMIT 1")
+        notif_bad = ("NOT EXISTS (SELECT 1 FROM users u "
+                     "WHERE u.id = notifications.user_id)")
+        _run_if(f"DELETE FROM notifications WHERE {notif_bad}",
+                f"SELECT 1 FROM notifications WHERE {notif_bad} LIMIT 1")
         if has("applications"):
+            detach = (
+                "application_id IS NOT NULL AND NOT EXISTS "
+                "(SELECT 1 FROM applications a "
+                "WHERE a.id = notifications.application_id)")
             _run_if(
                 "UPDATE notifications SET application_id = NULL "
-                "WHERE application_id IS NOT NULL "
-                "AND application_id NOT IN (SELECT id FROM applications)",
-                "SELECT 1 FROM notifications "
-                "WHERE application_id IS NOT NULL "
-                "AND application_id NOT IN (SELECT id FROM applications) "
-                "LIMIT 1")
+                f"WHERE {detach}",
+                f"SELECT 1 FROM notifications WHERE {detach} LIMIT 1")
     if has("contact_messages") and has("users"):
         for col in ("user_id", "replied_by"):
+            detach = (f"{col} IS NOT NULL AND NOT EXISTS "
+                      f"(SELECT 1 FROM users u "
+                      f"WHERE u.id = contact_messages.{col})")
             _run_if(
                 f"UPDATE contact_messages SET {col} = NULL "
-                f"WHERE {col} IS NOT NULL AND {col} NOT IN "
-                "(SELECT id FROM users)",
-                f"SELECT 1 FROM contact_messages WHERE {col} IS NOT NULL "
-                f"AND {col} NOT IN (SELECT id FROM users) LIMIT 1")
+                f"WHERE {detach}",
+                f"SELECT 1 FROM contact_messages WHERE {detach} LIMIT 1")
     if has("verification_requests") and has("users"):
+        detach = ("reviewed_by IS NOT NULL AND NOT EXISTS "
+                  "(SELECT 1 FROM users u "
+                  "WHERE u.id = verification_requests.reviewed_by)")
         _run_if(
             "UPDATE verification_requests SET reviewed_by = NULL "
-            "WHERE reviewed_by IS NOT NULL AND reviewed_by NOT IN "
-            "(SELECT id FROM users)",
-            "SELECT 1 FROM verification_requests "
-            "WHERE reviewed_by IS NOT NULL AND reviewed_by NOT IN "
-            "(SELECT id FROM users) LIMIT 1")
+            f"WHERE {detach}",
+            f"SELECT 1 FROM verification_requests WHERE {detach} LIMIT 1")
     if has("admin_audit_logs") and has("users"):
+        detach = ("admin_id IS NOT NULL AND NOT EXISTS "
+                  "(SELECT 1 FROM users u "
+                  "WHERE u.id = admin_audit_logs.admin_id)")
         _run_if(
             "UPDATE admin_audit_logs SET admin_id = NULL "
-            "WHERE admin_id IS NOT NULL AND admin_id NOT IN "
-            "(SELECT id FROM users)",
-            "SELECT 1 FROM admin_audit_logs WHERE admin_id IS NOT NULL "
-            "AND admin_id NOT IN (SELECT id FROM users) LIMIT 1",
+            f"WHERE {detach}",
+            f"SELECT 1 FROM admin_audit_logs WHERE {detach} LIMIT 1",
             warn="admin_audit_logs.admin_id could not be detached for "
                  "deleted users (legacy NOT NULL?)")
 
@@ -584,7 +752,8 @@ def _ensure_schema_columns():
         _run_if(f"UPDATE {table} SET {sets} WHERE {where}",
                 f"SELECT 1 FROM {table} WHERE {where} LIMIT 1")
     # Tables without a coalesce map still get created_at repaired.
-    for table in ("application_events", "saved_jobs", "blocked_users"):
+    for table in ("application_events", "saved_jobs", "blocked_users",
+                  "job_views", "pending_ai_actions"):
         cols = columns(table)
         if cols and "created_at" in cols:
             _run_if(
@@ -596,17 +765,27 @@ def _ensure_schema_columns():
     # guard meant one existing event suppressed backfill for every
     # other application forever).
     if has("application_events") and has("applications"):
+        # Valid applications only (NULL/orphan rows were deleted
+        # above; this guard keeps the backfill safe even if a
+        # cleanup statement failed and was only warned about).
+        valid_app = ("a.job_id IS NOT NULL AND a.student_id IS NOT NULL")
+        if has("jobs"):
+            valid_app += (" AND EXISTS (SELECT 1 FROM jobs j "
+                          "WHERE j.id = a.job_id)")
+        if has("users"):
+            valid_app += (" AND EXISTS (SELECT 1 FROM users u "
+                          "WHERE u.id = a.student_id)")
+        missing_event = (
+            f"{valid_app} AND NOT EXISTS "
+            "(SELECT 1 FROM application_events e "
+            "WHERE e.application_id = a.id AND e.event = 'applied')")
         _run_if(
             "INSERT INTO application_events "
             "(application_id, event, actor_id, note, created_at) "
             "SELECT a.id, 'applied', a.student_id, NULL, "
             "COALESCE(a.created_at, CURRENT_TIMESTAMP) "
-            "FROM applications a WHERE NOT EXISTS "
-            "(SELECT 1 FROM application_events e "
-            "WHERE e.application_id = a.id AND e.event = 'applied')",
-            "SELECT 1 FROM applications a WHERE NOT EXISTS "
-            "(SELECT 1 FROM application_events e "
-            "WHERE e.application_id = a.id AND e.event = 'applied') "
+            f"FROM applications a WHERE {missing_event}",
+            f"SELECT 1 FROM applications a WHERE {missing_event} "
             "LIMIT 1")
 
     # 5) Indexes for every table. Unique-index failure = a guarantee
@@ -636,6 +815,10 @@ def _ensure_schema_columns():
         ("CREATE UNIQUE INDEX IF NOT EXISTS uq_city_checks_name_lower "
          "ON city_checks (name_lower)",
          "uq_city_checks_name_lower index could NOT be created."),
+        ("CREATE UNIQUE INDEX IF NOT EXISTS uq_job_views_job_viewer_day "
+         "ON job_views (job_id, viewer_key, view_date)",
+         "uq_job_views_job_viewer_day index could NOT be created; "
+         "job-view dedupe is weakened."),
     ]
     plain_indexes = [
         ("ix_jobs_employer_id", "jobs", "employer_id"),
@@ -660,6 +843,10 @@ def _ensure_schema_columns():
         ("ix_blocked_users_blocked_id", "blocked_users", "blocked_id"),
         ("ix_contact_messages_user_id", "contact_messages", "user_id"),
         ("ix_admin_audit_logs_admin_id", "admin_audit_logs", "admin_id"),
+        ("ix_job_views_job_id", "job_views", "job_id"),
+        ("ix_job_views_view_date", "job_views", "view_date"),
+        ("ix_pending_ai_actions_expires_at", "pending_ai_actions",
+         "expires_at"),
     ]
     for sql, warn in index_statements:
         table = sql.split(" ON ")[1].split(" ")[0].split("(")[0]
@@ -668,6 +855,10 @@ def _ensure_schema_columns():
     for name, table, col in plain_indexes:
         if has(table) and col in (columns(table) or set()):
             _run(f"CREATE INDEX IF NOT EXISTS {name} ON {table} ({col})")
+    if has("pending_ai_actions"):
+        _run("CREATE INDEX IF NOT EXISTS "
+             "ix_pending_ai_actions_user_status "
+             "ON pending_ai_actions (user_id, status)")
 
     # Verification one-pending partial unique index (must cover
     # 'uploading' too; recreate an older pending-only version).
@@ -709,7 +900,8 @@ def _ensure_schema_columns():
 _ensure_schema_columns()
 
 def _seed_admin_from_env():
-    """Create/promote the admin account from ADMIN_EMAIL / ADMIN_PASSWORD /
+    """Create/promote the PRIMARY admin account (is_primary_admin=True,
+    cleared on every other user) from ADMIN_EMAIL / ADMIN_PASSWORD /
     ADMIN_NAME environment variables, so no shell access is needed (Render
     free plan has no shell). Set the variables in the Render dashboard,
     deploy/restart once, log in, then REMOVE ADMIN_PASSWORD from the
@@ -731,6 +923,12 @@ def _seed_admin_from_env():
           "ADMIN_PASSWORD from the environment after logging in.")
     if len(password) < 8:
         print("⚠️  ADMIN_PASSWORD is shorter than 8 characters; admin not seeded.")
+        return
+    from .routers.admin import _weak_admin_password
+    if _weak_admin_password(password):
+        print("⚠️  ADMIN_PASSWORD is too common or predictable for an "
+              "admin account; admin not seeded. Choose a stronger "
+              "password (an existing admin account is unchanged).")
         return
     if len(password) > 200:
         print("⚠️  ADMIN_PASSWORD is longer than 200 characters; login "
@@ -755,12 +953,20 @@ def _seed_admin_from_env():
                 if not clash:
                     user.email = email
                 user.role = "admin"
+                # The env-seeded account is THE primary admin.
+                user.is_primary_admin = True
                 user.password_hash = hash_password(password)
                 user.is_verified = True
                 user.verification_status = "verified"
                 user.is_suspended = False
                 user.suspension_reason = ""
                 user.suspended_at = None
+                # A deactivated account promoted by seeding must not
+                # stay locked in the deactivated limited-login gate.
+                user.is_deactivated = False
+                user.pending_email = ""
+                user.email_change_token = ""
+                user.email_change_expires = None
                 user.failed_login_attempts = 0
                 user.lockout_until = None
                 # Revoke sessions/links issued before promotion: an old JWT
@@ -781,9 +987,18 @@ def _seed_admin_from_env():
                     is_verified=True,
                     verification_status="verified",
                     is_suspended=False,
+                    is_primary_admin=True,
                 )
                 db.add(user)
                 action = "created"
+            db.flush()  # user.id available for the clear-others update
+            # Exactly one primary admin: seeding a (new) ADMIN_EMAIL
+            # moves the flag; panel/script-created admins never get it.
+            db.query(User).filter(
+                User.id != user.id,
+                User.is_primary_admin == True,  # noqa: E712
+            ).update({User.is_primary_admin: False},
+                     synchronize_session=False)
             db.commit()
             print(f"✅ Admin account {action}: {email} "
                   "(remove ADMIN_PASSWORD from the environment now)")
@@ -804,6 +1019,21 @@ app = FastAPI(
     redoc_url="/redoc" if _is_dev else None,
     openapi_url="/openapi.json" if _is_dev else None,
 )
+
+@app.exception_handler(RequestValidationError)
+async def _sanitized_validation_error(request: Request,
+                                      exc: RequestValidationError):
+    """422s must NEVER echo submitted input: pydantic/FastAPI include
+    the raw `input` (and `ctx`) per error by default, which put the
+    submitted password back into register/login/change-password/
+    reset responses (and any log that records response bodies).
+    Keep only loc/msg/type — the shape clients already parse."""
+    return JSONResponse(status_code=422, content={"detail": [
+        {"loc": list(err.get("loc") or []),
+         "msg": err.get("msg") or "Invalid value",
+         "type": err.get("type") or "value_error"}
+        for err in exc.errors()]})
+
 
 MAX_BODY_BYTES = 12 * 1024 * 1024  # ~12MB
 # Verification submit legitimately carries 5 compressed photos + a
@@ -964,29 +1194,54 @@ def root():
 
 @app.get("/health")
 def health():
-    """Liveness + configuration booleans (never secret values), so a
-    misconfigured deploy (localhost email links, no Brevo/Cloudinary,
-    failed migration index) is visible without log access."""
+    """Liveness + configuration booleans (never secret values, in any
+    environment), so a misconfigured deploy (localhost email links,
+    no Brevo/Cloudinary/AI, weak secret, failed migration index) is
+    visible without log access. config_ok is computed honestly in
+    development too: a default secret or missing email/Cloudinary/AI
+    means config_ok=false with the reasons in warnings, even though
+    the app still serves (HTTP 200 while the DB is up, so Render's
+    health check does not kill a deploy over optional config).
+    Deeper than SELECT 1: the core tables must actually exist."""
     config = {
         "production": settings.is_production,
-        "database_configured": not (
-            settings.DATABASE_URL or "").strip().lower().startswith(
-                "sqlite") or not settings.is_production,
+        "database_type": settings.database_type,
+        "database_configured": bool(
+            (settings.DATABASE_URL or "").strip())
+        and (settings.database_type != "sqlite"
+             or not settings.is_production),
         "app_base_url_configured": settings.app_base_url_configured,
         "email_configured": settings.email_configured,
         "cloudinary_configured": settings.cloudinary_configured,
-        "secret_configured": bool(
-            settings.SECRET_KEY
-            and settings.SECRET_KEY != "dev-secret-change-me"
-            and len(settings.SECRET_KEY) >= 16),
+        "ai_configured": settings.ai_configured,
+        # Honest strength check (default/whitespace/repeated/<16
+        # non-space chars all count as NOT configured).
+        "secret_configured": settings.secret_strength_ok,
+        "secret_strength_ok": settings.secret_strength_ok,
+        "migration_ok": not MIGRATION_WARNINGS,
     }
     warnings = list(settings.config_warnings()) + list(MIGRATION_WARNINGS)
     try:
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
+        inspector = inspect(engine)
+        tables_ok = all(inspector.has_table(t)
+                        for t in ("users", "jobs", "applications",
+                                  "job_views", "pending_ai_actions"))
     except Exception:
+        config["database_ok"] = False
+        config["tables_ok"] = False
         return JSONResponse(status_code=503, content={
             "status": "unhealthy", "database": "down",
+            "config": config, "config_ok": False,
+            "warnings": warnings})
+    config["database_ok"] = True
+    config["tables_ok"] = tables_ok
+    if not tables_ok:
+        warnings = warnings + [
+            "Core tables are missing from the database"]
+        return JSONResponse(status_code=503, content={
+            "status": "unhealthy", "database": "missing_tables",
             "config": config, "config_ok": False,
             "warnings": warnings})
     return {"status": "healthy", "database": "ok",

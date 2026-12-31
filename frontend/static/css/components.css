@@ -3,7 +3,7 @@
   display: inline-flex; align-items: center; justify-content: center; gap: .5rem;
   padding: .65rem 1.1rem; border-radius: var(--radius-pill);
   font-family: var(--font-display); font-weight: 600; font-size: .9rem;
-  border: 1px solid transparent; cursor: pointer;
+  border: 1px solid transparent; cursor: pointer; color: var(--c-text);
   transition: transform .15s ease, box-shadow .2s ease, background .2s ease, color .2s ease;
   white-space: nowrap;
   text-align: center;
@@ -49,7 +49,8 @@
 
 /* ---- Cards ---- */
 .card {
-  background: var(--c-surface); border: 1px solid var(--c-border);
+  background: var(--c-surface); color: var(--c-text); font: inherit;
+  border: 1px solid var(--c-border);
   border-radius: var(--radius-lg); padding: 1.25rem;
   box-shadow: var(--shadow-sm);
   transition: transform .2s ease, box-shadow .2s ease, border-color .2s ease;
@@ -191,6 +192,26 @@ tr:last-child td { border-bottom: none; }
 .chat-bubble--ai   { align-self: flex-start; background: var(--c-bg-muted); color: var(--c-text); border-bottom-left-radius: 4px; }
 .chat-panel__input { display: flex; gap: .5rem; padding: .65rem; border-top: 1px solid var(--c-border); flex-shrink: 0; }
 
+/* AI action-proposal card (confirm application / post job). Theme vars
+   only, so it follows light/dark like the rest of the panel. */
+.chat-action {
+  align-self: flex-start; width: min(92%, 100%);
+  background: var(--c-bg-soft); color: var(--c-text);
+  border: 1px solid var(--c-border-strong); border-left: 3px solid var(--brand-500);
+  border-radius: var(--radius-md); padding: .75rem .85rem;
+  font-size: .85rem; line-height: 1.5; word-break: break-word;
+}
+[data-theme="dark"] .chat-action { background: var(--c-bg-muted); }
+.chat-action__title { font-family: var(--font-display); font-weight: 700; font-size: .88rem; }
+.chat-action__summary { margin-top: .25rem; color: var(--c-text-soft); }
+.chat-action__details { margin: .55rem 0 0; display: grid; gap: .3rem; }
+.chat-action__row { display: grid; grid-template-columns: minmax(84px, auto) 1fr; gap: .6rem; }
+.chat-action__row dt { color: var(--c-text-muted); font-size: .78rem; font-weight: 600; }
+.chat-action__row dd { margin: 0; font-weight: 500; color: var(--c-text); }
+.chat-action__expiry { margin-top: .5rem; font-size: .72rem; color: var(--c-text-muted); }
+.chat-action__buttons { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .7rem; }
+.chat-action__confirm { flex: 1 1 auto; }
+
 /* ---- Auth pages ---- */
 .auth-wrap {
   min-height: calc(100vh - var(--nav-h));
@@ -224,3 +245,16 @@ tr:last-child td { border-bottom: none; }
 @keyframes shimmer { to { background-position: -200% 0; } }
 .sk--line { height: 14px; margin-bottom: .5rem; }
 .sk--line.short { width: 40%; }
+/* Dark-mode sweep: plain controls/cards/modals must never fall back
+   to UA default-black text on a dark surface. */
+button, input, select, textarea { color: inherit; font: inherit; }
+.modal, .stat, .table-wrap, .auth-card, .mock-card, .hero__visual,
+.chat-panel, .toast { color: var(--c-text); }
+.input::placeholder, .textarea::placeholder { color: var(--c-text-muted); opacity: 1; }
+.select option { background: var(--c-surface); color: var(--c-text); }
+[data-theme="dark"] .btn--soft:hover:not(:disabled) { background: rgba(99,102,241,.28); }
+[data-theme="dark"] .badge--mint { color: var(--mint-400); }
+[data-theme="dark"] .badge--rose { color: #fb7185; }
+[data-theme="dark"] .badge--sky { color: #38bdf8; }
+[data-theme="dark"] a { color: var(--brand-300); }
+[data-theme="dark"] a:hover { color: var(--brand-200); }

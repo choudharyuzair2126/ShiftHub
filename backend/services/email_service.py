@@ -342,10 +342,36 @@ def contact_reply_email(name: str, reply_text: str,
     return _account_notice(name, "Reply from the ShiftHub team", paragraphs)
 
 
-def reactivation_email(name: str) -> str:
+def reactivation_email(name: str, deactivated: bool = False) -> str:
+    """Unsuspension notice. When the account is ALSO deactivated (the
+    user paused it themselves), do not say "log in normally" — they
+    still land on the reactivate screen."""
+    if deactivated:
+        return _account_notice(
+            name, "Your ShiftHub suspension has been lifted", [
+                "Good news — an admin has lifted the suspension on "
+                "your ShiftHub account.",
+                "Your account is still deactivated (paused by you), "
+                "so you cannot use ShiftHub normally yet. Log in and "
+                "choose Reactivate to come back.",
+            ])
     return _account_notice(name, "Your ShiftHub account has been reactivated", [
         "Good news — your ShiftHub account has been reactivated by an admin.",
         "You can log in again now. Welcome back to ShiftHub.",
+    ])
+
+
+def admin_demoted_email(name: str) -> str:
+    """Notice that admin access was removed by the primary admin.
+    No password or link is ever included; the account continues as a
+    normal student account with the same email and password."""
+    return _account_notice(name, "Your ShiftHub admin access was removed", [
+        "The primary admin has removed admin access from your "
+        "ShiftHub account.",
+        "Your account now continues as a normal student account. "
+        "You can still log in with the same email and password, but "
+        "the admin panel is no longer available to you.",
+        "If you did not expect this, contact the ShiftHub team.",
     ])
 
 
