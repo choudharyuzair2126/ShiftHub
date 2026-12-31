@@ -200,12 +200,16 @@ function loadAccount() {
     </div>
     <div class="card mt-4" style="max-width:560px">
       <div class="card__title">Create another admin</div>
-      <p class="text-muted text-sm">The new admin gets a set-password link by email (valid 24 hours) — no password is set here.</p>
+      <p class="text-muted text-sm">Set their email and password here — they can log in immediately. Share the password with them securely; it is never emailed.</p>
       <form data-create-admin-form>
         <div class="field"><label>Full name</label>
           <input class="input" name="full_name" required maxlength="120" /></div>
         <div class="field"><label>Email</label>
-          <input class="input" type="email" name="email" required maxlength="255" /></div>
+          <input class="input" type="email" name="email" required maxlength="255" autocomplete="off" /></div>
+        <div class="field"><label>Password</label>
+          <input class="input" type="password" name="password" required minlength="8" maxlength="200" autocomplete="new-password" /></div>
+        <div class="field"><label>Confirm password</label>
+          <input class="input" type="password" name="confirm_password" required minlength="8" maxlength="200" autocomplete="new-password" /></div>
         <button class="btn btn--primary btn--sm" type="submit" data-create-admin-submit>Create admin</button>
       </form>
     </div>`);
@@ -220,9 +224,19 @@ function loadAccount() {
     const payload = {
       full_name: String(fd.get("full_name") || "").trim(),
       email: String(fd.get("email") || "").trim(),
+      password: String(fd.get("password") || ""),
     };
+    const confirmPassword = String(fd.get("confirm_password") || "");
     if (!payload.full_name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payload.email)) {
       toast.error("Enter a name and a valid email.");
+      return;
+    }
+    if (payload.password.length < 8) {
+      toast.error("Password must be at least 8 characters.");
+      return;
+    }
+    if (payload.password !== confirmPassword) {
+      toast.error("Passwords do not match.");
       return;
     }
     if (!confirm(`Create an admin account for ${payload.email}? They will have full admin access.`)) return;
@@ -495,10 +509,7 @@ function userRowHTML(u) {
       ${!isSelf ? `
         <button class="btn btn--ghost btn--sm" data-user-reset="${escape(u.id)}">Send password reset</button>
         <button class="btn btn--ghost btn--sm" data-user-resend-verify="${escape(u.id)}">Resend verification</button>
-        <button class="btn btn--ghost btn--sm" data-user-unlock="${escape(u.id)}">Unlock</button>
-        ${u.role !== "admin"
-          ? `<button class="btn btn--soft btn--sm" data-user-promote="${escape(u.id)}" data-name="${escape(u.full_name)}">Promote to admin</button>`
-          : `<button class="btn btn--ghost btn--sm" data-user-demote="${escape(u.id)}" data-name="${escape(u.full_name)}">Demote admin</button>`}` : ""}
+        <button class="btn btn--ghost btn--sm" data-user-unlock="${escape(u.id)}">Unlock</button>` : ""}
     </div></td></tr>`;
 }
 
@@ -532,33 +543,6 @@ function bindUserRows(list, q, role) {
   bind("[data-user-unlock]", btn =>
     adminUserAction(btn, () => adminVM.unlockUser(Number(btn.dataset.userUnlock)),
       "Account unlocked."));
-  bind("[data-user-promote]", async (btn) => {
-    if (!confirm(`Promote ${btn.dataset.name || "this user"} to admin? They will have full admin access.`)) return;
-    const reenable = disableRowButtons(btn);
-    try {
-      await adminVM.setUserRole(Number(btn.dataset.userPromote), "admin");
-      toast.success("User promoted to admin.");
-      loadStats();
-      if (activeTab === "users") renderUsers(q, role);
-    } catch (e) { toast.error(e.message); reenable(); }
-  });
-  bind("[data-user-demote]", async (btn) => {
-    const roleChoice = prompt(
-      `Demote ${btn.dataset.name || "this admin"} to which role? Type "student" or "employer":`, "student");
-    if (roleChoice === null) return;
-    const nextRole = roleChoice.trim().toLowerCase();
-    if (!["student", "employer"].includes(nextRole)) {
-      toast.error('Please type "student" or "employer".');
-      return;
-    }
-    const reenable = disableRowButtons(btn);
-    try {
-      await adminVM.setUserRole(Number(btn.dataset.userDemote), nextRole);
-      toast.success(`Admin demoted to ${nextRole}.`);
-      loadStats();
-      if (activeTab === "users") renderUsers(q, role);
-    } catch (e) { toast.error(e.message); reenable(); }
-  });
   bind("[data-suspend]", async (btn) => {
     if (btn.disabled) return;
     const suspend = btn.dataset.state !== "true";
@@ -727,10 +711,7 @@ async function openAdminUserModal(userId) {
           ${!isSelf ? `
             <button class="btn btn--ghost btn--sm" data-profile-reset>Send password reset</button>
             <button class="btn btn--ghost btn--sm" data-profile-resend-verify>Resend verification</button>
-            <button class="btn btn--ghost btn--sm" data-profile-unlock>Unlock account</button>
-            ${u.role !== "admin"
-              ? `<button class="btn btn--soft btn--sm" data-profile-promote>Promote to admin</button>`
-              : `<button class="btn btn--ghost btn--sm" data-profile-demote>Demote admin</button>`}` : ""}
+            <button class="btn btn--ghost btn--sm" data-profile-unlock>Unlock account</button>` : ""}
           <button class="btn btn--ghost btn--sm" data-close>Close</button>
         </div>
       </div>
@@ -750,38 +731,6 @@ async function openAdminUserModal(userId) {
       "Verification email resent."));
   root.querySelector("[data-profile-unlock]")?.addEventListener("click", (e) =>
     adminUserAction(e.currentTarget, () => adminVM.unlockUser(u.id), "Account unlocked."));
-  root.querySelector("[data-profile-promote]")?.addEventListener("click", async (e) => {
-    if (!confirm(`Promote ${u.full_name || "this user"} to admin? They will have full admin access.`)) return;
-    const btn = e.currentTarget;
-    btn.disabled = true;
-    try {
-      await adminVM.setUserRole(u.id, "admin");
-      toast.success("User promoted to admin.");
-      loadStats();
-      if (stillOpen()) { close(); openAdminUserModal(u.id); }
-      if (activeTab === "users") renderUsers(userSearch.q, userSearch.role);
-    } catch (err) { toast.error(err.message); if (btn.isConnected) btn.disabled = false; }
-  });
-  root.querySelector("[data-profile-demote]")?.addEventListener("click", async (e) => {
-    const roleChoice = prompt(
-      `Demote ${u.full_name || "this admin"} to which role? Type "student" or "employer":`, "student");
-    if (roleChoice === null) return;
-    const nextRole = roleChoice.trim().toLowerCase();
-    if (!["student", "employer"].includes(nextRole)) {
-      toast.error('Please type "student" or "employer".');
-      return;
-    }
-    const btn = e.currentTarget;
-    btn.disabled = true;
-    try {
-      await adminVM.setUserRole(u.id, nextRole);
-      toast.success(`Admin demoted to ${nextRole}.`);
-      loadStats();
-      if (stillOpen()) { close(); openAdminUserModal(u.id); }
-      if (activeTab === "users") renderUsers(userSearch.q, userSearch.role);
-    } catch (err) { toast.error(err.message); if (btn.isConnected) btn.disabled = false; }
-  });
-
   async function fetchProfileResume() {
     const btns = [root.querySelector("[data-profile-open-resume]"),
                   root.querySelector("[data-profile-download-resume]")].filter(Boolean);

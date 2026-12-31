@@ -2,14 +2,13 @@
 Admin panel API. Every endpoint requires the admin role (backend enforced,
 not just hidden in the frontend). Every action is written to the audit log.
 """
-import secrets
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import func, or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -41,7 +40,6 @@ from ..services.email_service import (admin_invite_email, announcement_email,
                                       send_email, suspension_email,
                                       verification_decision_email,
                                       verification_email)
-from .auth import credential_clear_values
 from ..services.cloudinary_service import fetch_resume_bytes
 from .verification import request_out
 
@@ -1000,7 +998,6 @@ def send_password_reset(user_id: int,
     help). Replaces any previous reset link; completing the reset
     invalidates other credential paths and clears lockout."""
     user = _target_user_or_404(user_id, db)
-    token = new_token()
     user.reset_token = hash_token(token)
     user.reset_expires = (datetime.now(timezone.utc)
                           + timedelta(minutes=30))
@@ -1027,7 +1024,6 @@ def resend_verification_email(user_id: int,
     user = _target_user_or_404(user_id, db)
     if user.is_verified:
         raise HTTPException(400, "This user's email is already verified")
-    token = new_token()
     user.verify_token = hash_token(token)
     user.verify_expires = (datetime.now(timezone.utc)
                            + timedelta(hours=24))
@@ -1114,107 +1110,11 @@ def broadcast_announcement(data: BroadcastRequest,
             "emails_skipped": len(recipients) - len(email_list)}
 
 
-@router.post("/users/{user_id}/promote",
-             dependencies=[Depends(rate_limit("admin-manage", 30,
-                                              per_user=True))])
-def promote_to_admin(user_id: int,
-                     admin: User = Depends(require_role("admin")),
-                     db: Session = Depends(get_db)):
-    """Promote a student/employer to admin. Revokes their sessions and
-    credential links (an old JWT must not silently become an admin
-    token); clears suspension/deactivation so the admin can function.
-    Idempotent for existing admins."""
-    user = _target_user_or_404(user_id, db)
-    if user.role == "admin":
-        return {"ok": True, "user_id": user_id, "role": "admin",
-                "already_admin": True}
-    values = credential_clear_values()
-    values.update({
-        "role": "admin", "is_verified": True,
-        "verification_status": "verified",
-        "is_suspended": False, "suspension_reason": "",
-        "suspended_at": None, "is_deactivated": False,
-        "failed_login_attempts": 0, "lockout_until": None,
-        "token_version": func.coalesce(User.token_version, 0) + 1,
-    })
-    claimed = db.execute(
-        update(User)
-        .where(User.id == user_id, User.role != "admin")
-        .values(**values))
-    if claimed.rowcount == 0:
-        db.rollback()
-        fresh = db.get(User, user_id)
-        if fresh is not None and fresh.role == "admin":
-            return {"ok": True, "user_id": user_id, "role": "admin",
-                    "already_admin": True}
-        raise HTTPException(404, "User not found")
-    notify(db, user_id, "You are now an admin",
-           "An admin promoted your account to admin. Please log in "
-           "again to continue.")
-    audit(db, admin, "admin_promoted", "user", user_id,
-          f"Promoted user {user_id} to admin")
-    db.commit()
-    return {"ok": True, "user_id": user_id, "role": "admin",
-            "already_admin": False}
-
-
-class DemoteRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    role: str = Field(default="student", max_length=20)
-
-
-@router.post("/users/{user_id}/demote",
-             dependencies=[Depends(rate_limit("admin-manage", 30,
-                                              per_user=True))])
-def demote_admin(user_id: int,
-                 data: Optional[DemoteRequest] = Body(default=None),
-                 admin: User = Depends(require_role("admin")),
-                 db: Session = Depends(get_db)):
-    """Demote an admin to student/employer. Cannot demote yourself or
-    the last remaining admin. Revokes sessions/credential links and
-    drops the verified badge (it was granted for the admin role)."""
-    if user_id == admin.id:
-        raise HTTPException(400, "You cannot demote your own account")
-    new_role = ((data.role if data else "student") or "student").strip().lower()
-    if new_role not in ("student", "employer"):
-        raise HTTPException(422, "Role must be 'student' or 'employer'")
-    user = _target_user_or_404(user_id, db)
-    if user.role != "admin":
-        raise HTTPException(400, "This user is not an admin")
-    values = credential_clear_values()
-    values.update({
-        "role": new_role, "verification_status": "unverified",
-        "token_version": func.coalesce(User.token_version, 0) + 1,
-    })
-    admin_count = (select(func.count(User.id))
-                   .where(User.role == "admin").scalar_subquery())
-    claimed = db.execute(
-        update(User)
-        .where(User.id == user_id, User.role == "admin",
-               admin_count > 1)
-        .values(**values))
-    if claimed.rowcount == 0:
-        db.rollback()
-        fresh = db.get(User, user_id)
-        if fresh is None:
-            raise HTTPException(404, "User not found")
-        if fresh.role != "admin":
-            raise HTTPException(400, "This user is not an admin")
-        raise HTTPException(
-            409, "Cannot demote the last remaining admin")
-    notify(db, user_id, "Admin access removed",
-           f"An admin changed your account role to {new_role}. "
-           "Please log in again to continue.")
-    audit(db, admin, "admin_demoted", "user", user_id,
-          f"Demoted admin {user_id} to {new_role}")
-    db.commit()
-    return {"ok": True, "user_id": user_id, "role": new_role}
-
-
 class CreateAdminRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     email: EmailStr
     full_name: str = Field(min_length=1, max_length=120)
+    password: str = Field(min_length=8, max_length=200)
 
 
 @router.post("/admins",
@@ -1223,9 +1123,10 @@ class CreateAdminRequest(BaseModel):
 def create_admin_account(data: CreateAdminRequest,
                          admin: User = Depends(require_role("admin")),
                          db: Session = Depends(get_db)):
-    """Create a new admin account. No password is set by anyone: the
-    account gets an unguessable random password hash plus a 24-hour
-    set-password (reset-token) link emailed to the new admin."""
+    """Create a new admin account from the admin panel with the email
+    and password the admin enters. The password is hashed directly;
+    the new admin can log in immediately. A notification email (no
+    password, no link) tells them the account exists."""
     email = str(data.email).strip().lower()
     clash = db.query(User.id).filter(
         or_(func.lower(User.email) == email,
@@ -1233,16 +1134,13 @@ def create_admin_account(data: CreateAdminRequest,
     ).first()
     if clash:
         raise HTTPException(409, "That email is already in use")
-    token = new_token()
     user = User(
         email=email,
-        password_hash=hash_password(secrets.token_urlsafe(32)),
+        password_hash=hash_password(data.password),
         full_name=clean_header_value(data.full_name, 120),
         role="admin", city="", is_verified=True,
         verification_status="verified", is_suspended=False,
         is_deactivated=False, token_version=0,
-        reset_token=hash_token(token),
-        reset_expires=datetime.now(timezone.utc) + timedelta(hours=24),
     )
     db.add(user)
     try:
@@ -1254,11 +1152,10 @@ def create_admin_account(data: CreateAdminRequest,
           f"Created admin account {user.id} ({email})")
     new_id, email_name = user.id, user.full_name
     db.commit()
-    link = f"{get_settings().APP_BASE_URL}/#/reset?token={token}"
     _queue_email(to=email, to_name=email_name,
                  subject="Your ShiftHub admin account",
-                 html=admin_invite_email(email_name, link))
+                 html=admin_invite_email(email_name))
     return {"ok": True, "user_id": new_id, "email": email,
             "role": "admin",
-            "message": "Admin account created. A set-password link "
-                       "(valid 24 hours) was emailed to them."}
+            "message": "Admin account created. They can log in "
+                       "immediately with the email and password you set."}

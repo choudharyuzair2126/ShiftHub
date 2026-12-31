@@ -31,19 +31,12 @@ export const adminVM = {
   sendPasswordReset: (id) => api.post(`/api/admin/users/${id}/send-password-reset`, {}),
   resendVerification: (id) => api.post(`/api/admin/users/${id}/resend-verification`, {}),
   unlockUser: (id) => api.post(`/api/admin/users/${id}/unlock`, {}),
-  // Role changes are promote/demote, not a generic role PATCH:
-  // promote takes no body, demote takes {role: student|employer}.
-  setUserRole: async (id, role) => {
-    if (role === "admin") {
-      return api.post(`/api/admin/users/${id}/promote`, {});
-    }
-    return api.post(`/api/admin/users/${id}/demote`, { role });
-  },
-  // Backend accepts exactly {full_name, email} (extra fields 422);
-  // the new admin gets a set-password link by email.
+  // Admins are created only from the admin panel with an email and
+  // password set by the creating admin (extra fields 422).
   createAdmin: async (payload) =>
     api.post("/api/admin/admins",
-             { full_name: payload.full_name, email: payload.email }),
+             { full_name: payload.full_name, email: payload.email,
+               password: payload.password }),
   broadcast: async (payload) => api.post("/api/admin/broadcast", payload),
   jobs: async (q = "", status = "", limit = 50, offset = 0) =>
     page(await api.get(`/api/admin/jobs${qs({ q, status, limit, offset })}`), limit, offset, ["jobs"]),

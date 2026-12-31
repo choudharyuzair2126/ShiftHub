@@ -536,16 +536,14 @@ def announcement_email(name: str, title: str, message: str) -> str:
                            [safe_message])
 
 
-def admin_invite_email(name: str, link: str) -> str:
-    """Set-password link for a newly created admin account (reset-token
-    based, 24h expiry set by the caller)."""
+def admin_invite_email(name: str) -> str:
+    """Notification for an admin account created from the admin panel.
+    The password was set by the creating admin and is never emailed."""
     return _account_notice(name, "Your ShiftHub admin account", [
         "An admin account has been created for you on ShiftHub.",
-        "Set your password using this link (it expires in "
-        "<strong>24 hours</strong> and can be used once):<br>"
-        f'<a href="{_html.escape(link, quote=True)}" '
-        f'style="color:#4f46e5;word-break:break-all">'
-        f"{_html.escape(link)}</a>",
+        "Log in with your email address and the password the admin "
+        "who created your account gave you. Please change it after "
+        "your first login (Admin Panel \u2192 Account).",
         "If you did not expect this, ignore this email and contact "
         "the ShiftHub team.",
     ])
