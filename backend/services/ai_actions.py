@@ -149,23 +149,42 @@ def detect_intent(message: str, role: str = "") -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 _KV_KEYS = ("cover note", "job type", "title", "city", "pay", "salary",
-            "shift", "category", "type", "skills", "description",
-            "address", "deadline", "note")
+            "shift", "time", "timing", "category", "type", "skills",
+            "description", "address", "deadline", "note")
+# Labels users also write without a colon ("pay 400/hr city: Karachi",
+# "time 5-9PM"). Restricted to value-shaped labels so prose like
+# "evening shift" or a title containing "type" is not eaten.
+_KV_BARE_KEYS = ("pay", "salary", "time", "timing", "shift", "city")
+# Long free-text values may legitimately contain commas; they end at
+# the next label or a newline instead of the first comma.
+_KV_LONG_KEYS = ("description", "cover note", "note", "address",
+                 "skills")
 
 
 def _kv_pairs(text: str) -> dict:
-    """'title: Barista, city: Lahore, pay: Rs 400/hr' -> dict. Values
-    run until the next known key, so commas inside a description are
-    kept."""
+    """'Title: Math teacher , pay 400/hr city: Karachi, Time: 5-9PM'
+    -> dict. Each value ends at a comma/semicolon/newline or at the
+    next known label (colon or bare), whichever comes first, so a
+    following label is never swallowed into the previous value."""
+    text = text or ""
     out = {}
     pattern = re.compile(
-        r"\b(" + "|".join(_KV_KEYS) + r")\s*:\s*", re.IGNORECASE)
-    matches = list(pattern.finditer(text or ""))
+        r"\b(?P<key>" + "|".join(_KV_KEYS) + r")\s*:\s*"
+        r"|\b(?P<bare>" + "|".join(_KV_BARE_KEYS) + r")\s+"
+        r"(?=[\dA-Z])",
+        re.IGNORECASE)
+    matches = list(pattern.finditer(text))
     for i, m in enumerate(matches):
+        key = (m.group("key") or m.group("bare")).lower()
         end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-        value = text[m.end():end].strip(" ,;\n")
-        if value:
-            out[m.group(1).lower()] = value
+        raw = text[m.end():end]
+        if key in _KV_LONG_KEYS:
+            raw = raw.split("\n", 1)[0]
+        else:
+            raw = re.split(r"[,;\n]", raw, maxsplit=1)[0]
+        value = raw.strip(" ,;\n")
+        if value and key not in out:
+            out[key] = value
     return out
 
 
@@ -215,8 +234,10 @@ def _normalize_pay(raw: str) -> str:
 
 
 def _parse_shift(text: str, kv: dict) -> str:
-    if kv.get("shift"):
-        return kv["shift"].strip()
+    # "Time: 5-9PM" is a shift, same as "Shift: ...".
+    for key in ("shift", "time", "timing"):
+        if kv.get(key):
+            return kv[key].strip()
     m = re.search(
         r"\b(morning|afternoon|evening|night|flexible|weekend)s?\b"
         r"(?:\s+shift)?(?:\s*\(?\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)?"
@@ -226,8 +247,11 @@ def _parse_shift(text: str, kv: dict) -> str:
         # "evening shift" -> "Evening"; timed forms keep their times.
         return re.sub(r"\s+shift\b", "", " ".join(m.group(0).split()),
                       flags=re.IGNORECASE)
+    # Meridiem on either side: "5 PM-9", "5-9PM", "5 PM-9 PM".
     m = re.search(
         r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\s*(?:-|–|to)\s*"
+        r"\d{1,2}(?::\d{2})?\s*(?:am|pm)?\b"
+        r"|\b\d{1,2}(?::\d{2})?\s*(?:-|–|to)\s*"
         r"\d{1,2}(?::\d{2})?\s*(?:am|pm)\b", text or "", re.IGNORECASE)
     return " ".join(m.group(0).split()) if m else ""
 
@@ -702,7 +726,12 @@ def _post_fields(message: str, history, ai: dict) -> dict:
         if not fields["title"]:
             fields["title"] = _post_title(text, kv)
         if not fields["city"]:
-            fields["city"] = (kv.get("city") or _known_city(text)
+            kv_city = kv.get("city") or ""
+            # A kv city carrying label/comma remnants ("Karachi,
+            # Time: 5-9PM") must not shadow the real known city.
+            if kv_city and ("," in kv_city or ":" in kv_city):
+                kv_city = _known_city(kv_city) or kv_city
+            fields["city"] = (kv_city or _known_city(text)
                               or _city_capture(text))
         if not fields["pay"]:
             fields["pay"] = _normalize_pay(kv.get("pay")
