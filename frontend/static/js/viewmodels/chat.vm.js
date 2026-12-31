@@ -1,5 +1,6 @@
 import { api } from "../core/api.js";
 import { captureSession, isSessionCurrent } from "../core/store.js";
+import { EVENTS, emit } from "../core/events.js";
 
 let _refresh = () => {};
 export function setChatRefresh(fn) { _refresh = fn; }
@@ -47,6 +48,20 @@ function defaultResultMessage(kind, type) {
 function friendlyErrorMessage(e, fallback) {
   const msg = String(e?.message || "").trim();
   return msg && !/^Request failed \(\d+\)$/.test(msg) ? msg : fallback;
+}
+
+// A confirmed AI action changed data the page behind the chat is
+// showing (employer job list / student applications / job detail):
+// announce it so app.js refreshes that view in place — chat stays
+// open with the success message. Typed "yes post" confirmations come
+// back as res.action_result on the chat reply; button confirmations
+// return the result directly.
+export function announceActionResult(result, fallbackType) {
+  if (!result || result.ok === false) return;
+  const type = result.type || fallbackType;
+  if (type === "post_job") emit(EVENTS.jobPosted, { jobId: result.job_id ?? null, source: "ai" });
+  else if (type === "apply_job") emit(EVENTS.applicationCreated,
+    { jobId: result.job_id ?? null, applicationId: result.application_id ?? null, source: "ai" });
 }
 
 export const chatVM = {
@@ -112,6 +127,8 @@ export const chatVM = {
         content: res?.reply || "…",
         ...(proposal ? { proposal } : {}),
       }];
+      // Typed confirmation ("yes post") executed server-side.
+      announceActionResult(res?.action_result);
     } catch (e) {
       if (stale()) return;
       this.history = [...this.history, { role: "assistant", content: "Sorry, I couldn't respond right now." }];
@@ -164,6 +181,7 @@ export const chatVM = {
       appendAssistant(
         typeof res?.message === "string" && res.message.trim()
           ? res.message : defaultResultMessage(kind, proposal.type));
+      if (kind === "confirm") announceActionResult(res, proposal.type);
     } catch (e) {
       if (stale()) return;
       if (e?.status === 410) {

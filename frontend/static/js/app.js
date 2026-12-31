@@ -1,6 +1,7 @@
 import { Router } from "./core/router.js";
 import { api } from "./core/api.js";
-import { session } from "./core/store.js";
+import { session, captureSession, isSessionCurrent } from "./core/store.js";
+import { EVENTS, on } from "./core/events.js";
 import { accountStatusRedirect, SUSPENDED_ALLOWED_PATHS } from "./core/format.js";
 import { toast } from "./core/toast.js";
 import { authVM } from "./viewmodels/auth.vm.js";
@@ -150,6 +151,45 @@ window.addEventListener("sh-session-expired", () => { stopNotificationPolling();
 window.addEventListener("sh-session-changed", clearPerUserState);
 window.addEventListener("sh-session-cleared-on-auth-page", () => { clearPerUserState(); render(); });
 installModalGuards(); // Escape-to-close + body scroll lock for all modals
+
+// Live refresh after an AI-assistant action (job posted / applied):
+// re-fetch and repaint ONLY the page body so the new pending job /
+// application appears behind the still-open chat — no manual refresh,
+// no scroll jump, modal/chat DOM untouched. Form pages (contact etc.)
+// are excluded so a draft is never wiped.
+const LIVE_REFRESH_PATHS = (path) =>
+  path === "/" || path === "/dashboard" || path === "/messages"
+  || path === "/jobs" || path.startsWith("/jobs/") || path.startsWith("/employers/");
+async function refreshCurrentView() {
+  const { path } = router.current();
+  if (!LIVE_REFRESH_PATHS(path) || !session.user) return;
+  const cap = captureSession();
+  const seq = ++renderSeq; // invalidate any slower in-flight render
+  const scrollY = window.scrollY;
+  let html;
+  try { ({ html } = await router.resolve()); } catch { return; }
+  if (seq !== renderSeq || router.current().path !== path || !isSessionCurrent(cap)) return;
+  const root = document.getElementById("view-root");
+  if (!root) return;
+  if (path === "/jobs") {
+    // Keep the filter form node (typing/focus); swap results only,
+    // same as render() does for the jobs page.
+    const fresh = new DOMParser().parseFromString(html, "text/html")
+      .getElementById("jobs-results");
+    const current = document.getElementById("jobs-results");
+    if (fresh && current) { current.innerHTML = fresh.innerHTML; bindJobs(); }
+    else { root.innerHTML = html; bindJobs(); }
+  } else {
+    root.innerHTML = html; // dashboard/home/detail/inbox bind via their own setTimeout
+  }
+  window.scrollTo(0, scrollY);
+}
+for (const name of [EVENTS.jobPosted, EVENTS.applicationCreated]) {
+  on(name, () => {
+    refreshCurrentView();
+    window.dispatchEvent(new CustomEvent("refresh-notifications"));
+  });
+}
 
 window.addEventListener("refresh-notifications", () => {
   unreadNotifCount = -1; 

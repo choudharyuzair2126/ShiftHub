@@ -3,6 +3,7 @@ import { session, captureSession, isSessionCurrent } from "../core/store.js";
 import { toast } from "../core/toast.js";
 import { currentModalEl, isModalCurrent } from "../core/modal.js";
 import { normalizePage, formatTime } from "../core/format.js";
+import { EVENTS, emit } from "../core/events.js";
 
 // Application chat. The backend may return a bare list or
 // {messages, has_more, total}; the first page is the LATEST messages
@@ -206,6 +207,7 @@ function bindHeaderActions(gen, otherPersonName) {
         if (gen !== chatGeneration || !isSessionCurrent(cap)) return;
         state.blockedByMe = false; state.blockedUnknown = false; state.directionKnown = true;
         paintBlocked();
+        emit(EVENTS.blockChanged, { userId: state.otherUserId, blocked: false, name: otherPersonName });
         toast.success(state.blockedByThem
           ? "User unblocked — but they have blocked you, so messages still can't be sent."
           : "User unblocked.");
@@ -214,6 +216,7 @@ function bindHeaderActions(gen, otherPersonName) {
         if (gen !== chatGeneration || !isSessionCurrent(cap)) return;
         state.blockedByMe = true; state.blockedUnknown = false; state.directionKnown = true;
         paintBlocked();
+        emit(EVENTS.blockChanged, { userId: state.otherUserId, blocked: true, name: otherPersonName });
         toast.success("User blocked.");
       }
     } catch (e) {

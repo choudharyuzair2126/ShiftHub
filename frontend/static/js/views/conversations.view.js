@@ -3,6 +3,7 @@ import { session, captureSession, isSessionCurrent } from "../core/store.js";
 import { toast } from "../core/toast.js";
 import { normalizePage, formatDateTime } from "../core/format.js";
 import { openChatModal } from "./chat-modal.view.js";
+import { EVENTS, emit, on } from "../core/events.js";
 
 // Conversations inbox (#/messages). Primary source:
 // GET /api/messages/conversations (list or {conversations, has_more}).
@@ -69,9 +70,48 @@ async function fallbackConversations() {
 
 export function clearConversationsState() { seq++; state = { rows: [], offset: 0, hasMore: false, loadingMore: false, fallback: false }; }
 
+// Live block/unblock sync: blocking from the chat modal (which sits
+// over this inbox) must update the conversation badge + blocked list
+// behind it immediately — no manual refresh. Registered once; no-ops
+// unless the inbox is mounted for the current session.
+let liveSeq = 0, liveCap = null;
+on(EVENTS.blockChanged, (e) => {
+  const { userId, blocked } = e.detail || {};
+  const list = document.getElementById("conversations-list");
+  if (!userId || !list || liveSeq !== seq || !liveCap || !isSessionCurrent(liveCap)) return;
+  for (const row of state.rows) {
+    if (Number(row.otherUserId) === Number(userId)) {
+      row.blockedByMe = !!blocked;
+      if (blocked) row.blockedUnknown = false;
+      row.directionKnown = true;
+    }
+  }
+  document.querySelectorAll(`[data-conversation][data-other-id="${userId}"]`)
+    .forEach(row => {
+      row.dataset.blockedByMe = blocked ? "1" : "";
+      row.dataset.directionKnown = "1";
+      if (blocked) row.dataset.blockedUnknown = "";
+      const nameEl = row.querySelector("b");
+      let badge = row.querySelector("[data-block-badge]");
+      const label = blocked ? "You blocked"
+        : row.dataset.blockedByThem === "1" ? "Blocked you" : "";
+      if (label && nameEl) {
+        if (!badge) {
+          badge = document.createElement("span");
+          badge.className = "badge badge--rose";
+          badge.dataset.blockBadge = "";
+          nameEl.append(" ", badge);
+        }
+        badge.textContent = label;
+      } else badge?.remove();
+    });
+  loadBlockedUsers(liveSeq, liveCap); // row appears/disappears live
+});
+
 export function conversationsView() {
   const mySeq = ++seq;
   const cap = captureSession();
+  liveSeq = mySeq; liveCap = cap;
   state = { rows: [], offset: 0, hasMore: false, loadingMore: false, fallback: false };
   setTimeout(() => { load(mySeq, cap); loadBlockedUsers(mySeq, cap); }, 0);
   return `
@@ -217,18 +257,7 @@ async function loadBlockedUsers(mySeq, cap) {
           await api.del(`/api/users/${userId}/block`);
           if (!isSessionCurrent(cap)) return;
           toast.success("User unblocked.");
-          document.querySelectorAll(`[data-conversation][data-other-id="${userId}"]`)
-            .forEach(row => {
-              row.dataset.blockedByMe = "";
-              row.dataset.directionKnown = "1";
-              if (row.dataset.blockedByThem === "1") {
-                const badge = row.querySelector("[data-block-badge]");
-                if (badge) badge.textContent = "Blocked you";
-              } else {
-                row.querySelector("[data-block-badge]")?.remove();
-              }
-            });
-          loadBlockedUsers(mySeq, cap);
+          emit(EVENTS.blockChanged, { userId, blocked: false });
         } catch (e) {
           if (isSessionCurrent(cap)) toast.error(e.message || "Could not unblock this user.");
           if (btn.isConnected) btn.disabled = false;
