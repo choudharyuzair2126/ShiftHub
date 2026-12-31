@@ -2,6 +2,8 @@ import math
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from sqlalchemy import case, func, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -19,7 +21,8 @@ from ..security import (
     password_needs_rehash, verify_password,
 )
 from ..serializers import user_out
-from ..services.email_service import (email_changed_notice_email,
+from ..services.email_service import (clean_header_value,
+                                      email_changed_notice_email,
                                       reset_email, send_email,
                                       verification_email)
 
@@ -27,6 +30,31 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 settings = get_settings()
 
 MAX_FAILED_ATTEMPTS = 5
+# Uniform password cap (register/reset/change-password). schemas.py caps
+# change-password at 200; register/reset are capped here to match, so a
+# password accepted at signup can always be re-entered as the current
+# password later. Login is NOT capped: legacy >200 passwords still work.
+MAX_PASSWORD_LENGTH = 200
+
+
+def check_new_password(password: str) -> None:
+    if len(password or "") > MAX_PASSWORD_LENGTH:
+        raise HTTPException(
+            422, f"Password must be at most {MAX_PASSWORD_LENGTH} characters")
+
+
+def credential_clear_values() -> dict:
+    """Values that invalidate every OTHER credential path (H1): any
+    outstanding password-reset link, pending email change, and email
+    verification link. Callers add token_version bump + their own
+    change in the SAME atomic UPDATE, so no old link/session survives
+    a credential change."""
+    return {
+        "reset_token": "", "reset_expires": None,
+        "pending_email": "", "email_change_token": "",
+        "email_change_expires": None,
+        "verify_token": "", "verify_expires": None,
+    }
 _DUMMY_HASH = None
 
 
@@ -76,9 +104,26 @@ def _token_response(user: User) -> Token:
     )
 
 
+def token_json_response(user: User) -> JSONResponse:
+    """Token payload as JSON with is_deactivated at top level AND
+    inside user (frontend needs it on login to show the reactivate
+    screen). Shape is otherwise exactly Token + is_deactivated."""
+    payload = _token_response(user).model_dump()
+    deactivated = bool(getattr(user, "is_deactivated", False))
+    payload["is_deactivated"] = deactivated
+    payload["user"]["is_deactivated"] = deactivated
+    return JSONResponse(content=jsonable_encoder(payload))
+
+
 @router.post("/register", response_model=Token,
-             dependencies=[Depends(rate_limit("register", 10))])
+             # Campus NAT: many students share one IP, so the IP cap is
+             # generous; abuse is bounded by the per-email cooldown below
+             # and email verification. NOTE (accepted trade-off):
+             # "Email already registered" allows account enumeration —
+             # kept deliberately for signup usability.
+             dependencies=[Depends(rate_limit("register", 60))])
 def register(data: UserRegister, db: Session = Depends(get_db)):
+    check_new_password(data.password)
     # Full AI-backed city check here (sync endpoint = threadpool), not in
     # the schema validator on the event loop. Release the DB session
     # first so no connection is held during the AI call (M4).
@@ -100,14 +145,21 @@ def register(data: UserRegister, db: Session = Depends(get_db)):
     ).first()
     if pending_taken:
         raise HTTPException(400, "Email already registered")
+    # Per-email cooldown: repeated signups for the same address are
+    # throttled even from rotating IPs (verification-email bombing).
+    if not cooldown_ok(f"register:{str(data.email).strip().lower()}", 60):
+        raise HTTPException(
+            429, "Too many signup attempts for this email. "
+                 "Please wait a minute and try again.")
 
     u = User(
         email=data.email.lower(),
         password_hash=hash_password(data.password),
-        full_name=data.full_name.strip(),
+        # CRLF/control chars stripped: names land in email headers.
+        full_name=clean_header_value(data.full_name, 120),
         role=data.role if data.role in ("student", "employer") else "student",
         city=(data.city or "").strip(),
-        company_name=(data.company_name or "").strip(),
+        company_name=clean_header_value(data.company_name or "", 120),
         verify_token="",
         failed_login_attempts=0,
         token_version=0,
@@ -121,12 +173,14 @@ def register(data: UserRegister, db: Session = Depends(get_db)):
     _send_verification(u)
     db.commit()
     db.refresh(u)
-    return _token_response(u)
+    return token_json_response(u)
 
 
-@router.post("/login", response_model=Token,
-             dependencies=[Depends(rate_limit("login", 60))])
-def login(data: UserLogin, db: Session = Depends(get_db)):
+def _verify_login_credentials(data: UserLogin, db: Session) -> User:
+    """Shared login/reactivate credential check with atomic lockout
+    claim. Returns the user on correct password (suspended and
+    deactivated users included — callers decide what token/state they
+    get); raises 401/403 otherwise."""
     u = _user_by_email(db, data.email)
     if not u:
         db.close()  # don't hold a connection during bcrypt (M4)
@@ -205,11 +259,47 @@ def login(data: UserLogin, db: Session = Depends(get_db)):
         values["password_hash"] = hash_password(data.password)
     db.execute(update(User).where(User.id == uid).values(**values))
     db.commit()
-    u = db.get(User, uid)
-    return _token_response(u)
+    return db.get(User, uid)
 
 
-@router.get("/verify", dependencies=[Depends(rate_limit("verify-email", 30))])
+@router.post("/login", response_model=Token,
+             # Campus NAT: 300/hr per IP; per-account lockout (5 fails)
+             # is the real credential-stuffing guard.
+             dependencies=[Depends(rate_limit("login", 300))])
+def login(data: UserLogin, db: Session = Depends(get_db)):
+    # Suspended users get a limited-access token; deactivated users get
+    # a token + is_deactivated=true (deps gate restricts both).
+    return token_json_response(_verify_login_credentials(data, db))
+
+
+@router.post("/reactivate", response_model=Token,
+             dependencies=[Depends(rate_limit("reactivate", 60))])
+def reactivate(data: UserLogin, db: Session = Depends(get_db)):
+    """Reactivate a deactivated account with email + password (the
+    canonical contract; POST /api/users/me/reactivate {password} with
+    the limited token does the same). Same lockout rules as login.
+    Reactivation revokes the limited token (token_version bump) and
+    returns a fresh full token. Already-active accounts simply get a
+    normal login token (idempotent)."""
+    u = _verify_login_credentials(data, db)
+    if not getattr(u, "is_deactivated", False):
+        return token_json_response(u)
+    values = credential_clear_values()
+    values.update({
+        "is_deactivated": False,
+        "token_version": func.coalesce(User.token_version, 0) + 1,
+    })
+    claimed = db.execute(
+        update(User)
+        .where(User.id == u.id,
+               func.coalesce(User.is_deactivated, False) == True)  # noqa: E712
+        .values(**values))
+    db.commit()
+    u = db.get(User, u.id)
+    return token_json_response(u)
+
+
+@router.get("/verify", dependencies=[Depends(rate_limit("verify-email", 120))])
 def verify(token: str, db: Session = Depends(get_db)):
     if not token or not token.strip():
         raise HTTPException(400, "Invalid or expired verification link")
@@ -227,7 +317,9 @@ def verify(token: str, db: Session = Depends(get_db)):
 
 
 @router.post("/resend-verification",
-             dependencies=[Depends(rate_limit("resend-verification", 5))])
+             # Authenticated: limit per user, not per campus-NAT IP.
+             dependencies=[Depends(rate_limit("resend-verification", 10,
+                                              per_user=True))])
 def resend_verification(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     if user.is_verified:
         return {"ok": True, "message": "Email already verified"}
@@ -237,7 +329,7 @@ def resend_verification(user: User = Depends(get_current_user), db: Session = De
 
 
 @router.post("/confirm-email-change", response_model=Token,
-             dependencies=[Depends(rate_limit("confirm-email-change", 10))])
+             dependencies=[Depends(rate_limit("confirm-email-change", 60))])
 def confirm_email_change(data: ConfirmEmailChange,
                          db: Session = Depends(get_db)):
     """Public: the token (sent to the NEW address) identifies the user.
@@ -253,11 +345,29 @@ def confirm_email_change(data: ConfirmEmailChange,
     if expires is None or expires < datetime.now(timezone.utc):
         raise HTTPException(
             400, "Email-change link expired. Please request a new one.")
+    # Suspended/deactivated: confirmation is blocked, but the token is
+    # NOT consumed — after reactivation/reactivation of access the same
+    # link works until it expires (or the user cancels it, which the
+    # limited-login allowlist permits).
+    if getattr(u, "is_suspended", False):
+        raise HTTPException(
+            403, "Your account is suspended, so the email change cannot "
+                 "be confirmed right now. The link stays valid until it "
+                 "expires; you can also cancel the pending change from "
+                 "your account-status page.")
+    if getattr(u, "is_deactivated", False):
+        raise HTTPException(
+            403, "Your account is deactivated, so the email change "
+                 "cannot be confirmed right now. Reactivate your "
+                 "account first; the link stays valid until it expires.")
     new_email = u.pending_email.strip().lower()
     old_email, name = u.email, u.full_name
     # Someone may have taken the address since the request (registered,
-    # or another pending change confirmed first): refuse, and clear the
-    # now-useless pending state so the user can start over.
+    # or another pending change confirmed first): refuse with a clear
+    # error but do NOT clear the pending state — the clash may be a
+    # temporary pending change by someone else, and silently clearing
+    # would strand this user with a dead link and no explanation. They
+    # can cancel and request a different address.
     now_naive = datetime.now(timezone.utc).replace(tzinfo=None)
     clash = db.query(User.id).filter(
         User.id != u.id,
@@ -267,25 +377,21 @@ def confirm_email_change(data: ConfirmEmailChange,
            & (User.email_change_expires > now_naive)),
     ).first()
     if clash:
-        db.execute(update(User).where(
-            User.id == u.id, User.email_change_token == token_hash)
-            .values(pending_email="", email_change_token="",
-                    email_change_expires=None))
-        db.commit()
         raise HTTPException(
             409, "That email is already in use. "
-                 "Please request a change to a different address.")
+                 "Please cancel this change and request a different address.")
+    # H1: confirming an email change also kills any outstanding
+    # password-reset and email-verification links, and revokes sessions.
+    values = credential_clear_values()
+    values.update({
+        "email": new_email,
+        "is_verified": True,
+        "token_version": func.coalesce(User.token_version, 0) + 1,
+    })
     claimed = db.execute(
         update(User)
         .where(User.id == u.id, User.email_change_token == token_hash)
-        .values(
-            email=new_email,
-            is_verified=True,
-            pending_email="",
-            email_change_token="",
-            email_change_expires=None,
-            token_version=func.coalesce(User.token_version, 0) + 1,
-        )
+        .values(**values)
     )
     if claimed.rowcount == 0:  # replay / cancelled meanwhile
         db.rollback()
@@ -303,11 +409,13 @@ def confirm_email_change(data: ConfirmEmailChange,
     except Exception as e:  # send_email queues; guard anyway
         print(f"⚠️  Email-changed notice queue failed: "
               f"{type(e).__name__}: {e}")
-    return _token_response(u)
+    return token_json_response(u)
 
 
 @router.post("/forgot-password",
-             dependencies=[Depends(rate_limit("forgot-password", 5))])
+             # Campus NAT IP cap; per-email 60s cooldown below is the
+             # anti-bombing guard.
+             dependencies=[Depends(rate_limit("forgot-password", 30))])
 def forgot(data: ForgotPassword, db: Session = Depends(get_db)):
     # Per-email cooldown: repeated requests must not invalidate the
     # victim's previous reset link or email-bomb them. Response stays
@@ -330,8 +438,9 @@ def forgot(data: ForgotPassword, db: Session = Depends(get_db)):
     return {"ok": True, "message": "If the email exists, a reset link has been sent."}
 
 
-@router.post("/reset-password", dependencies=[Depends(rate_limit("reset-password", 10))])
+@router.post("/reset-password", dependencies=[Depends(rate_limit("reset-password", 60))])
 def reset(data: ResetPassword, db: Session = Depends(get_db)):
+    check_new_password(data.new_password)
     if not data.token or not data.token.strip():
         raise HTTPException(400, "Invalid or expired reset token")
     token_hash = hash_token(data.token.strip())
@@ -341,17 +450,22 @@ def reset(data: ResetPassword, db: Session = Depends(get_db)):
         raise HTTPException(400, "Invalid or expired reset token")
     # Single-use claim: only the request that still sees this exact token
     # wins; a parallel replay updates 0 rows. Also revokes prior JWTs.
+    # H1: reset also kills pending email-change + verification links
+    # and revokes sessions. Using the reset link proves control of the
+    # mailbox, so the email counts as verified. Suspension/deactivation
+    # are NOT lifted by a reset.
+    values = credential_clear_values()
+    values.update({
+        "password_hash": hash_password(data.new_password),
+        "is_verified": True,
+        "failed_login_attempts": 0,
+        "lockout_until": None,
+        "token_version": func.coalesce(User.token_version, 0) + 1,
+    })
     result = db.execute(
         update(User)
         .where(User.id == u.id, User.reset_token == token_hash)
-        .values(
-            password_hash=hash_password(data.new_password),
-            reset_token=None,
-            reset_expires=None,
-            failed_login_attempts=0,
-            lockout_until=None,
-            token_version=func.coalesce(User.token_version, 0) + 1,
-        )
+        .values(**values)
     )
     if result.rowcount == 0:
         db.rollback()

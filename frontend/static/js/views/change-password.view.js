@@ -1,5 +1,6 @@
 import { authVM } from "../viewmodels/auth.vm.js";
 import { toast } from "../core/toast.js";
+import { captureSession, isSessionCurrent, isSameUser } from "../core/store.js";
 
 // Shared "Change password" section for the student/employer profile modals.
 export function changePasswordHTML() {
@@ -17,25 +18,31 @@ export function changePasswordHTML() {
 
 export function bindChangePassword(root) {
   const btn = root.querySelector("[data-cp-submit]");
-  if (!btn) return;
+  if (!btn || btn.dataset.bound === "1") return;
+  btn.dataset.bound = "1";
+  root.querySelectorAll("[data-cp-current], [data-cp-new]").forEach(el =>
+    el.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); btn.click(); }
+    }));
   btn.addEventListener("click", async () => {
     if (btn.disabled) return;
     const current = root.querySelector("[data-cp-current]").value;
     const next = root.querySelector("[data-cp-new]").value;
     if (!current) { toast.error("Enter your current password."); return; }
     if (next.length < 8) { toast.error("New password must be at least 8 characters."); return; }
+    const cap = captureSession();
     btn.disabled = true;
     btn.textContent = "Changing…";
     try {
-      await authVM.changePassword(current, next);
+      const res = await authVM.changePassword(current, next);
+      if (!res || !isSameUser(cap)) return; // token rotated by design
       root.querySelector("[data-cp-current]").value = "";
       root.querySelector("[data-cp-new]").value = "";
       toast.success("Password changed.");
     } catch (e) {
-      toast.error(e.message);
+      if (isSessionCurrent(cap)) toast.error(e.message);
     } finally {
-      btn.disabled = false;
-      btn.textContent = "Change password";
+      if (btn.isConnected) { btn.disabled = false; btn.textContent = "Change password"; }
     }
   });
 }

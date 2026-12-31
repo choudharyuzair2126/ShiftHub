@@ -35,6 +35,27 @@ _lock = threading.Lock()
 _hits = defaultdict(deque)
 
 
+def check_rate_limit(key: str, max_requests: int, window_seconds: int = 3600) -> None:
+    """Record one hit against `key` or raise 429. Shared by the
+    dependency below and in-handler checks that must share a bucket
+    with a dependency (e.g. suspension appeals via the contact form
+    count against the same per-user appeal limit)."""
+    now = time.time()
+    with _lock:
+        _prune(now)
+        bucket = _hits[key]
+        while bucket and bucket[0] <= now - window_seconds:
+            bucket.popleft()
+        if len(bucket) >= max_requests:
+            retry = int(bucket[0] + window_seconds - now) + 1
+            raise HTTPException(
+                429,
+                f"Too many requests. Please try again in {max(retry // 60, 1)} minutes.",
+                headers={"Retry-After": str(retry)},
+            )
+        bucket.append(now)
+
+
 def rate_limit(key_prefix: str, max_requests: int, window_seconds: int = 3600, per_user: bool = False):
     """FastAPI dependency factory. Keyed by client IP, or by user id if per_user
     (falls back to IP when unauthenticated — resolved lazily from the JWT sub
@@ -48,21 +69,7 @@ def rate_limit(key_prefix: str, max_requests: int, window_seconds: int = 3600, p
                 payload = decode_token_payload(auth[7:])
                 if payload and payload.get("sub"):
                     ident = f"user:{payload['sub']}"
-        key = f"{key_prefix}:{ident}"
-        now = time.time()
-        with _lock:
-            _prune(now)
-            bucket = _hits[key]
-            while bucket and bucket[0] <= now - window_seconds:
-                bucket.popleft()
-            if len(bucket) >= max_requests:
-                retry = int(bucket[0] + window_seconds - now) + 1
-                raise HTTPException(
-                    429,
-                    f"Too many requests. Please try again in {max(retry // 60, 1)} minutes.",
-                    headers={"Retry-After": str(retry)},
-                )
-            bucket.append(now)
+        check_rate_limit(f"{key_prefix}:{ident}", max_requests, window_seconds)
     return _dep
 
 
@@ -71,7 +78,9 @@ def _prune(now: float) -> None:
     window in use) once the table grows large. Caller holds _lock."""
     if len(_hits) <= 5000:
         return
-    stale = [k for k, b in _hits.items() if not b or b[-1] <= now - 3600]
+    # Longest window in use is 86400 (appeals); only drop buckets idle
+    # longer than that so pruning can never reset a daily limit.
+    stale = [k for k, b in _hits.items() if not b or b[-1] <= now - 90000]
     for k in stale:
         del _hits[k]
 

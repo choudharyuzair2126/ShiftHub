@@ -128,8 +128,52 @@ def _fmt(minutes: int, with_meridiem: bool = True) -> str:
 
 
 def _fmt_range(start: int, end: int) -> str:
+    # Idempotence: dropping the start meridiem ("9–12 AM" for
+    # 9 AM-12 AM) re-parses to the SHORTER pairing (9 PM-12 AM), so
+    # any range longer than 12h must keep BOTH meridiems. Shorter
+    # ranges keep the compact "5–9 PM" form: the shortest-pairing
+    # rule in _parse_range recovers them exactly.
+    duration = (end - start) % 1440
     same_half = (start % 1440 < 720) == (end % 1440 < 720)
-    return f"{_fmt(start, not same_half)}–{_fmt(end)}"
+    return f"{_fmt(start, not same_half or duration > 720)}–{_fmt(end)}"
+
+
+def _explicit_range_duration(text: str):
+    """Exact duration (minutes) of a range whose BOTH ends are
+    unambiguous (both carry am/pm, or a 24-hour value), else None.
+    Equal ends give 0 (a 24h/zero shift). One-meridiem ranges like
+    "9-2 AM" are inference, not explicit, so they return None."""
+    m = _RANGE_RE.search(text or "")
+    if not m:
+        return None
+    h1, m1, mer1, h2, m2, mer2 = m.groups()
+    mer1 = mer1.lower().replace(".", "") if mer1 else None
+    mer2 = mer2.lower().replace(".", "") if mer2 else None
+    starts = _candidates(int(h1), int(m1 or 0), mer1)
+    ends = _candidates(int(h2), int(m2 or 0), mer2)
+    if len(starts) != 1 or len(ends) != 1:
+        return None
+    return (ends[0] - starts[0]) % 1440
+
+
+def shift_error(value):
+    """422-worthy shift problem, or None. An explicit range longer
+    than 16h (or with equal start/end) is rejected at the schema
+    instead of being silently mangled into a different shift; the
+    picker already blocks these, this is the API twin."""
+    text = " ".join(str(value or "").split())
+    if not text:
+        return None
+    duration = _explicit_range_duration(text)
+    if duration is None:
+        return None
+    if duration == 0:
+        return ("Shift start and end times are the same — "
+                "pick a real shift length (up to 16 hours)")
+    if duration > 16 * 60:
+        return ("That shift is longer than 16 hours — "
+                "check the start and end times")
+    return None
 
 
 def _explicit_period(text: str):
@@ -164,6 +208,11 @@ def normalize_shift(value) -> str:
     text = " ".join(str(value or "").split())
     if not text:
         return ""
+    if shift_error(text):
+        # Legacy/display path: preserve the employer's text exactly
+        # rather than mangling a >16h range into a lone start time.
+        # (Create/edit reject it via schemas._shift_checked.)
+        return text[:60].strip()
     parsed = _parse_range(text)
     if parsed:
         start, end, match = parsed

@@ -1,6 +1,6 @@
 import { api, tokenStore } from "../core/api.js";
 import { toast } from "../core/toast.js";
-import { session } from "../core/store.js";
+import { session, captureSession, isSessionCurrent } from "../core/store.js";
 import { User } from "../models/user.model.js";
 import { chatVM } from "./chat.vm.js";
 
@@ -33,12 +33,20 @@ export const authVM = {
   },
 
   async login(form) {
-    const res = await api.post("/api/auth/login", form, { auth: false });
+    let res;
+    try {
+      res = await api.post("/api/auth/login", form, { auth: false });
+    } catch (err) {
+      if (/deactivat/i.test(err.message || "")) err.code = "deactivated";
+      throw err;
+    }
     sessionChanged(); // drop any previous user's chat/state first
     tokenStore.set(res.access_token);
     session.user = User.from(res.user);
     session.token = res.access_token;
-    toast.success(`Welcome back, ${session.user.full_name.split(" ")[0]}!`);
+    if (!session.user.is_deactivated) {
+      toast.success(`Welcome back, ${session.user.full_name.split(" ")[0]}!`);
+    }
     return session.user;
   },
 
@@ -47,13 +55,22 @@ export const authVM = {
     if (!token) return null;
     try {
       const me = await api.get("/api/users/me");
+      if (tokenStore.get() !== token) return session.user || null; // session changed meanwhile: no-op
       if (session.user && Number(session.user.id) !== Number(me.id)) sessionChanged();
       session.user = User.from(me);
       session.token = token;
       return session.user;
     } catch (err) {
+      if (tokenStore.get() !== token) return session.user || null;
+      const suspended = err && err.status === 403 && /suspended/i.test(err.message || "");
+      if (suspended) {
+        // Limited-access mode: keep the session, mark it suspended.
+        session.token = token;
+        if (session.user) session.user.is_suspended = true;
+        return session.user || null;
+      }
       if (err && (err.status === 401 || err.status === 403)) {
-        // Token really is invalid/suspended: drop the session.
+        // Token invalid (or a non-suspension 403): drop the session.
         if (session.user) sessionChanged();
         tokenStore.clear();
         session.user = null;
@@ -79,15 +96,19 @@ export const authVM = {
   },
 
   async updateProfile(patch) {
+    const cap = captureSession();
     const me = await api.patch("/api/users/me", patch);
+    if (!isSessionCurrent(cap)) return null; // logged out / switched user meanwhile
     session.user = User.from(me);
     toast.success("Profile updated");
     return session.user;
   },
 
   async changePassword(current_password, new_password) {
+    const cap = captureSession();
     const res = await api.post("/api/users/me/change-password",
                                { current_password, new_password });
+    if (!isSessionCurrent(cap)) return null;
     tokenStore.set(res.access_token); // other sessions revoked server-side
     session.token = res.access_token;
     session.user = User.from(res.user);
@@ -95,14 +116,32 @@ export const authVM = {
   },
 
   async changeEmail(current_password, new_email) {
+    const cap = captureSession();
     const res = await api.post("/api/users/me/change-email",
                                { current_password, new_email });
+    if (!isSessionCurrent(cap)) return null;
+    // Requesting a change revokes other sessions; the response
+    // carries this session's fresh token — store it or the next
+    // request 401s.
+    if (res.access_token) {
+      tokenStore.set(res.access_token);
+      session.token = res.access_token;
+    }
     if (session.user) session.user.pending_email = res.pending_email || "";
     return res;
   },
 
+  async resendEmailChange() {
+    const cap = captureSession();
+    const res = await api.post("/api/users/me/change-email/resend", {});
+    if (!isSessionCurrent(cap)) return null;
+    return res;
+  },
+
   async cancelEmailChange() {
+    const cap = captureSession();
     const res = await api.post("/api/users/me/change-email/cancel", {});
+    if (!isSessionCurrent(cap)) return null;
     if (session.user) session.user.pending_email = "";
     return res;
   },
@@ -127,7 +166,9 @@ export const authVM = {
   // exactly like logout, minus the "Signed out" toast — the caller
   // shows the server's deletion message.
   async deleteAccount(password) {
+    const cap = captureSession();
     const res = await api.post("/api/users/me/delete", { password });
+    if (!isSessionCurrent(cap)) return null; // never clear a newer session
     sessionChanged();
     tokenStore.clear();
     session.user = null;
@@ -136,7 +177,9 @@ export const authVM = {
   },
 
   async deleteResume() {
+    const cap = captureSession();
     const me = await api.del("/api/users/me/resume");
+    if (!isSessionCurrent(cap)) return null;
     session.user = User.from(me);
     return session.user;
   },
@@ -144,15 +187,78 @@ export const authVM = {
   async uploadResume(file) {
     const fd = new FormData();
     fd.append("file", file);
+    const cap = captureSession();
     const me = await api.upload("/api/users/me/resume", fd);
+    if (!isSessionCurrent(cap)) return null;
     session.user = User.from(me);
-    toast.success("Resume data extracted & saved to your profile!");
+    // No toast here: the caller shows the single resume toast.
     return session.user;
   },
 
   async resendVerification() {
+    const cap = captureSession();
     await api.post("/api/auth/resend-verification", {});
-    toast.success("Verification email sent — check your inbox");
+    if (isSessionCurrent(cap)) toast.success("Verification email sent — check your inbox");
+  },
+
+  // Log out everywhere ELSE: the backend revokes every existing
+  // session and returns a fresh token for THIS session — store it
+  // and stay signed in here.
+  async logoutEverywhere() {
+    const cap = captureSession();
+    const res = await api.post("/api/users/me/logout-everywhere", {});
+    if (!isSessionCurrent(cap)) return null;
+    if (res && res.access_token) {
+      tokenStore.set(res.access_token);
+      session.token = res.access_token;
+      if (res.user) session.user = User.from(res.user);
+    }
+    return res || { ok: true };
+  },
+
+  async deactivate(password) {
+    const cap = captureSession();
+    const res = await api.post("/api/users/me/deactivate", { password });
+    if (!isSessionCurrent(cap)) return null;
+    sessionChanged();
+    tokenStore.clear();
+    session.user = null;
+    session.token = "";
+    return res || { ok: true };
+  },
+
+  // Reactivate a deactivated account.
+  // - {email, password}: canonical POST /api/auth/reactivate.
+  // - {password} with the limited deactivated token:
+  //   POST /api/users/me/reactivate {password}.
+  async reactivate(credentials = null) {
+    let res;
+    if (credentials && credentials.email && credentials.password) {
+      res = await api.post("/api/auth/reactivate",
+                           { email: credentials.email,
+                             password: credentials.password },
+                           { auth: false });
+    } else if (tokenStore.get() && credentials && credentials.password) {
+      res = await api.post("/api/users/me/reactivate",
+                           { password: credentials.password });
+    } else if (session.user?.email && credentials?.password) {
+      res = await api.post("/api/auth/reactivate",
+                           { email: session.user.email,
+                             password: credentials.password },
+                           { auth: false });
+    } else {
+      throw new Error("Enter your password to reactivate your account.");
+    }
+    if (res && res.access_token && res.user) {
+      sessionChanged();
+      tokenStore.set(res.access_token);
+      session.user = User.from(res.user);
+      session.token = res.access_token;
+    } else if (session.user) {
+      session.user.is_deactivated = false;
+      await this.loadMe();
+    }
+    return session.user;
   },
 
   async forgot(email) {

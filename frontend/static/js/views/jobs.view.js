@@ -4,6 +4,8 @@ import { verificationBadge } from "../viewmodels/verification.vm.js";
 import { jobsVM } from "../viewmodels/jobs.vm.js";
 import { saveJobButtonHTML, bindSaveJobButtons } from "./save-job.view.js";
 import { avatarHtml } from "./avatar.view.js";
+import { session } from "../core/store.js";
+import { todayPKT } from "../core/format.js";
 
 // Shared job-card helpers (also used by home, job detail similar-jobs,
 // employer profile, and importable by the student dashboard's
@@ -24,7 +26,9 @@ const SHIFTS = ["Morning", "Afternoon", "Evening", "Night", "Flexible", "Weekend
 const CATEGORIES = ["", "General", "Cafe", "Restaurant", "Retail", "Tutoring", "Delivery", "Office", "Events"];
 
 const DEFAULT_FILTERS = { q: "", city: "", category: "", sort: "newest", job_type: "", shift: "", min_pay: "" };
-const state = { filters: { ...DEFAULT_FILTERS }, jobs: [], loading: true, error: "" };
+const PAGE_SIZE = 24;
+const state = { filters: { ...DEFAULT_FILTERS }, jobs: [], loading: true, error: "",
+                total: null, hasMore: false, loadingMore: false };
 let searchSeq = 0;
 let lastAppliedQuery = null; // hash query already folded into state.filters
 
@@ -35,6 +39,9 @@ export function clearJobsState() {
   state.jobs = [];
   state.loading = true;
   state.error = "";
+  state.total = null;
+  state.hasMore = false;
+  state.loadingMore = false;
   lastAppliedQuery = null;
 }
 
@@ -81,10 +88,14 @@ export async function jobsView() {
   state.loading = true;
   state.error = "";
   const root = document.getElementById("view-root");
-  if (root) { root.innerHTML = layout(); bindJobs(); } // bind NOW (H3): form must never native-submit during load
+  const formAlreadyPainted = !!document.querySelector("[data-filter-form]");
+  if (root && !formAlreadyPainted) { root.innerHTML = layout(); bindJobs(); }
+  else if (formAlreadyPainted) { paintResults(); bindJobs(); }
   try {
-    const jobs = await jobsVM.list(state.filters);
-    if (seq === searchSeq) state.jobs = jobs;
+    const page = await jobsVM.listPage({ ...state.filters, limit: PAGE_SIZE, offset: 0 });
+    if (seq === searchSeq) {
+      state.jobs = page.jobs; state.total = page.total; state.hasMore = page.hasMore;
+    }
   } catch (err) {
     if (seq === searchSeq) {
       state.jobs = [];
@@ -93,16 +104,61 @@ export async function jobsView() {
   }
   if (seq === searchSeq) {
     state.loading = false;
-    // Paint in place too: the boot path discards the returned HTML, so
-    // without this the skeleton (and its form) would stay forever.
+    // Update ONLY the results region: replacing the whole view would
+    // destroy filter typing/focus that happened during the load.
     const onJobs = window.location.hash.replace(/^#/, "").split("?")[0] === "/jobs";
-    const r = document.getElementById("view-root");
-    if (onJobs && r && r.isConnected && document.querySelector("[data-filter-form]")) {
-      r.innerHTML = layout();
+    if (onJobs && document.querySelector("[data-filter-form]")) {
+      paintResults();
       bindJobs();
     }
   }
   return layout();
+}
+
+// Repaint only #jobs-results (never the filter form).
+function paintResults() {
+  const el = document.getElementById("jobs-results");
+  if (!el) return false;
+  el.innerHTML = resultsHTML();
+  bindSaveJobButtons(el);
+  bindShareJobButtons(el);
+  el.querySelector("[data-jobs-load-more]")?.addEventListener("click", loadMoreJobs);
+  return true;
+}
+
+function resultsHTML() {
+  if (state.loading) return renderSkeletons();
+  if (state.error) {
+    return `<div class="empty"><div class="empty__icon">⚠️</div><h3>Could not load jobs</h3><p>${escape(state.error)}</p></div>`;
+  }
+  return renderList(state.jobs);
+}
+
+async function loadMoreJobs(e) {
+  const btn = e.currentTarget;
+  if (btn.disabled || state.loadingMore || !state.hasMore) return;
+  const seq = searchSeq; // a new search supersedes this page
+  state.loadingMore = true;
+  btn.disabled = true;
+  btn.textContent = "Loading…";
+  try {
+    const page = await jobsVM.listPage(
+      { ...state.filters, limit: PAGE_SIZE, offset: state.jobs.length });
+    if (seq !== searchSeq) return;
+    const seen = new Set(state.jobs.map(j => String(j.id)));
+    const fresh = page.jobs.filter(j => !seen.has(String(j.id)));
+    state.jobs = [...state.jobs, ...fresh];
+    state.total = page.total ?? state.total;
+    state.hasMore = page.hasMore && fresh.length > 0;
+    paintResults();
+  } catch (err) {
+    if (seq === searchSeq) {
+      toast.error(err.message || "Could not load more jobs.");
+      if (btn.isConnected) { btn.disabled = false; btn.textContent = "Load more jobs"; }
+    }
+  } finally {
+    state.loadingMore = false;
+  }
 }
 
 function optionsHTML(values, current, allLabel) {
@@ -164,8 +220,8 @@ function layout() {
     </section>
 
     <section class="section">
-      <div class="container">
-        ${state.loading ? renderSkeletons() : state.error ? `<div class="empty"><div class="empty__icon">⚠️</div><h3>Could not load jobs</h3><p>${escape(state.error)}</p></div>` : renderList(jobs)}
+      <div class="container" id="jobs-results">
+        ${resultsHTML()}
       </div>
     </section>
   `;
@@ -175,29 +231,42 @@ async function runSearch(focusName) {
   const seq = ++searchSeq;
   state.loading = true;
   state.error = "";
+  state.jobs = [];
+  state.total = null;
+  state.hasMore = false;
   syncHashQuery();
-  const root = document.getElementById("view-root");
-  if (root) { root.innerHTML = layout(); bindJobs(); restoreJobsFocus(focusName); }
+  // Results only: the filter form (typing, focus, caret) is untouched.
+  if (!paintResults()) {
+    const root = document.getElementById("view-root");
+    if (root) { root.innerHTML = layout(); bindJobs(); restoreJobsFocus(focusName); }
+  }
   try {
-    const jobs = await jobsVM.list(state.filters);
+    const page = await jobsVM.listPage({ ...state.filters, limit: PAGE_SIZE, offset: 0 });
     if (seq !== searchSeq) return;
-    state.jobs = jobs;
+    state.jobs = page.jobs; state.total = page.total; state.hasMore = page.hasMore;
   } catch (err) {
     if (seq !== searchSeq) return;
     state.jobs = [];
     state.error = err.message || "Search failed. Please try again.";
   } finally {
     if (seq === searchSeq) {
-      state.loading = false; // skeleton never spins forever
-      // Only repaint if still on the jobs page — a late search result
-      // must not overwrite the dashboard (or wherever the user went).
+      state.loading = false;
       const onJobs = window.location.hash.replace(/^#/, "").split("?")[0] === "/jobs";
-      const r = document.getElementById("view-root");
-      // form was replaced by the skeleton render, so check the new form
-      const currentForm = document.querySelector("[data-filter-form]");
-      if (onJobs && r && r.isConnected && currentForm) { r.innerHTML = layout(); bindJobs(); restoreJobsFocus(focusName); }
+      if (onJobs && document.querySelector("[data-filter-form]")) {
+        paintResults(); // form + focus preserved; no restore needed
+        bindJobs();
+        syncClearButton();
+      }
     }
   }
+}
+
+function syncClearButton() {
+  const btn = document.querySelector("[data-clear-filters]");
+  if (!btn) return;
+  const hasActive = Object.entries(state.filters)
+    .some(([k, v]) => v && v !== DEFAULT_FILTERS[k]);
+  btn.disabled = !hasActive;
 }
 
 export function bindJobs() {
@@ -212,6 +281,11 @@ export function bindJobs() {
   });
   form.querySelector("[data-clear-filters]")?.addEventListener("click", () => {
     state.filters = { ...DEFAULT_FILTERS };
+    // Reset field values in place; never replace the form node.
+    for (const [name, value] of Object.entries(DEFAULT_FILTERS)) {
+      const el = form.elements.namedItem(name);
+      if (el) el.value = value;
+    }
     runSearch(null);
   });
   form.addEventListener("submit", async (e) => {
@@ -233,7 +307,12 @@ function renderList(jobs) {
   if (!jobs.length) {
     return `<div class="empty"><div class="empty__icon">📭</div><h3>No jobs found</h3><p>Try changing your filters or check back later.</p></div>`;
   }
-  return `<div class="grid grid--3">${jobs.map(jobCardHTML).join("")}</div>`;
+  const countLabel = state.total != null
+    ? `Showing ${jobs.length} of ${state.total} job${state.total === 1 ? "" : "s"}`
+    : `Showing ${jobs.length} job${jobs.length === 1 ? "" : "s"}${state.hasMore ? "+" : ""}`;
+  return `<p class="text-muted text-sm mb-4">${countLabel}</p>
+    <div class="grid grid--3">${jobs.map(jobCardHTML).join("")}</div>
+    ${state.hasMore ? `<div class="text-center mt-6"><button class="btn btn--ghost" data-jobs-load-more>Load more jobs</button></div>` : ""}`;
 }
 
 // --- Deadline -----------------------------------------------------------
@@ -248,15 +327,19 @@ export function parseDeadline(job) {
 }
 
 export function daysLeft(job) {
-  const d = parseDeadline(job);
-  if (!d) return null;
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  return Math.round((d - today) / 86400000);
+  const deadline = String(job?.deadline || "").slice(0, 10);
+  if (!parseDeadline(job)) return null;
+  // Compare calendar dates in Pakistan time, so "Expired" vs
+  // "Apply by / Last day" never flips early/late in another timezone.
+  const toDays = (s) => {
+    const [y, m, d] = s.split("-").map(Number);
+    return Date.UTC(y, m - 1, d) / 86400000;
+  };
+  return Math.round(toDays(deadline) - toDays(todayPKT()));
 }
 
 export function isJobExpired(job) {
-  if (job?.is_expired) return true;
+  if (typeof job?.is_expired === "boolean") return job.is_expired; // backend truth
   const left = daysLeft(job);
   return left !== null && left < 0;
 }
@@ -265,7 +348,7 @@ export function formatDeadline(job) {
   const d = parseDeadline(job);
   if (!d) return "";
   const opts = { day: "numeric", month: "short" };
-  if (d.getFullYear() !== new Date().getFullYear()) opts.year = "numeric";
+  if (d.getFullYear() !== Number(todayPKT().slice(0, 4))) opts.year = "numeric";
   return d.toLocaleDateString("en-GB", opts); // "12 Jan"
 }
 
@@ -290,6 +373,7 @@ export function shareJobButtonHTML(job, { size = "sm" } = {}) {
     title="Share this job">↗ Share</button>`;
 }
 
+const shareInFlight = new Set();
 export function bindShareJobButtons(root = document) {
   root.querySelectorAll("[data-share-job]").forEach(btn => {
     if (btn.dataset.boundShare === "1") return;
@@ -297,6 +381,20 @@ export function bindShareJobButtons(root = document) {
     btn.addEventListener("click", async (e) => {
       e.preventDefault();
       e.stopPropagation();
+      const shareKey = String(btn.dataset.shareJob);
+      if (btn.disabled || shareInFlight.has(shareKey)) return; // double-click guard
+      shareInFlight.add(shareKey);
+      btn.disabled = true;
+      try { await shareJob(btn); }
+      finally {
+        shareInFlight.delete(shareKey);
+        if (btn.isConnected) btn.disabled = false;
+      }
+    });
+  });
+}
+
+async function shareJob(btn) {
       const url = `${window.location.origin}${window.location.pathname}#/jobs/${btn.dataset.shareJob}`;
       const title = btn.dataset.shareTitle || "Job on ShiftHub";
       if (navigator.share) {
@@ -310,8 +408,6 @@ export function bindShareJobButtons(root = document) {
       }
       if (await copyText(url)) toast.success("Link copied");
       else toast.error("Could not copy the link — copy it from the address bar.");
-    });
-  });
 }
 
 async function copyText(text) {
@@ -337,7 +433,8 @@ async function copyText(text) {
 // --- Cards --------------------------------------------------------------
 export function employerLinkHTML(job) {
   const name = job.company_name || job.employer_name || "Employer";
-  if (!job.employer_id) return escape(name);
+  // Admins only use the Admin Panel: no employer-profile leak links.
+  if (!job.employer_id || session.user?.role === "admin" || session.user?.is_suspended) return escape(name);
   return `<a href="#/employers/${escape(job.employer_id)}" style="color:inherit">${escape(name)}</a>`;
 }
 
@@ -352,7 +449,7 @@ export function jobCardHTML(j) {
         <div style="display:flex;gap:.6rem;align-items:flex-start;min-width:0">
           ${avatarHtml(j, { size: 40 })}
           <div style="min-width:0">
-            <div class="card__title"><a href="#/jobs/${escape(j.id)}" style="color:inherit;text-decoration:none">${escape(j.title)}</a></div>
+            <div class="card__title">${session.user?.role === "admin" ? escape(j.title) : `<a href="#/jobs/${escape(j.id)}" style="color:inherit;text-decoration:none">${escape(j.title)}</a>`}</div>
             <div class="text-muted text-sm">${employerLinkHTML(j)}</div>
             <div class="mt-2">${verificationBadge(j.employer_verification_status)}</div>
           </div>

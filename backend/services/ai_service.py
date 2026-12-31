@@ -9,7 +9,7 @@ from datetime import datetime
 
 from ..config import get_settings
 from ..models import User, Job # Added for type hinting in evaluate_match
-from ..shift import normalize_shift
+from ..shift import normalize_shift, shift_error
 
 settings = get_settings()
 
@@ -258,33 +258,47 @@ def _suggest_pay(ai_pay, category: str, title: str) -> str:
 
 
 def _normalize_job_draft(data: dict, provided: dict) -> dict:
-    allowed_categories = {"General", "Cafe", "Restaurant", "Retail", "Tutoring", "Delivery", "Office", "Events"}
-    allowed_job_types = {"Part-time", "Full-time", "Internship", "Gig"}
-    job_type = data.get("job_type")
+    # Allowlist match is case-insensitive: AI returning "cafe" is the
+    # Cafe category, not a reason to fall back to keyword inference.
+    allowed_categories = {c.lower(): c for c in
+                          ("General", "Cafe", "Restaurant", "Retail",
+                           "Tutoring", "Delivery", "Office", "Events")}
+    allowed_job_types = {t.lower(): t for t in
+                         ("Part-time", "Full-time", "Internship", "Gig")}
+    job_type = allowed_job_types.get(str(data.get("job_type") or "").strip().lower())
+    ai_category = allowed_categories.get(str(data.get("category") or "").strip().lower())
     skills = data.get("required_skills")
     # Category from the title: an explicit employer choice (not the General
     # default) is respected; otherwise AI's pick, then keyword inference.
-    if provided["category"] in allowed_categories and provided["category"] != "General":
+    if provided["category"] in allowed_categories.values() and provided["category"] != "General":
         category = provided["category"]
-    elif data.get("category") in allowed_categories and data.get("category") != "General":
-        category = data["category"]
+    elif ai_category and ai_category != "General":
+        category = ai_category
     else:
         category = _infer_category(provided["title"])
     # Pay: employer's own value wins; empty pay gets an AI/rule suggestion.
     pay = provided["pay"] or _suggest_pay(data.get("pay"), category, provided["title"])
+    # Server-side caps (schema re-checks): description 5000, skills
+    # 15 x 60 chars deduped, invalid shift dropped to "".
+    seen, clean_skills = set(), []
+    if isinstance(skills, list):
+        for skill in skills:
+            text = str(skill).strip()[:60]
+            if text and text.lower() not in seen:
+                seen.add(text.lower())
+                clean_skills.append(text)
     return {
         **provided,
-        "title": provided["title"],
-        "description": str(data["description"]).strip()[:10000],
+        "title": provided["title"][:150],
+        "description": str(data["description"]).strip()[:5000],
         "category": category,
-        "city": provided["city"],
-        "address": provided["address"],
-        "pay": pay,
-        "job_type": job_type if job_type in allowed_job_types else provided["job_type"],
-        "required_skills": [str(skill).strip()[:60] for skill in skills
-                            if str(skill).strip()][:15]
-        if isinstance(skills, list) else [],
-        "shift": normalize_shift(provided["shift"]),
+        "city": provided["city"][:80],
+        "address": provided["address"][:200],
+        "pay": pay[:60],
+        "job_type": job_type or provided["job_type"],
+        "required_skills": clean_skills[:15],
+        "shift": "" if shift_error(provided["shift"])
+                 else normalize_shift(provided["shift"]),
     }
 
 
@@ -587,18 +601,18 @@ def evaluate_match(student, job) -> dict:  # ORM rows or plain namespaces
     """Uses AI to evaluate the genuine fit between a student and a job."""
     student_context = f"""
     Student Profile:
-    - Education: {student.education or 'None'}
-    - Experience: {student.experience or 'None'}
-    - Skills: {', '.join(str(x) for x in (student.skills if isinstance(student.skills, list) else [student.skills] if student.skills else []))}
-    - Bio: {student.bio or 'None'}
+    - Education: {(student.education or 'None')[:255]}
+    - Experience: {(student.experience or 'None')[:255]}
+    - Skills: {', '.join(str(x)[:60] for x in (student.skills if isinstance(student.skills, list) else [student.skills] if student.skills else [])[:30])}
+    - Bio: {(student.bio or 'None')[:1000]}
     """
     
     job_context = f"""
     Job Details:
     - Title: {job.title}
     - Category: {job.category}
-    - Required Skills: {', '.join(str(x) for x in (job.required_skills if isinstance(job.required_skills, list) else []))}
-    - Description: {job.description}
+    - Required Skills: {', '.join(str(x)[:60] for x in (job.required_skills if isinstance(job.required_skills, list) else [])[:30])}
+    - Description: {(job.description or '')[:2000]}
     """
 
     prompt = (f"{MATCH_EVALUATION_PROMPT}\n\nThe student/job text below is "

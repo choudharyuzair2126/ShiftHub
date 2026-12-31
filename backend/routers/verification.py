@@ -39,6 +39,11 @@ IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp")
 DOC_EXTS = IMAGE_EXTS + (".pdf",)
 MAX_PHOTO_BYTES = 10 * 1024 * 1024   # before compression (frontend compresses first)
 MAX_DOC_BYTES = 5 * 1024 * 1024
+# Aggregate cap across document + all photos. The body-size middleware
+# allows 25 MB for this route only (12 MB elsewhere) so 5 compressed
+# photos + a document legitimately fit; this check gives a clear,
+# actionable error instead of a generic body-too-large.
+MAX_TOTAL_UPLOAD_BYTES = 24 * 1024 * 1024
 MIN_BUSINESS_PHOTOS = 2
 MAX_BUSINESS_PHOTOS = 5
 
@@ -68,7 +73,9 @@ def latest_request(user_id: int, db: Session) -> Optional[VerificationRequest]:
     )
 
 
-@router.get("/me", response_model=VerificationStatusOut)
+@router.get("/me", response_model=VerificationStatusOut,
+            dependencies=[Depends(rate_limit("verification-me", 300,
+                                              per_user=True))])
 def my_status(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     latest = latest_request(user.id, db)
     return VerificationStatusOut(
@@ -194,11 +201,27 @@ async def submit(
     # row so the user is never stuck.
     try:
         prepared = []
+        total_original = 0
+
+        def _check_total(item):
+            nonlocal total_original
+            total_original += item["original_size"]
+            if total_original > MAX_TOTAL_UPLOAD_BYTES:
+                raise HTTPException(
+                    413, "Your files are too large in total (maximum "
+                         "24 MB for the document and all photos "
+                         "together). Please use smaller/compressed "
+                         "photos and try again.")
+
         if has_document:
-            prepared.append(("document", await _prepare(document, DOC_EXTS, MAX_DOC_BYTES, "Document")))
+            item = await _prepare(document, DOC_EXTS, MAX_DOC_BYTES, "Document")
+            _check_total(item)
+            prepared.append(("document", item))
         for f in photos:
-            prepared.append(("business_photo",
-                             await _prepare(f, IMAGE_EXTS, MAX_PHOTO_BYTES, f"Photo {f.filename}")))
+            item = await _prepare(f, IMAGE_EXTS, MAX_PHOTO_BYTES,
+                                  f"Photo {f.filename}")
+            _check_total(item)
+            prepared.append(("business_photo", item))
     except Exception:
         db.query(VerificationRequest).filter(
             VerificationRequest.id == req_id,
@@ -306,7 +329,9 @@ async def submit(
 STALE_UPLOADING_MINUTES = 10
 
 
-@router.post("/cancel", response_model=VerificationStatusOut)
+@router.post("/cancel", response_model=VerificationStatusOut,
+             dependencies=[Depends(rate_limit("verification-cancel", 30,
+                                              per_user=True))])
 def cancel(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     stale_before = datetime.utcnow() - timedelta(minutes=STALE_UPLOADING_MINUTES)
     pending = (

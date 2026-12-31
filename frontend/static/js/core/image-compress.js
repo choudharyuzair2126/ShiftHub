@@ -6,7 +6,7 @@ export async function compressImageFile(file, { maxSide = 1280, quality = 0.75, 
   if (/\.(heic|heif)$/i.test(file.name || "") || /image\/hei[cf]/i.test(file.type || "")) {
     throw new Error("HEIC photos are not supported — please use JPG or PNG");
   }
-  if (!file.type.startsWith("image/")) return file;
+  if (!file.type.startsWith("image/")) return file; // e.g. PDF document: untouched by design
 
   const bitmap = await loadBitmap(file);
   let side = maxSide;
@@ -23,7 +23,12 @@ export async function compressImageFile(file, { maxSide = 1280, quality = 0.75, 
     blob = await drawToBlob(bitmap, side, q);
   }
   if (bitmap.close) bitmap.close();
-  if (!blob || blob.size >= file.size) return file; // already small enough
+  if (!blob) {
+    // Never fall back to the original image: it may carry EXIF/GPS.
+    throw new Error("Could not process that image — please try another photo.");
+  }
+  // Always return the re-encoded JPEG (EXIF stripped), even when the
+  // original was already small.
 
   const name = (file.name || "photo").replace(/\.[^.]+$/, "") + ".jpg";
   return new File([blob], name, { type: "image/jpeg", lastModified: Date.now() });

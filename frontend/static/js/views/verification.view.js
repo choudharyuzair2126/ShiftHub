@@ -1,4 +1,4 @@
-import { session } from "../core/store.js";
+import { session, captureSession, isSessionCurrent } from "../core/store.js";
 import { toast } from "../core/toast.js";
 import { compressImageFile, formatBytes } from "../core/image-compress.js";
 import { verificationVM, verificationBadge } from "../viewmodels/verification.vm.js";
@@ -24,9 +24,10 @@ export async function bindVerificationCard() {
   const mount = document.getElementById("verification-card");
   if (!mount || !session.user) return;
   const seq = ++verificationSeq;
+  const cap = captureSession();
   try {
     const data = await verificationVM.status();
-    if (seq !== verificationSeq || !mount.isConnected) return; // superseded / navigated away
+    if (seq !== verificationSeq || !mount.isConnected || !isSessionCurrent(cap)) return;
     session.user.verification_status = data.verification_status;
     updateIdentityStat(data.verification_status);
     mount.innerHTML = cardHTML(data);
@@ -197,10 +198,9 @@ function openVerifyModal(data) {
       if (before) statusEl.textContent = `Photos compressed: ${formatBytes(before)} → ${formatBytes(after)}. Uploading…`;
 
       await verificationVM.submit(fd);
-      if (session.user && Number(session.user.id) === Number(ownerId)) {
-        session.user.verification_status = "pending";
-        updateIdentityStat("pending");
-      }
+      if (!session.user || Number(session.user.id) !== Number(ownerId)) return;
+      session.user.verification_status = "pending";
+      updateIdentityStat("pending");
       toast.success("Verification request submitted — admin will review it");
       isSubmitting = false;
       if (isModalCurrent(modalEl)) close(true); // only close if same modal still open

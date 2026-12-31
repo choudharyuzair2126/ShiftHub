@@ -3,7 +3,7 @@ import re
 from datetime import datetime, timedelta
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import func, or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -11,8 +11,9 @@ from sqlalchemy.orm import Session
 from ..cities import validate_address, validate_city, validate_title
 from ..database import get_db
 from ..deps import get_current_user, optional_current_user, require_role
-from ..models import (AdminAuditLog, Application, Job, Notification,
-                      SavedJob, User, deadline_is_expired, pkt_today)
+from ..models import (AdminAuditLog, Application, ApplicationEvent, Job,
+                      Notification, SavedJob, User, deadline_is_expired,
+                      pkt_today)
 from ..ratelimit import rate_limit
 from ..schemas import (JOB_SHIFTS, JOB_SORTS, JOB_TYPES, EmployerProfileOut,
                        JobCreate, JobDraftRequest, JobDraftResponse, JobOut,
@@ -20,6 +21,8 @@ from ..schemas import (JOB_SHIFTS, JOB_SORTS, JOB_TYPES, EmployerProfileOut,
 from ..serializers import job_out
 from ..shift import normalize_shift, shift_matches
 from ..services.ai_service import evaluate_match, generate_job_draft
+from ..services.email_service import email_pref, send_email
+from ..services.interview_cleanup import clear_interviews_for_job
 from ..services.matching_service import match_score, rank_jobs
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
@@ -29,8 +32,64 @@ employers_router = APIRouter(prefix="/api/employers", tags=["employers"])
 saved_jobs_router = APIRouter(prefix="/api/users", tags=["users"])
 
 
-def _enrich(j: Job, is_saved: bool = False, saved_at=None) -> JobOut:
-    return job_out(j, is_saved=is_saved, saved_at=saved_at)
+def _hidden_user(user) -> bool:
+    """Suspended or deactivated."""
+    return bool(user is not None
+                and (getattr(user, "is_suspended", False)
+                     or getattr(user, "is_deactivated", False)))
+
+
+def _unavailable_reason(j: Job) -> str:
+    """Why a job is not publicly available, "" when it is live."""
+    if (j.moderation_status or "approved") == "rejected":
+        return "rejected"
+    if (j.moderation_status or "approved") != "approved":
+        return "pending"
+    employer = None
+    try:
+        employer = j.employer
+    except Exception:
+        employer = None
+    if employer is not None and getattr(employer, "is_suspended", False):
+        return "employer_suspended"
+    if employer is not None and getattr(employer, "is_deactivated", False):
+        return "employer_deactivated"
+    if j.is_active is False:
+        return "closed"
+    if deadline_is_expired(getattr(j, "deadline", None)):
+        return "expired"
+    return ""
+
+
+def _enrich(j: Job, is_saved: bool = False, saved_at=None,
+            applicant_count=None, hide_unavailable_content: bool = False) -> JobOut:
+    out = job_out(j, is_saved=is_saved, saved_at=saved_at)
+    reason = _unavailable_reason(j)
+    out.is_available = not reason
+    out.unavailable_reason = reason
+    out.views_count = int(getattr(j, "views_count", 0) or 0)
+    if applicant_count is not None:
+        out.applicant_count = int(applicant_count)
+    if hide_unavailable_content and reason in (
+            "rejected", "pending", "employer_suspended",
+            "employer_deactivated"):
+        # Saved list: title + state badge only. The full text of a
+        # rejected / suspended-employer job must not keep circulating
+        # through bookmarks (unsave still works).
+        out.description = ""
+        out.address = ""
+        out.pay = ""
+        out.shift = ""
+        out.required_skills = []
+        out.rejection_reason = ""
+    return out
+
+
+def _page_headers(response, total: int, offset: int, page_len: int):
+    if response is not None:
+        response.headers["X-Total-Count"] = str(total)
+        response.headers["X-Has-More"] = str(
+            offset + page_len < total).lower()
 
 
 def is_expired(job_or_deadline) -> bool:
@@ -119,13 +178,17 @@ def published_condition():
 def _visible_jobs(db: Session):
     """Published jobs: active, admin-approved, employer not suspended.
     Pending/rejected jobs are visible only to their employer and admins."""
-    return (
+    q = (
         db.query(Job)
         .join(User, Job.employer_id == User.id)
         .filter(or_(Job.is_active == True, Job.is_active.is_(None)),  # noqa: E712
                 or_(User.is_suspended == False, User.is_suspended.is_(None)),  # noqa: E712
                 published_condition(), unexpired_condition())
     )
+    if hasattr(User, "is_deactivated"):
+        q = q.filter(or_(User.is_deactivated == False,  # noqa: E712
+                         User.is_deactivated.is_(None)))
+    return q
 
 
 @router.get("/public-stats",
@@ -140,19 +203,21 @@ def public_stats(db: Session = Depends(get_db),
         for c in conds:
             q = q.filter(c)
         return q.scalar() or 0
-    live_jobs = (
-        db.query(func.count(Job.id))
-        .join(User, Job.employer_id == User.id)
-        .filter(or_(Job.is_active == True, Job.is_active.is_(None)),  # noqa: E712
-                or_(User.is_suspended == False, User.is_suspended.is_(None)),  # noqa: E712
-                published_condition(), unexpired_condition())
-        .scalar() or 0
-    )
+    live_jobs = (_visible_jobs(db)
+                 .with_entities(func.count(Job.id)).scalar() or 0)
+    # Legacy NULL is_suspended means NOT suspended (the old
+    # == False filter silently dropped those users from the count).
+    not_suspended = or_(User.is_suspended == False,  # noqa: E712
+                        User.is_suspended.is_(None))
+    extra = []
+    if hasattr(User, "is_deactivated"):
+        extra.append(or_(User.is_deactivated == False,  # noqa: E712
+                         User.is_deactivated.is_(None)))
     return {
-        "students": count(User, User.role == "student",
-                          User.is_suspended == False, User.is_verified == True),  # noqa: E712
-        "employers": count(User, User.role == "employer",
-                           User.is_suspended == False, User.is_verified == True),  # noqa: E712
+        "students": count(User, User.role == "student", not_suspended,
+                          User.is_verified == True, *extra),  # noqa: E712
+        "employers": count(User, User.role == "employer", not_suspended,
+                           User.is_verified == True, *extra),  # noqa: E712
         "active_jobs": live_jobs,
     }
 
@@ -169,6 +234,7 @@ def list_jobs(
     min_pay: Optional[float] = Query(None, ge=0),
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
+    response: Response = None,
     db: Session = Depends(get_db),
     _viewer: Optional[User] = Depends(optional_current_user),
 ):
@@ -186,7 +252,10 @@ def list_jobs(
     if city:
         query = query.filter(Job.city.ilike(_like(city), escape="\\"))
     if category:
-        query = query.filter(Job.category == category)
+        # Case-insensitive exact match ("cafe" finds Cafe); LIKE
+        # wildcards in the input are literal, not patterns.
+        query = query.filter(
+            func.lower(Job.category) == category.strip().lower())
     if q:
         query = query.filter(Job.title.ilike(_like(q), escape="\\"))
     if job_type:
@@ -196,7 +265,10 @@ def list_jobs(
         # "5-9 PM" with no period word, so hourly conversion and the
         # shift-bucket test (explicit word OR period inferred from
         # the times) happen in Python over the filtered set, then
-        # sorting and pagination apply — counts stay exact.
+        # sorting and pagination apply — counts stay exact. (Scale
+        # note: this loads the filtered set; fine at current volume,
+        # a stored pay_hourly/shift_period column is the fix if the
+        # catalogue grows to tens of thousands.)
         rows = query.all()
         if shift:
             rows = [j for j in rows if shift_matches(j.shift, shift)]
@@ -220,11 +292,14 @@ def list_jobs(
         else:  # newest
             rows.sort(key=lambda j: (j.created_at or epoch, j.id),
                       reverse=True)
+        total = len(rows)
         rows = rows[offset:offset + limit]
     else:
+        total = (query.with_entities(func.count(Job.id)).scalar() or 0)
         order = ((Job.created_at.asc(), Job.id.asc()) if sort == "oldest"
                  else (Job.created_at.desc(), Job.id.desc()))
         rows = query.order_by(*order).offset(offset).limit(limit).all()
+    _page_headers(response, total, offset, len(rows))
     saved_ids = _saved_job_ids(db, _viewer, [j.id for j in rows])
     return [_enrich(j, j.id in saved_ids) for j in rows]
 
@@ -232,7 +307,7 @@ def list_jobs(
 @router.get("/recommended",
             dependencies=[Depends(rate_limit("recommended", 30, per_user=True))])
 def recommended(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    if user.role != "student":
+    if user.role != "student" or _hidden_user(user):
         return []
 
     from types import SimpleNamespace
@@ -320,18 +395,24 @@ def recommended(user: User = Depends(get_current_user), db: Session = Depends(ge
 def my_jobs(
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
+    response: Response = None,
     user: User = Depends(require_role("employer")),
     db: Session = Depends(get_db),
 ):
-    rows = (
-        db.query(Job)
-        .filter(Job.employer_id == user.id)
-        .order_by(Job.created_at.desc())
-        .offset(offset)
-        .limit(limit)
-        .all()
-    )
-    return [_enrich(j) for j in rows]
+    """Own postings with applicant_count and views_count. Totals in
+    X-Total-Count / X-Has-More headers, list shape unchanged."""
+    base = db.query(Job).filter(Job.employer_id == user.id)
+    total = base.with_entities(func.count(Job.id)).scalar() or 0
+    rows = (base.order_by(Job.created_at.desc(), Job.id.desc())
+            .offset(offset).limit(limit).all())
+    counts = {}
+    if rows:
+        counts = {job_id: n for job_id, n in
+                  db.query(Application.job_id, func.count(Application.id))
+                  .filter(Application.job_id.in_([j.id for j in rows]))
+                  .group_by(Application.job_id).all()}
+    _page_headers(response, total, offset, len(rows))
+    return [_enrich(j, applicant_count=counts.get(j.id, 0)) for j in rows]
 
 
 @router.post("/draft", response_model=JobDraftResponse,
@@ -363,11 +444,83 @@ def create_job_draft(data: JobDraftRequest, user: User = Depends(require_role("e
         raise HTTPException(503, str(e))
 
 
+def notify_job_alerts(db: Session, job: Job, actor=None) -> int:
+    """Job alerts: notify students whose saved jobs share this job's
+    category or city, or whose profile city matches and skills
+    overlap the job's required skills (city alone when the job lists
+    no skills). In-app only, deduped per (student, job) via the
+    notification content marker, capped at 500 recipients.
+
+    Called inside the admin-approve transaction after the
+    moderation claim succeeds, before commit.
+    It no-ops for pending/rejected/closed/expired jobs and for
+    suspended/deactivated employers, and never commits itself.
+    Also triggered here on reopen (toggle) — dedupe prevents repeats.
+    """
+    if _unavailable_reason(job):
+        return 0
+    marker = f"(job #{job.id})"
+    already = {r[0] for r in db.query(Notification.user_id).filter(
+        Notification.type == "job_alert",
+        Notification.content.like(f"%{marker}%")).all()}
+    # Saved category/city interests per student, in one query.
+    saved_interests = {}
+    for user_id, category, city in (
+            db.query(SavedJob.user_id, Job.category, Job.city)
+            .join(Job, SavedJob.job_id == Job.id).all()):
+        cats, cities = saved_interests.setdefault(user_id, (set(), set()))
+        if category:
+            cats.add(category.strip().lower())
+        if city:
+            cities.add(city.strip().lower())
+    job_skills = {str(x).strip().lower()
+                  for x in (job.required_skills or []) if str(x).strip()}
+    students_q = db.query(User).filter(
+        User.role == "student", User.id != job.employer_id,
+        or_(User.is_suspended == False, User.is_suspended.is_(None)),  # noqa: E712
+        User.is_verified == True)  # noqa: E712
+    if hasattr(User, "is_deactivated"):
+        students_q = students_q.filter(
+            or_(User.is_deactivated == False,  # noqa: E712
+                User.is_deactivated.is_(None)))
+    sent = 0
+    for student in students_q.all():
+        if student.id in already or sent >= 500:
+            continue
+        cats, cities = saved_interests.get(student.id, (set(), set()))
+        saved_match = ((job.category or "").strip().lower() in cats
+                       or (job.city or "").strip().lower() in cities)
+        profile_match = False
+        if (student.city or "").strip().lower() == (job.city or "").strip().lower() \
+                and job.city:
+            if not job_skills:
+                profile_match = True
+            else:
+                raw_skills = student.skills
+                if isinstance(raw_skills, str):
+                    raw_skills = raw_skills.split(",")
+                mine = {str(x).strip().lower()
+                        for x in (raw_skills or []) if str(x).strip()}
+                profile_match = bool(mine & job_skills)
+        if not (saved_match or profile_match):
+            continue
+        db.add(Notification(
+            user_id=student.id, application_id=None, type="job_alert",
+            title="New job matching your interests",
+            content=(f"'{job.title}' in {job.city} "
+                     f"({job.category or 'General'}) was just posted. "
+                     f"{marker}")))
+        sent += 1
+    return sent
+
+
 @router.patch("/{job_id}/toggle")
 def toggle_job_status(job_id: int, user: User = Depends(require_role("employer")),
                       db: Session = Depends(get_db)):
-    j = db.get(Job, job_id)
+    j = (db.query(Job).filter(Job.id == job_id)
+         .with_for_update().populate_existing().first())
     if not j or j.employer_id != user.id:
+        db.rollback()
         raise HTTPException(404, "Job not found or unauthorized")
     was_active = True if j.is_active is None else bool(j.is_active)  # legacy NULL = active
     active_cond = (Job.is_active.is_(None) if j.is_active is None
@@ -381,7 +534,20 @@ def toggle_job_status(job_id: int, user: User = Depends(require_role("employer")
         db.rollback()
         db.refresh(j)
         return {"ok": True, "is_active": j.is_active}
+    if was_active:
+        # Closing strands scheduled interviews: clear + tell students.
+        clear_interviews_for_job(
+            db, j, "The employer has closed this job.", actor=user)
     db.commit()
+    if not was_active:
+        # Reopened: alert matching students (deduped per job). The
+        # toggle already committed; an alert failure must not 500 it.
+        try:
+            db.refresh(j)
+            if notify_job_alerts(db, j, actor=user):
+                db.commit()
+        except Exception:
+            db.rollback()
     return {"ok": True, "is_active": not was_active}
 
 
@@ -393,12 +559,20 @@ def get_job(job_id: int, viewer: Optional[User] = Depends(optional_current_user)
         raise HTTPException(404, "Job not found")
     is_owner = viewer is not None and viewer.id == j.employer_id
     is_admin = viewer is not None and viewer.role == "admin"
-    employer_suspended = bool(j.employer and j.employer.is_suspended)
+    employer_hidden = _hidden_user(j.employer)
     unpublished = (j.moderation_status or "approved") != "approved"
     inactive = j.is_active is False
-    if (inactive or employer_suspended or unpublished or is_expired(j)) \
+    if (inactive or employer_hidden or unpublished or is_expired(j)) \
             and not (is_owner or is_admin):
         raise HTTPException(404, "Job not found")
+    if not (is_owner or is_admin) and hasattr(Job, "views_count"):
+        # Count detail views by others. Per-user/day dedupe needs a
+        # job_views table (see report); until then each detail fetch
+        # counts once, owner/admin fetches never count.
+        db.execute(update(Job).where(Job.id == j.id).values(
+            views_count=func.coalesce(Job.views_count, 0) + 1))
+        db.commit()
+        db.refresh(j)
     return _enrich(j, j.id in _saved_job_ids(db, viewer, [j.id]))
 
 
@@ -418,17 +592,22 @@ def similar_jobs(job_id: int,
     is_admin = viewer is not None and viewer.role == "admin"
     publicly_visible = (
         source.is_active is not False
-        and not (source.employer and source.employer.is_suspended)
+        and not _hidden_user(source.employer)
         and (source.moderation_status or "approved") == "approved"
         and not is_expired(source))
     if not publicly_visible and not (is_owner or is_admin):
         raise HTTPException(404, "Job not found")
     category = (source.category or "General").strip()
     city = (source.city or "").strip()
+    def _exact(value: str) -> str:
+        # Escape LIKE wildcards: a legacy category/city containing
+        # % or _ must match literally, not as a pattern.
+        return (value.replace("\\", "\\\\").replace("%", "\\%")
+                .replace("_", "\\_"))
     rows = (_visible_jobs(db)
             .filter(Job.id != source.id,
-                    or_(Job.category.ilike(category, escape="\\"),
-                        Job.city.ilike(city, escape="\\")))
+                    or_(Job.category.ilike(_exact(category), escape="\\"),
+                        Job.city.ilike(_exact(city), escape="\\")))
             .all())
     def rank(j):
         same_category = (j.category or "").strip().lower() == category.lower()
@@ -446,6 +625,8 @@ def similar_jobs(job_id: int,
 @employers_router.get("/{employer_id}", response_model=EmployerProfileOut,
                       dependencies=[Depends(rate_limit("employer-profile", 180))])
 def employer_profile(employer_id: int,
+                     limit: int = Query(50, ge=1, le=100),
+                     offset: int = Query(0, ge=0),
                      viewer: Optional[User] = Depends(optional_current_user),
                      db: Session = Depends(get_db)):
     """Public employer profile with their published, active,
@@ -453,12 +634,12 @@ def employer_profile(employer_id: int,
     missing accounts are all 404."""
     employer = db.get(User, employer_id)
     if (not employer or employer.role != "employer"
-            or employer.is_suspended):
+            or _hidden_user(employer)):
         raise HTTPException(404, "Employer not found")
-    rows = (_visible_jobs(db)
-            .filter(Job.employer_id == employer.id)
-            .order_by(Job.created_at.desc(), Job.id.desc())
-            .all())
+    base = _visible_jobs(db).filter(Job.employer_id == employer.id)
+    jobs_total = base.with_entities(func.count(Job.id)).scalar() or 0
+    rows = (base.order_by(Job.created_at.desc(), Job.id.desc())
+            .offset(offset).limit(limit).all())
     saved_ids = _saved_job_ids(db, viewer, [j.id for j in rows])
     return EmployerProfileOut(
         id=employer.id,
@@ -469,7 +650,9 @@ def employer_profile(employer_id: int,
         verification_status=employer.verification_status or "unverified",
         member_since=employer.created_at,
         has_avatar=employer.has_avatar,
-        jobs=[_enrich(j, j.id in saved_ids) for j in rows])
+        jobs=[_enrich(j, j.id in saved_ids) for j in rows],
+        jobs_total=jobs_total,
+        jobs_has_more=offset + len(rows) < jobs_total)
 
 
 @saved_jobs_router.get(
@@ -480,10 +663,16 @@ def my_saved_jobs(limit: int = Query(50, ge=1, le=100),
                   u: User = Depends(get_current_user),
                   db: Session = Depends(get_db)):
     """The student's saved jobs, newest first, paginated. Closed /
-    expired / pending-again jobs stay listed (is_active, is_expired
-    and moderation_status say so) so the student can unsave them;
-    deleted jobs are gone with their saved row. count is the total,
-    has_more says whether another page exists."""
+    expired jobs stay listed so the student can unsave them;
+    rejected / pending-again / suspended-or-deactivated-employer
+    jobs stay listed as title + state only (is_available=false,
+    unavailable_reason set, description/address/pay/shift/skills
+    blanked). count/total is the total, has_more the next page.
+
+    Lazy deadline reminders: fetching this list (the dashboard does)
+    creates a deduped notification (+ announcements-gated email) when
+    a saved live job's deadline is within 2 days, and once when it
+    has expired."""
     if u.role != "student":
         raise HTTPException(403, "Only students can save jobs")
     base = (db.query(SavedJob, Job)
@@ -493,17 +682,72 @@ def my_saved_jobs(limit: int = Query(50, ge=1, le=100),
              .filter(SavedJob.user_id == u.id).scalar() or 0)
     rows = (base.order_by(SavedJob.created_at.desc(), SavedJob.id.desc())
             .offset(offset).limit(limit).all())
-    jobs = [_enrich(job, is_saved=True, saved_at=saved.created_at)
+    _saved_deadline_reminders(db, u, [job for _saved, job in rows])
+    jobs = [_enrich(job, is_saved=True, saved_at=saved.created_at,
+                    hide_unavailable_content=True)
             for saved, job in rows]
-    return {"count": total, "jobs": jobs,
+    return {"count": total, "total": total, "jobs": jobs,
             "has_more": offset + len(jobs) < total}
+
+
+def _saved_deadline_reminders(db: Session, student: User, jobs) -> None:
+    """Deduped by an existing notification carrying the same
+    (job, deadline, kind) marker; a changed deadline re-reminds."""
+    import html as _html
+    today = pkt_today()
+    fresh = []
+    if _hidden_user(student):
+        return
+    for job in jobs:
+        if not job.deadline:
+            continue
+        if isinstance(job.deadline, datetime):
+            job.deadline = job.deadline.date()
+        reason = _unavailable_reason(job)
+        if reason and reason != "expired":
+            continue  # rejected/pending/suspended/closed: no reminder
+        if job.deadline < today:
+            kind, title = "expired", "Saved job deadline passed"
+            text = (f"The application deadline for your saved job "
+                    f"'{job.title}' has passed ({job.deadline.isoformat()}).")
+        elif job.deadline <= today + timedelta(days=2):
+            kind, title = "soon", "Saved job deadline soon"
+            text = (f"Your saved job '{job.title}' closes on "
+                    f"{job.deadline.isoformat()} — apply before the deadline.")
+        else:
+            continue
+        marker = f"(job #{job.id}, deadline {job.deadline.isoformat()}, {kind})"
+        exists = (db.query(Notification.id)
+                  .filter(Notification.user_id == student.id,
+                          Notification.type == "saved_deadline",
+                          Notification.content.like(f"%{marker}%"))
+                  .first())
+        if exists:
+            continue
+        db.add(Notification(user_id=student.id, application_id=None,
+                            type="saved_deadline", title=title,
+                            content=f"{text} {marker}"))
+        fresh.append((title, text))
+    if not fresh:
+        return
+    db.commit()
+    if email_pref(student, "announcements"):
+        for title, text in fresh:
+            try:
+                send_email(to=student.email,
+                           to_name=student.full_name or "",
+                           subject=title,
+                           html=f"<p>{_html.escape(text)}</p>")
+            except Exception:
+                pass  # reminder email must never break the list
 
 
 @router.get("/{job_id}/match", dependencies=[Depends(rate_limit("job-match", 120))])
 def job_match(job_id: int, user: User = Depends(require_role("student")),
               db: Session = Depends(get_db)):
     j = db.get(Job, job_id)
-    if (not j or j.is_active is False or (j.employer and j.employer.is_suspended)
+    if (not j or j.is_active is False or _hidden_user(j.employer)
+            or _hidden_user(user)
             or (j.moderation_status or "approved") != "approved"
             or is_expired(j)):
         raise HTTPException(404, "Job not found")
@@ -525,11 +769,20 @@ def save_job(job_id: int, user: User = Depends(require_role("student")),
     one row. Only published jobs are saveable — approved (legacy
     NULL/'' counts), active, employer not suspended; anything else is
     a 404, same as the public detail page."""
-    j = db.get(Job, job_id)
-    if (not j or j.is_active is False
-            or (j.employer and j.employer.is_suspended)
+    # Lock job then employer rows: an admin reject / employer
+    # suspend-deactivate / employer close either commits first (and
+    # is seen here) or waits — a job cannot be saved in the gap.
+    j = (db.query(Job).filter(Job.id == job_id)
+         .with_for_update().populate_existing().first())
+    employer = None
+    if j is not None:
+        employer = (db.query(User).filter(User.id == j.employer_id)
+                    .with_for_update().populate_existing().first())
+    if (not j or j.is_active is False or _hidden_user(employer)
+            or _hidden_user(user)
             or (j.moderation_status or "approved") != "approved"
             or is_expired(j)):
+        db.rollback()
         raise HTTPException(404, "Job not found")
     existing = (db.query(SavedJob)
                 .filter(SavedJob.user_id == user.id,
@@ -557,6 +810,34 @@ def unsave_job(job_id: int, user: User = Depends(require_role("student")),
     db.commit()
     return {"ok": True, "job_id": job_id, "is_saved": False,
             "saved_count": _saved_count(db, user.id)}
+
+
+def _same_job_payload(existing: Job, data: JobCreate) -> bool:
+    """Idempotency comparison: is this retry the SAME submission?"""
+    skills = (existing.required_skills.split(",")
+              if isinstance(existing.required_skills, str)
+              else list(existing.required_skills or []))
+    return ((existing.title or "") == (data.title or "")
+            and (existing.description or "") == (data.description or "")
+            and (existing.category or "General") == (data.category or "General")
+            and (existing.city or "") == (data.city or "")
+            and (existing.address or "") == (data.address or "")
+            and (existing.pay or "") == (data.pay or "")
+            and (existing.job_type or "Part-time") == (data.job_type or "Part-time")
+            and skills == list(data.required_skills or [])
+            and normalize_shift(existing.shift) == (data.shift or "")
+            and existing.deadline == data.deadline)
+
+
+def _idempotent_existing(existing: Job, data: JobCreate):
+    """Same key + same payload = the same job (return it). Same key
+    + DIFFERENT payload = a client bug: 409, never silently return
+    the old job as if the new one posted."""
+    if _same_job_payload(existing, data):
+        return _enrich(existing)
+    raise HTTPException(
+        409, "This submission key was already used for a different "
+             "job. Refresh the page and post again.")
 
 
 @router.post("", response_model=JobOut,
@@ -594,7 +875,7 @@ def create_job(data: JobCreate, user: User = Depends(require_role("employer")),
             .first()
         )
         if existing and (existing.moderation_status or "approved") != "rejected":
-            return _enrich(existing)
+            return _idempotent_existing(existing, data)
         if existing:  # rejected: free the key, fall through to fresh create
             db.execute(update(Job).where(Job.id == existing.id)
                        .values(client_request_id=None))
@@ -650,7 +931,7 @@ def create_job(data: JobCreate, user: User = Depends(require_role("employer")),
                 .first()
             )
             if existing and (existing.moderation_status or "approved") != "rejected":
-                return _enrich(existing)
+                return _idempotent_existing(existing, data)
             if existing:
                 db.execute(update(Job).where(Job.id == existing.id)
                            .values(client_request_id=None))
@@ -724,6 +1005,11 @@ def resubmit_job(job_id: int, user: User = Depends(require_role("employer")),
         raise HTTPException(
             400, f"Only a rejected job can be resubmitted "
                  f"(this job is {fresh.moderation_status or 'approved'})")
+    # A rejected job should have no live interviews; clear any legacy
+    # stranded one (with student notification) before it re-enters
+    # the pending queue.
+    clear_interviews_for_job(
+        db, j, "The job was sent back for admin approval.", actor=user)
     db.add(Notification(
         user_id=user.id, type="job", title="Job resubmitted",
         content=f"Your job '{title}' was resubmitted and is waiting "
@@ -772,7 +1058,7 @@ def edit_job(job_id: int, data: JobUpdate,
     # Lock the row so an admin approve/reject can't race the edit into a
     # stale moderation state.
     j = (db.query(Job).filter(Job.id == job_id, Job.employer_id == employer_id)
-         .with_for_update().first())
+         .with_for_update().populate_existing().first())
     if not j:
         db.rollback()
         raise HTTPException(404, "Job not found or unauthorized")
@@ -780,6 +1066,12 @@ def edit_job(job_id: int, data: JobUpdate,
         setattr(j, field, value)
     j.moderation_status = "pending"
     j.rejection_reason = ""
+    # Edit -> pending strands scheduled interviews (job invisible
+    # until re-approved): clear them and tell the students now,
+    # rather than leaving a phantom interview on their dashboard.
+    clear_interviews_for_job(
+        db, j, "The employer updated the job and it is waiting for "
+               "admin approval again.", actor=user)
     db.add(Notification(
         user_id=employer_id, type="job", title="Job updated",
         content=f"Your job '{j.title}' was updated and is waiting for "
@@ -792,9 +1084,14 @@ def edit_job(job_id: int, data: JobUpdate,
 @router.delete("/{job_id}")
 def delete_job(job_id: int, user: User = Depends(require_role("employer")),
                db: Session = Depends(get_db)):
-    j = db.get(Job, job_id)
+    j = (db.query(Job).filter(Job.id == job_id)
+         .with_for_update().populate_existing().first())
     if not j or j.employer_id != user.id:
+        db.rollback()
         raise HTTPException(404, "Not found")
+    applicants = (db.query(Application)
+                  .filter(Application.job_id == j.id,
+                          Application.status != "withdrawn").all())
     applicant_count = (db.query(func.count(Application.id))
                        .filter(Application.job_id == j.id).scalar() or 0)
     # M8: audit-style record (visible in admin audit list) before delete.
@@ -803,9 +1100,25 @@ def delete_job(job_id: int, user: User = Depends(require_role("employer")),
         target_type="job", target_id=j.id,
         details=f"Employer deleted job '{j.title}' "
                 f"({applicant_count} applicant(s))"))
-    # Tell students who saved it before their saved row disappears.
+    # Tell applicants BEFORE the cascade deletes their applications.
+    # application_id stays NULL so the notification itself survives
+    # the cascade (a linked one would be deleted with the
+    # application); the job title in the text is the history record.
+    applicant_ids = set()
+    for app in applicants:
+        applicant_ids.add(app.student_id)
+        interview_note = (" Your scheduled interview for it is "
+                          "cancelled." if getattr(app, "interview_at", None)
+                          else "")
+        db.add(Notification(
+            user_id=app.student_id, application_id=None,
+            type="job_removed", title="Job removed",
+            content=(f"The job '{j.title}' you applied for was removed "
+                     f"by the employer, so your application is closed."
+                     f"{interview_note}")))
+    # Tell students who saved it (applicants already told above).
     saver_ids = {r[0] for r in db.query(SavedJob.user_id)
-                 .filter(SavedJob.job_id == j.id).all()} - {user.id}
+                 .filter(SavedJob.job_id == j.id).all()} - {user.id} - applicant_ids
     for saver_id in saver_ids:
         db.add(Notification(
             user_id=saver_id, application_id=None, type="job_removed",

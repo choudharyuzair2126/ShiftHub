@@ -1,5 +1,6 @@
 import { api } from "../core/api.js";
 import { Job } from "../models/job.model.js";
+import { normalizePage } from "../core/format.js";
 
 export const jobsVM = {
   // filters: q, city, category, sort (newest|oldest|pay_high|pay_low),
@@ -9,8 +10,13 @@ export const jobsVM = {
     // optional auth uses it to fill is_saved for students. An expired
     // token just yields the guest view; a suspended one gets 403 and
     // the api layer routes to the account-status page.
+    const page = await this.listPage(filters);
+    return page.jobs;
+  },
+  async listPage(filters = {}) {
     const data = await api.listJobs(filters);
-    return data.map(Job.from);
+    const page = normalizePage(data, { keys: ["jobs"], limit: filters.limit || 0, offset: filters.offset || 0 });
+    return { jobs: page.rows.map(Job.from), total: page.total, hasMore: page.hasMore };
   },
   async get(id) {
     const data = await api.get(`/api/jobs/${id}`); // token sent if present: is_saved
@@ -18,12 +24,12 @@ export const jobsVM = {
   },
   async similar(id) {
     const data = await api.similarJobs(id); // token sent if present: is_saved
-    return (Array.isArray(data) ? data : []).map(Job.from);
+    return normalizePage(data, { keys: ["jobs"] }).rows.map(Job.from);
   },
   // Public employer profile; jobs come back as Job models.
   async employer(id) {
     const data = await api.getEmployer(id);
-    return { ...data, jobs: (data.jobs || []).map(Job.from) };
+    return { ...data, jobs: normalizePage(data, { keys: ["jobs"] }).rows.map(Job.from) };
   },
   // Saved jobs (students only). PUT/DELETE return
   // {ok, job_id, is_saved, saved_count}.
@@ -42,15 +48,18 @@ export const jobsVM = {
   },
   async recommended() {
     const data = await api.get("/api/jobs/recommended", { timeoutMs: 90000 }); // up to 12 AI calls server-side
-    return data.map(d => ({ job: Job.from(d.job), score: d.score }));
+    return normalizePage(data, { keys: ["recommendations", "jobs"] }).rows
+      .filter(d => d && (d.job || d.id))
+      .map(d => ({ job: Job.from(d.job || d), score: d.score ?? d.match_score ?? null }));
   },
   async create(payload) {
     const data = await api.post("/api/jobs", payload);
     return Job.from(data);
   },
-  async mine() {
-    const data = await api.get("/api/jobs/employer/mine");
-    return data.map(Job.from);
+  async mine(limit = 20, offset = 0) {
+    const data = await api.get(`/api/jobs/employer/mine?limit=${limit}&offset=${offset}`);
+    const page = normalizePage(data, { keys: ["jobs"], limit, offset });
+    return { jobs: page.rows.map(Job.from), total: page.total, hasMore: page.hasMore };
   },
   async update(id, payload) {
     // PATCH /api/jobs/{id}: partial edit; any edit returns the job to

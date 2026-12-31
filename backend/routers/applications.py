@@ -5,15 +5,16 @@ from typing import List, Optional
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import Response as _HeaderResponse
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
-from sqlalchemy import update
+from pydantic import BaseModel, Field, model_validator
+from sqlalchemy import func, or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..deps import get_current_user, require_role
-from ..models import Application, Job, Notification, User
+from ..models import Application, Job, Notification, User, deadline_is_expired
 from ..ratelimit import rate_limit
 from ..schemas import ApplicationCreate, ApplicationOut
 from ..services.cloudinary_service import fetch_resume_bytes
@@ -21,6 +22,7 @@ from ..services.email_service import (application_status_email,
                                       application_withdrawn_email, email_pref,
                                       interview_email, new_application_email,
                                       send_email)
+from ..services.interview_cleanup import clear_interviews
 from ..services.matching_service import match_score
 
 router = APIRouter(prefix="/api/applications", tags=["applications"])
@@ -115,6 +117,10 @@ def _clear_interview(values: dict) -> dict:
         values["interview_at"] = None
     if hasattr(Application, "interview_note"):
         values["interview_note"] = ""
+    if hasattr(Application, "interview_location"):
+        values["interview_location"] = ""
+    if hasattr(Application, "interview_response"):
+        values["interview_response"] = None
     return values
 
 
@@ -174,11 +180,33 @@ def job_approved(job) -> bool:
     return job is not None and (job.moderation_status or "approved") == "approved"
 
 
+def _hidden(user) -> bool:
+    """Suspended or deactivated. Deactivated
+    students' applications are paused for employers exactly like
+    suspended ones."""
+    return bool(user is not None
+                and (getattr(user, "is_suspended", False)
+                     or getattr(user, "is_deactivated", False)))
+
+
 def _lock_job(db: Session, job_id: int):
     """Lock the job row (M2) so an admin moderation change cannot slip
-    between our approved-check and our write in the same transaction."""
+    between our approved-check and our write in the same transaction.
+    populate_existing: a change that committed while we waited for
+    the lock must be seen, not a stale identity-map copy.
+    Global lock order everywhere: job -> application -> user."""
     return (db.query(Job).filter(Job.id == job_id)
-            .with_for_update().first())
+            .with_for_update().populate_existing().first())
+
+
+def _lock_app(db: Session, app_id: int):
+    return (db.query(Application).filter(Application.id == app_id)
+            .with_for_update().populate_existing().first())
+
+
+def _lock_user(db: Session, user_id: int):
+    return (db.query(User).filter(User.id == user_id)
+            .with_for_update().populate_existing().first())
 
 
 def _employer_pipeline_guard(db: Session, job, student_id=None, lock=False):
@@ -192,9 +220,9 @@ def _employer_pipeline_guard(db: Session, job, student_id=None, lock=False):
                  "cannot be accessed")
     if student_id is not None:
         student = db.get(User, student_id)
-        if student is not None and getattr(student, "is_suspended", False):
+        if _hidden(student):
             db.rollback()
-            raise HTTPException(403, "This student account is suspended")
+            raise HTTPException(403, "This student account is unavailable")
 
 ALLOWED_TRANSITIONS = {
     "pending": {"shortlisted", "rejected"},
@@ -209,6 +237,43 @@ ALLOWED_TRANSITIONS = {
 WITHDRAWABLE = ("pending", "shortlisted", "hired")
 
 
+_LOCATION_PREFIX = "Location: "
+
+
+def _split_interview_note(a):
+    """(location, note): interview_location column when it exists,
+    else the "Location: ..." first line encoded in interview_note."""
+    location = getattr(a, "interview_location", "") or ""
+    note = getattr(a, "interview_note", "") or ""
+    if not location and note.startswith(_LOCATION_PREFIX):
+        first, _, rest = note.partition("\n")
+        location = first[len(_LOCATION_PREFIX):].strip()
+        note = rest
+    return location, note
+
+
+def _interview_response(entries):
+    """(response, note) for the CURRENT interview, derived from the
+    timeline: the latest accepted/declined/reschedule_requested
+    event after the latest scheduled/rescheduled/cancelled event.
+    The interview_response column mirrors this; _enrich reads
+    the column first, then this timeline derivation."""
+    response, note = None, None
+    for e in entries or []:
+        event = e.get("event") if isinstance(e, dict) else getattr(e, "event", "")
+        enote = e.get("note") if isinstance(e, dict) else getattr(e, "note", None)
+        if event in ("interview_scheduled", "interview_rescheduled",
+                     "interview_cancelled"):
+            response, note = None, None
+        elif event == "interview_accepted":
+            response, note = "accepted", enote
+        elif event == "interview_declined":
+            response, note = "declined", enote
+        elif event == "interview_reschedule_requested":
+            response, note = "reschedule_requested", enote
+    return response, note
+
+
 def _enrich(a: Application, db: Session, timeline=None) -> ApplicationOut:
     """Compute response fields only — never writes/commits in a GET."""
     out = ApplicationOut.model_validate(a)
@@ -220,11 +285,27 @@ def _enrich(a: Application, db: Session, timeline=None) -> ApplicationOut:
             out.interview_at = raw.replace(tzinfo=timezone.utc)
         elif raw is None:
             out.interview_at = None
+    entries = (timeline if timeline is not None
+               else _timeline_for(db, [a.id]).get(a.id, []))
     if "interview_note" in fields:
-        out.interview_note = getattr(a, "interview_note", "") or ""
+        location, note = _split_interview_note(a)
+        out.interview_note = note
+        if "interview_location" in fields:
+            out.interview_location = location
+    if "interview_response" in fields:
+        if getattr(a, "interview_at", None) is None:
+            # No live interview: never surface a stale column/timeline
+            # answer (or location) for a cancelled/cleared interview.
+            out.interview_response = None
+            out.interview_response_note = None
+            if "interview_location" in fields:
+                out.interview_location = ""
+        else:
+            response, response_note = _interview_response(entries)
+            column_response = getattr(a, "interview_response", None)
+            out.interview_response = column_response or response
+            out.interview_response_note = response_note
     if "timeline" in fields:
-        entries = (timeline if timeline is not None
-                   else _timeline_for(db, [a.id]).get(a.id, []))
         try:
             from ..schemas import ApplicationTimelineItem
             out.timeline = [ApplicationTimelineItem(**e) for e in entries]
@@ -237,6 +318,13 @@ def _enrich(a: Application, db: Session, timeline=None) -> ApplicationOut:
         out.job_title = job.title
         out.job_city = job.city
         out.job_pay = job.pay
+        out.employer_id = job.employer_id
+        try:
+            from ..models import blocked_pair_exists
+            out.is_blocked = blocked_pair_exists(
+                db, a.student_id, job.employer_id)
+        except Exception:
+            out.is_blocked = False
         employer = db.get(User, job.employer_id)
         if employer:
             out.employer_name = employer.full_name
@@ -258,7 +346,25 @@ def _enrich(a: Application, db: Session, timeline=None) -> ApplicationOut:
         out.student_has_resume = bool(student.resume_path)
         out.student_verification_status = getattr(student, "verification_status", None) or "unverified"
 
+    if job:
+        employer = db.get(User, job.employer_id)
+        if (not job_approved(job) or job.is_active is False
+                or _hidden(employer)):
+            # Stranded-interview display guard (legacy rows / admin
+            # transitions): never show a live interview for a job
+            # that is not live. Deadline expiry alone does NOT hide
+            # it — interviews after the deadline are normal.
+            out.interview_at = None
+            out.interview_note = ""
+            if "interview_location" in fields:
+                out.interview_location = ""
+            if "interview_response" in fields:
+                out.interview_response = None
+                out.interview_response_note = None
     if job and student:
+        # ONE score source: live match_score() here, in the CSV and
+        # on apply/auto-shortlist (which also store it). List, stored
+        # and CSV therefore always agree.
         out.match_score = match_score(student, job)
 
     return out
@@ -271,17 +377,29 @@ def apply(job_id: int, data: ApplicationCreate,
           db: Session = Depends(get_db)):
     if not user.is_verified:
         raise HTTPException(403, "Please verify your email before applying to jobs")
+    if _hidden(user):
+        raise HTTPException(403, "Your account is unavailable")
 
     # Lock the job row for this transaction (Postgres; SQLite serializes
     # writers anyway): an admin reject either commits before we lock —
     # and we then see "rejected" — or waits until our application commit
     # lands. It can no longer slip between check and commit.
     j = (db.query(Job).filter(Job.id == job_id)
-         .with_for_update().first())
-    if (not j or j.is_active is False or (j.employer and j.employer.is_suspended)
+         .with_for_update().populate_existing().first())
+    employer_row = _lock_user(db, j.employer_id) if j else None
+    if (not j or j.is_active is False or _hidden(employer_row)
             or not job_approved(j)):
         db.rollback()
         raise HTTPException(404, "Job not available")
+    try:
+        from ..models import blocked_pair_exists
+        if blocked_pair_exists(db, user.id, j.employer_id):
+            db.rollback()
+            raise HTTPException(403, "You cannot apply to this job")
+    except HTTPException:
+        raise
+    except Exception:
+        pass  # defensive: a block-table failure must not break apply
     if _deadline_passed(j):
         # 400, not 404: the student reached this from a job they could
         # see (saved list / direct link / just-expired listing), so a
@@ -386,21 +504,56 @@ def apply(job_id: int, data: ApplicationCreate,
     return _enrich(a, db)
 
 
+def _expire_stale_interviews(db: Session, apps) -> None:
+    """Lazy expiry transition: an interview whose time has passed
+    on a job whose deadline has also passed is stranded — clear it
+    once (student notified, timeline event) instead of showing a
+    phantom upcoming interview forever. A FUTURE interview on an
+    expired-deadline job is kept: hiring after the application
+    deadline is normal and scheduling one is explicitly allowed."""
+    now = datetime.utcnow()
+    stale = []
+    for a in apps:
+        when = getattr(a, "interview_at", None)
+        if when is None:
+            continue
+        if isinstance(when, datetime) and when.tzinfo is not None:
+            when = when.astimezone(timezone.utc).replace(tzinfo=None)
+        if when >= now:
+            continue
+        job = db.get(Job, a.job_id)
+        if job is not None and deadline_is_expired(job.deadline):
+            stale.append((a, job))
+    if not stale:
+        return
+    for a, job in stale:
+        clear_interviews(
+            db, [a], job.title or "",
+            "The job's application deadline and this interview time "
+            "have both passed.")
+    db.commit()
+    for a, _job in stale:
+        db.refresh(a)
+
+
 @router.get("/mine", response_model=List[ApplicationOut])
 def my_apps(
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
+    response: _HeaderResponse = None,
     user: User = Depends(require_role("student")),
     db: Session = Depends(get_db),
 ):
-    rows = (
-        db.query(Application)
-        .filter(Application.student_id == user.id)
-        .order_by(Application.created_at.desc())
-        .offset(offset)
-        .limit(limit)
-        .all()
-    )
+    base = db.query(Application).filter(Application.student_id == user.id)
+    total = base.with_entities(func.count(Application.id)).scalar() or 0
+    rows = (base.order_by(Application.created_at.desc(),
+                          Application.id.desc())
+            .offset(offset).limit(limit).all())
+    if response is not None:
+        response.headers["X-Total-Count"] = str(total)
+        response.headers["X-Has-More"] = str(
+            offset + len(rows) < total).lower()
+    _expire_stale_interviews(db, rows)
     timelines = _timeline_for(db, [a.id for a in rows])
     return [_enrich(a, db, timeline=timelines.get(a.id, [])) for a in rows]
 
@@ -410,29 +563,67 @@ def job_apps(
     job_id: int,
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
+    q: Optional[str] = None,
+    status: Optional[str] = None,
+    min_match: Optional[float] = Query(None, ge=0, le=100),
+    response: _HeaderResponse = None,
     user: User = Depends(require_role("employer")),
     db: Session = Depends(get_db),
 ):
+    """Applicants, best live match first. Filters: ?q= name/email/
+    city/skill substring, ?status=pending|shortlisted|hired|rejected|
+    withdrawn, ?min_match=0..100. Totals in X-Total-Count/X-Has-More.
+    Ordering uses the same live match_score the payload shows (one
+    source), computed over the filtered set before pagination."""
     j = db.get(Job, job_id)
     if not j or j.employer_id != user.id:
         raise HTTPException(404, "Not found")
     _employer_pipeline_guard(db, j)  # H2: pending/rejected -> no PII list
-    rows = (
-        db.query(Application)
-        .join(User, Application.student_id == User.id)
-        .filter(Application.job_id == job_id,
-                # M3: suspended students' PII is not shown to employers.
-                (User.is_suspended == False) | (User.is_suspended.is_(None)))  # noqa: E712
-        .order_by(Application.match_score.desc())
-        .offset(offset)
-        .limit(limit)
-        .all()
-    )
+    if status is not None and status not in ALLOWED_TRANSITIONS:
+        raise HTTPException(
+            422, "status must be one of: "
+                 + ", ".join(sorted(ALLOWED_TRANSITIONS)))
+    query = (db.query(Application, User)
+             .join(User, Application.student_id == User.id)
+             .filter(Application.job_id == job_id,
+                     # Suspended/deactivated students' PII is paused.
+                     or_(User.is_suspended == False,  # noqa: E712
+                         User.is_suspended.is_(None))))
+    if hasattr(User, "is_deactivated"):
+        query = query.filter(or_(User.is_deactivated == False,  # noqa: E712
+                                 User.is_deactivated.is_(None)))
+    if status:
+        query = query.filter(Application.status == status)
+    pairs = query.all()
+    scored = []
+    needle = (q or "").strip().lower()
+    for a, student in pairs:
+        if needle:
+            haystack = " ".join([
+                student.full_name or "", student.email or "",
+                student.city or "",
+                " ".join(str(x) for x in (student.skills or [])
+                         if isinstance(student.skills, list))]).lower()
+            if needle not in haystack:
+                continue
+        score = match_score(student, j)
+        if min_match is not None and score < min_match:
+            continue
+        scored.append((score, a))
+    scored.sort(key=lambda t: (t[0], t[1].id), reverse=True)
+    total = len(scored)
+    rows = [a for _score, a in scored[offset:offset + limit]]
+    if response is not None:
+        response.headers["X-Total-Count"] = str(total)
+        response.headers["X-Has-More"] = str(
+            offset + len(rows) < total).lower()
     timelines = _timeline_for(db, [a.id for a in rows])
     return [_enrich(a, db, timeline=timelines.get(a.id, [])) for a in rows]
 
 
-@router.patch("/{app_id}/status")
+@router.patch("/{app_id}/status",
+              dependencies=[Depends(rate_limit("app-status", 120,
+                                               per_user=True))])
 def update_status(app_id: int, status: str,
                   user: User = Depends(require_role("employer")),
                   db: Session = Depends(get_db)):
@@ -504,13 +695,20 @@ def withdraw(app_id: int, user: User = Depends(get_current_user),
     a = db.get(Application, app_id)
     if not a or user.role != "student" or a.student_id != user.id:
         raise HTTPException(404, "Not found")
+    # Job row lock first (global order job -> application): a chat
+    # send holding these locks either lands before the withdraw or
+    # sees "withdrawn" after it — never in between.
+    j = _lock_job(db, a.job_id)
+    a = _lock_app(db, app_id)
     if a.status == "withdrawn":
+        db.rollback()
         return {"ok": True, "status": "withdrawn"}  # idempotent, no re-notify
     if a.status == "rejected":
+        db.rollback()
         raise HTTPException(400, "A rejected application cannot be withdrawn")
     if a.status not in WITHDRAWABLE:
+        db.rollback()
         raise HTTPException(400, f"Cannot withdraw a {a.status} application")
-    j = db.get(Job, a.job_id)
     # Atomic conditional claim: a parallel employer transition/withdraw
     # either wins (we then re-read and answer from the real state) or
     # loses to us — exactly one employer notification is ever sent.
@@ -545,7 +743,9 @@ def withdraw(app_id: int, user: User = Depends(get_current_user),
     return {"ok": True, "status": "withdrawn"}
 
 
-@router.patch("/{app_id}/cover-note")
+@router.patch("/{app_id}/cover-note",
+              dependencies=[Depends(rate_limit("cover-note", 60,
+                                               per_user=True))])
 def edit_cover_note(app_id: int, data: ApplicationCreate,
                     user: User = Depends(get_current_user),
                     db: Session = Depends(get_db)):
@@ -578,63 +778,60 @@ def auto_shortlist(job_id: int, user: User = Depends(require_role("employer")),
         raise HTTPException(404, "Job not found or unauthorized")
     _employer_pipeline_guard(db, j)
 
-    # Cap the load: shortlisting only needs the strongest applicants, and
-    # an unbounded .all() on a viral job would load every application.
-    apps = (
-        db.query(Application)
-        .filter(Application.job_id == job_id)
-        .order_by(Application.match_score.desc())
-        .limit(500)
-        .all()
-    )
-    if not apps:
+    total_apps = (db.query(func.count(Application.id))
+                  .filter(Application.job_id == job_id).scalar() or 0)
+    if not total_apps:
         db.rollback()
         raise HTTPException(400, "No applications to shortlist")
 
-    # Recompute fresh scores; rejected/hired are never resurrected or demoted.
-    # Scores are written with targeted UPDATEs (not ORM attribute writes) so
-    # a concurrent status change (e.g. reject) is never overwritten by our
-    # stale in-session copy.
+    # Consider ALL eligible (pending/shortlisted) applicants by LIVE
+    # score. The old top-500-by-stored-score load could miss a
+    # student whose profile improved after applying. Safety cap
+    # 5000 eligible rows; "considered"/"truncated" in the response
+    # say so honestly instead of silently sampling.
+    pairs = (db.query(Application, User)
+             .join(User, Application.student_id == User.id)
+             .filter(Application.job_id == job_id,
+                     Application.status.in_(("pending", "shortlisted")))
+             .order_by(Application.id.asc())
+             .limit(5001)
+             .all())
+    truncated = len(pairs) > 5000
+    pairs = pairs[:5000]
     eligible = []
-    for a in apps:
-        student = db.get(User, a.student_id)
-        if student is not None and getattr(student, "is_suspended", False):
-            continue  # M3: never shortlist a suspended student
-        score = match_score(student, j) if student else (a.match_score or 0.0)
-        db.execute(
-            update(Application).where(Application.id == a.id)
-            .values(match_score=score)
-        )
-        if a.status in ("pending", "shortlisted"):
-            eligible.append((a.id, a.student_id, a.status, score))
-    eligible.sort(key=lambda t: t[3], reverse=True)
+    for a, student in pairs:
+        if _hidden(student):
+            continue  # never shortlist a suspended/deactivated student
+        score = match_score(student, j)
+        # Refresh the stored copy with a targeted UPDATE (never an
+        # ORM write that could overwrite a concurrent status change).
+        db.execute(update(Application).where(Application.id == a.id)
+                   .values(match_score=score))
+        eligible.append((a.id, a.student_id, a.status, score))
+    eligible.sort(key=lambda t: (t[3], t[0]), reverse=True)
 
     top_ids = {t[0] for t in eligible[:10]}
     newly_shortlisted = []
     for app_id, student_id, status, _score in eligible:
         # Only promote pending -> shortlisted, conditionally: if the
-        # employer rejected this applicant in parallel, rowcount is 0 and
-        # the reject stands. Never demote shortlisted -> pending.
+        # employer rejected this applicant in parallel, rowcount is 0
+        # and the reject stands. Never demote shortlisted -> pending.
         if app_id in top_ids and status == "pending":
             claimed = db.execute(
                 update(Application)
-                .where(Application.id == app_id, Application.status == "pending")
-                .values(status="shortlisted")
-            )
+                .where(Application.id == app_id,
+                       Application.status == "pending")
+                .values(status="shortlisted"))
             if claimed.rowcount:
                 newly_shortlisted.append((app_id, student_id))
 
     shortlisted_students = []
     for app_id, student_id in newly_shortlisted:
         db.add(Notification(
-            user_id=student_id,
-            application_id=app_id,
-            type="status",
+            user_id=student_id, application_id=app_id, type="status",
             title="Application Update",
-            content=f"Your application for '{j.title}' is now SHORTLISTED.",
-        ))
-        stub = Application(id=app_id)
-        record_event(db, stub, "shortlisted", actor=user)
+            content=f"Your application for '{j.title}' is now SHORTLISTED."))
+        record_event(db, Application(id=app_id), "shortlisted", actor=user)
         student = db.get(User, student_id)
         if student is not None:
             shortlisted_students.append(student)
@@ -647,17 +844,167 @@ def auto_shortlist(job_id: int, user: User = Depends(require_role("employer")),
                         student.full_name or "", job_title,
                         "shortlisted", company))
     return {"ok": True, "shortlisted": len(newly_shortlisted),
+            "considered": len(eligible), "truncated": truncated,
             "message": f"Successfully shortlisted {len(newly_shortlisted)} new applicants."}
+
+
+class BulkStatusIn(BaseModel):
+    application_ids: List[int] = Field(min_length=1, max_length=100)
+    status: str = Field(max_length=30)  # shortlisted | rejected
+
+
+@router.post("/job/{job_id}/bulk-status",
+             dependencies=[Depends(rate_limit("bulk-status", 30,
+                                              per_user=True))])
+def bulk_status(job_id: int, data: BulkStatusIn,
+                user: User = Depends(require_role("employer")),
+                db: Session = Depends(get_db)):
+    """Bulk shortlist/reject for your own job. Each application is
+    transition-checked exactly like the single endpoint; withdrawn/
+    rejected/hired/already-there/suspended/deactivated/not-yours are
+    skipped with a reason, never silently changed. Timeline event +
+    notification (+ gated email) per changed application.
+    Returns {ok, status, updated: [ids], skipped: [{id, reason}]}."""
+    if data.status not in ("shortlisted", "rejected"):
+        raise HTTPException(422, "status must be shortlisted or rejected")
+    j = _lock_job(db, job_id)
+    if not j or j.employer_id != user.id:
+        db.rollback()
+        raise HTTPException(404, "Job not found or unauthorized")
+    _employer_pipeline_guard(db, j)
+    ids = list(dict.fromkeys(int(i) for i in data.application_ids))
+    apps = {a.id: a for a in db.query(Application).filter(
+        Application.id.in_(ids), Application.job_id == job_id).all()}
+    updated, skipped, notify_students = [], [], []
+    for app_id in ids:
+        a = apps.get(app_id)
+        if a is None:
+            skipped.append({"id": app_id, "reason": "not found for this job"})
+            continue
+        student = db.get(User, a.student_id)
+        if _hidden(student):
+            skipped.append({"id": app_id, "reason": "student unavailable"})
+            continue
+        if a.status == data.status:
+            skipped.append({"id": app_id, "reason": f"already {data.status}"})
+            continue
+        if data.status not in ALLOWED_TRANSITIONS.get(a.status, set()):
+            skipped.append({"id": app_id,
+                            "reason": f"cannot move {a.status} to {data.status}"})
+            continue
+        values = {"status": data.status}
+        if data.status == "rejected":
+            _clear_interview(values)
+        claimed = db.execute(
+            update(Application)
+            .where(Application.id == a.id, Application.status == a.status)
+            .values(**values))
+        if not claimed.rowcount:
+            skipped.append({"id": app_id, "reason": "changed just now"})
+            continue
+        updated.append(app_id)
+        db.add(Notification(
+            user_id=a.student_id, application_id=a.id, type="status",
+            title="Application Update",
+            content=(f"Your application for '{j.title}' is now "
+                     f"{data.status.upper()}.")))
+        record_event(db, Application(id=a.id), data.status, actor=user)
+        if student is not None:
+            notify_students.append(student)
+    job_title, company = j.title, user.company_name or ""
+    db.commit()
+    for student in notify_students:
+        _send_gated(student, "application_updates",
+                    f"Application update: {job_title}",
+                    application_status_email(
+                        student.full_name or "", job_title,
+                        data.status, company))
+    return {"ok": True, "status": data.status, "updated": updated,
+            "skipped": skipped}
+
+
+@router.get("/job/{job_id}/resumes.zip",
+            dependencies=[Depends(rate_limit("resumes-zip", 10,
+                                             per_user=True))])
+def bulk_resumes_zip(job_id: int,
+                     user: User = Depends(require_role("employer")),
+                     db: Session = Depends(get_db)):
+    """ZIP of your applicants' resumes (same guard as the single
+    resume endpoint: own approved job, no suspended/deactivated or
+    withdrawn applicants). Caps: 50 resumes, 50 MB total; failures
+    are listed in _errors.txt inside the ZIP, never silent."""
+    import re as _re
+    import zipfile
+    j = db.get(Job, job_id)
+    if not j or j.employer_id != user.id:
+        raise HTTPException(404, "Not found")
+    _employer_pipeline_guard(db, j)
+    pairs = (db.query(Application, User)
+             .join(User, Application.student_id == User.id)
+             .filter(Application.job_id == job_id,
+                     Application.status != "withdrawn",
+                     or_(User.is_suspended == False,  # noqa: E712
+                         User.is_suspended.is_(None)))
+             .order_by(Application.id.asc())
+             .all())
+    if hasattr(User, "is_deactivated"):
+        pairs = [(a, st) for a, st in pairs if not _hidden(st)]
+    targets = [(a.id, st.full_name or "applicant", st.resume_path)
+               for a, st in pairs if st.resume_path][:50]
+    truncated = sum(1 for _a, st in pairs if st.resume_path) > 50
+    if not targets:
+        raise HTTPException(404, "No applicant resumes available")
+    db.close()  # release session before network fetches
+    buf = io.BytesIO()
+    errors, total_bytes, added = [], 0, 0
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for app_id, name, path in targets:
+            try:
+                data, ext = fetch_resume_bytes(path)
+            except Exception:
+                data, ext = None, ".pdf"
+            if not data:
+                errors.append(f"application {app_id}: resume unavailable")
+                continue
+            if total_bytes + len(data) > 50 * 1024 * 1024:
+                errors.append(f"application {app_id}: skipped, 50 MB cap")
+                continue
+            safe = _re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._") or "applicant"
+            zf.writestr(f"{app_id}_{safe}_resume{ext}", data)
+            total_bytes += len(data)
+            added += 1
+        if truncated:
+            errors.append("Only the first 50 resumes were included.")
+        if errors:
+            zf.writestr("_errors.txt", "\n".join(errors))
+    if not added:
+        raise HTTPException(502, "Could not load any resumes right now")
+    return Response(
+        content=buf.getvalue(), media_type="application/zip",
+        headers={
+            "Content-Disposition":
+                f'attachment; filename="resumes-job-{job_id}.zip"',
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        })
 
 
 class InterviewIn(BaseModel):
     interview_at: datetime
     interview_note: Optional[str] = Field(default="", max_length=500)
+    # Room / address / meeting link. Stored in an
+    # interview_location column when one exists, else encoded as a
+    # "Location: ..." first line of interview_note.
+    interview_location: Optional[str] = Field(default="", max_length=500)
 
 
-def _interview_owner_app(db: Session, app_id: int, user: User):
+def _interview_owner_app(db: Session, app_id: int, user: User,
+                         guard: bool = True):
     """Employer-owner-only application lookup (404 for everyone else,
-    no existence oracle) + approved-job / non-suspended pipeline guard."""
+    no existence oracle). Locks job then application rows so a
+    parallel withdraw/reject/schedule serializes cleanly. guard=
+    False is for interview CANCEL cleanup, which must work even
+    when the job was admin-rejected or the student suspended."""
     a = db.get(Application, app_id)
     if not a:
         raise HTTPException(404, "Not found")
@@ -665,7 +1012,9 @@ def _interview_owner_app(db: Session, app_id: int, user: User):
     if not j or j.employer_id != user.id:
         db.rollback()
         raise HTTPException(404, "Not found")
-    _employer_pipeline_guard(db, j, student_id=a.student_id)
+    a = _lock_app(db, app_id)
+    if guard:
+        _employer_pipeline_guard(db, j, student_id=a.student_id)
     return a, j
 
 
@@ -688,8 +1037,9 @@ def schedule_interview(app_id: int, data: InterviewIn,
     if when > datetime.now(timezone.utc) + timedelta(days=366):
         raise HTTPException(400, "Interview time is too far in the future")
     note = (data.interview_note or "").strip()
-    if len(note) > 500:
-        raise HTTPException(400, "Interview note must be 500 characters or less")
+    location = (data.interview_location or "").strip()
+    if len(note) > 500 or len(location) > 500:
+        raise HTTPException(400, "Interview note/location must be 500 characters or less")
 
     a, j = _interview_owner_app(db, app_id, user)
     if a.status not in ("pending", "shortlisted"):
@@ -698,9 +1048,19 @@ def schedule_interview(app_id: int, data: InterviewIn,
             400, f"Cannot schedule an interview for a {a.status} application")
     rescheduled = getattr(a, "interview_at", None) is not None
     stored = when.astimezone(timezone.utc).replace(tzinfo=None)
-    # Conditional claim: a parallel withdraw/reject/hire wins, this 400s
-    # instead of resurrecting an interview on a closed application.
-    values = {"interview_at": stored, "interview_note": note}
+    # Atomic under the application row lock: concurrent schedules
+    # serialize, the latest wins, each request sends exactly one
+    # notification (scheduled, then rescheduled). The conditional
+    # claim also stops a withdraw/reject/hire resurrecting one.
+    stored_note = note
+    values = {"interview_at": stored}
+    if hasattr(Application, "interview_location"):
+        values["interview_location"] = location
+    elif location:
+        stored_note = f"{_LOCATION_PREFIX}{location}\n{note}".strip()
+    values["interview_note"] = stored_note[:500]
+    if hasattr(Application, "interview_response"):
+        values["interview_response"] = None
     claimed = db.execute(
         update(Application)
         .where(Application.id == a.id,
@@ -716,6 +1076,7 @@ def schedule_interview(app_id: int, data: InterviewIn,
     when_text = _fmt_pkt(stored)
     verb = "rescheduled" if rescheduled else "scheduled"
     content = (f"Your interview for '{j.title}' is {verb} for {when_text}."
+               + (f" Location: {location}." if location else "")
                + (f" Note: {note}" if note else ""))
     db.add(Notification(
         user_id=a.student_id, application_id=a.id, type="interview",
@@ -724,14 +1085,19 @@ def schedule_interview(app_id: int, data: InterviewIn,
     ))
     record_event(db, a,
                  "interview_rescheduled" if rescheduled else "interview_scheduled",
-                 actor=user, note=f"{when_text}" + (f" — {note}" if note else ""))
+                 actor=user,
+                 note=f"{when_text}"
+                      + (f" — {location}" if location else "")
+                      + (f" — {note}" if note else ""))
     student = db.get(User, a.student_id)
     job_title, company = j.title, user.company_name or ""
     db.commit()
     _send_gated(student, "interview",
                 f"Interview {verb}: {job_title}",
                 interview_email(getattr(student, "full_name", "") or "",
-                                job_title, when_text, note, company,
+                                job_title, when_text,
+                                (f"Location: {location}. {note}".strip()
+                                 if location else note), company,
                                 rescheduled=rescheduled))
     return {
         "ok": True,
@@ -740,6 +1106,8 @@ def schedule_interview(app_id: int, data: InterviewIn,
         "interview_at": when.astimezone(timezone.utc).isoformat(),
         "interview_at_pkt": when.astimezone(PKT).isoformat(),
         "interview_note": note,
+        "interview_location": location,
+        "interview_response": None,
         "rescheduled": rescheduled,
     }
 
@@ -751,17 +1119,26 @@ def cancel_interview(app_id: int,
                      db: Session = Depends(get_db)):
     """Cancel a scheduled interview (idempotent: no interview -> ok with
     cancelled=False, no notification/event)."""
-    a, j = _interview_owner_app(db, app_id, user)
+    # Cleanup must work even if the JOB was admin-rejected/edited to
+    # pending or the student is suspended: no pipeline guard here.
+    # (Scheduling/rescheduling stay fully guarded, and a terminal
+    # application with no interview is an idempotent no-op.)
+    a, j = _interview_owner_app(db, app_id, user, guard=False)
     previous = getattr(a, "interview_at", None)
     if previous is None:
         db.rollback()
         return {"ok": True, "application_id": a.id, "cancelled": False,
                 "interview_at": None, "interview_note": ""}
+    clear_values = _clear_interview({})
+    if hasattr(Application, "interview_location"):
+        clear_values["interview_location"] = ""
+    if hasattr(Application, "interview_response"):
+        clear_values["interview_response"] = None
     claimed = db.execute(
         update(Application)
         .where(Application.id == a.id,
                Application.interview_at.isnot(None))
-        .values(**_clear_interview({}))
+        .values(**clear_values)
     )
     if claimed.rowcount == 0:
         db.rollback()
@@ -785,6 +1162,109 @@ def cancel_interview(app_id: int,
                                 cancelled=True))
     return {"ok": True, "application_id": a.id, "cancelled": True,
             "interview_at": None, "interview_note": ""}
+
+
+class InterviewRespondIn(BaseModel):
+    # accepted | declined | reschedule_requested
+    # (accept/decline/reschedule aliases accepted).
+    # Both {"response": ...} and {"action": ...} are accepted.
+    response: str = Field(default="", max_length=40)
+    action: Optional[str] = Field(default=None, max_length=40)
+    note: Optional[str] = Field(default="", max_length=500)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _action_alias(cls, data):
+        if isinstance(data, dict) and not data.get("response") \
+                and data.get("action"):
+            data = {**data, "response": data["action"]}
+        return data
+
+
+@router.post("/{app_id}/interview/respond",
+             dependencies=[Depends(rate_limit("interview-respond", 60,
+                                              per_user=True))])
+def respond_interview(app_id: int, data: InterviewRespondIn,
+                      user: User = Depends(require_role("student")),
+                      db: Session = Depends(get_db)):
+    """Student accepts / declines / asks to reschedule an interview.
+    State is derived from timeline events (no column needed):
+    interview_accepted / interview_declined /
+    interview_reschedule_requested. Decline/reschedule-request KEEP
+    the interview time, marked by interview_response in payloads.
+    Employer gets an in-app notification + interview-gated email.
+    Repeating the same response is idempotent (no re-notify)."""
+    aliases = {"accept": "accepted", "accepted": "accepted",
+               "decline": "declined", "declined": "declined",
+               "reschedule": "reschedule_requested",
+               "reschedule_requested": "reschedule_requested",
+               "reschedule-requested": "reschedule_requested"}
+    response = aliases.get((data.response or "").strip().lower())
+    if not response:
+        raise HTTPException(
+            422, "response must be accepted, declined or "
+                 "reschedule_requested")
+    note = (data.note or "").strip()[:500]
+    a = db.get(Application, app_id)
+    if not a or a.student_id != user.id:
+        raise HTTPException(404, "Not found")
+    j = _lock_job(db, a.job_id)
+    a = _lock_app(db, app_id)
+    if not j:
+        db.rollback()
+        raise HTTPException(404, "Not found")
+    if getattr(a, "interview_at", None) is None:
+        db.rollback()
+        raise HTTPException(400, "No interview is scheduled for this application")
+    if a.status not in ("pending", "shortlisted"):
+        db.rollback()
+        raise HTTPException(
+            400, f"Cannot respond to an interview for a {a.status} application")
+    if not job_approved(j) or j.is_active is False:
+        db.rollback()
+        raise HTTPException(400, "This job is not live, so its interview is closed")
+    employer = _lock_user(db, j.employer_id)
+    if _hidden(employer):
+        db.rollback()
+        raise HTTPException(403, "This employer account is unavailable")
+    entries = _timeline_for(db, [a.id]).get(a.id, [])
+    current, current_note = _interview_response(entries)
+    if current == response and (current_note or "") == note:
+        db.rollback()
+        return {"ok": True, "application_id": a.id,
+                "interview_response": response,
+                "interview_response_note": note or None,
+                "duplicate": True}
+    event = {"accepted": "interview_accepted",
+             "declined": "interview_declined",
+             "reschedule_requested": "interview_reschedule_requested"}[response]
+    record_event(db, a, event, actor=user, note=note)
+    if hasattr(Application, "interview_response"):
+        db.execute(update(Application).where(Application.id == a.id)
+                   .values(interview_response=response))
+    when_text = _fmt_pkt(a.interview_at)
+    verb = {"accepted": "accepted",
+            "declined": "declined",
+            "reschedule_requested": "asked to reschedule"}[response]
+    db.add(Notification(
+        user_id=j.employer_id, application_id=a.id, type="interview",
+        title="Interview " + response.replace("_", " ").title(),
+        content=(f"{user.full_name} {verb} the interview for "
+                 f"'{j.title}' scheduled for {when_text}."
+                 + (f" Note: {note}" if note else ""))))
+    job_title, student_name = j.title, user.full_name
+    db.commit()
+    _send_gated(employer, "interview",
+                f"Interview {verb}: {job_title}",
+                interview_email(
+                    getattr(employer, "full_name", "") or "",
+                    job_title, when_text,
+                    f"{student_name} {verb} this interview."
+                    + (f" Note: {note}" if note else ""), ""))
+    return {"ok": True, "application_id": a.id,
+            "interview_response": response,
+            "interview_response_note": note or None,
+            "duplicate": False}
 
 
 @router.get("/{app_id}", response_model=ApplicationOut)
@@ -819,13 +1299,11 @@ def application_resume(
         raise HTTPException(404, "Not found")
     job = _lock_job(db, a.job_id)  # M2: approved rechecked under lock
     student = db.get(User, a.student_id)
-    student_suspended = bool(student is not None
-                             and getattr(student, "is_suspended", False))
     allowed = (
         user.role == "admin"
         or a.student_id == user.id
         or (user.role == "employer" and job_approved(job)
-            and job.employer_id == user.id and not student_suspended
+            and job.employer_id == user.id and not _hidden(student)
             and a.status != "withdrawn")
     )
     if not allowed:
@@ -872,12 +1350,13 @@ _csv_router = APIRouter(tags=["applications"])
 
 def _csv_safe(value) -> str:
     """Spreadsheet formula-injection guard: a cell whose first
-    meaningful character is = + - @ (or a leading tab/CR, which some
-    parsers strip before evaluating) is prefixed with a single quote
-    so Excel/Sheets show it as text instead of running it."""
+    meaningful character (after any whitespace/control padding,
+    including newlines some parsers strip) is one of = + - @ | %
+    is prefixed with a single quote so Excel/Sheets show it as text
+    instead of evaluating it (covers "\n=cmd", "|cmd", "%cmd")."""
     text = "" if value is None else str(value)
-    if text and (text[0] in "=+-@\t\r"
-                 or text.lstrip(" \t")[:1] in ("=", "+", "-", "@")):
+    stripped = text.lstrip(" \t\r\n\x0b\x0c")
+    if stripped[:1] in ("=", "+", "-", "@", "|", "%"):
         return "'" + text
     return text
 
@@ -889,29 +1368,38 @@ def export_applicants_csv(job_id: int,
                           user: User = Depends(require_role("employer")),
                           db: Session = Depends(get_db)):
     """Employer downloads their own job's applicants as CSV. Other
-    employers / missing jobs get 404 (no existence oracle); an
-    unapproved job gets the same pipeline guard as the applicants
-    list. Withdrawn applications are included (status column shows
-    it); suspended students are excluded, matching the applicants
-    list PII rule."""
+    employers / missing jobs get 404; an unapproved job gets the
+    pipeline guard. Withdrawn included (status column); suspended/
+    deactivated students excluded, matching the applicants list.
+    match_score is the live score (same source as the list). No
+    silent truncation: over 10000 applicants is an explicit 413."""
     j = db.get(Job, job_id)
     if not j or j.employer_id != user.id:
         raise HTTPException(404, "Not found")
     _employer_pipeline_guard(db, j)
-    rows = (
-        db.query(Application, User)
-        .join(User, Application.student_id == User.id)
-        .filter(Application.job_id == job_id,
-                (User.is_suspended == False) | (User.is_suspended.is_(None)))  # noqa: E712
-        .order_by(Application.match_score.desc(), Application.id.asc())
-        .limit(5000)
-        .all()
-    )
+    query = (db.query(Application, User)
+             .join(User, Application.student_id == User.id)
+             .filter(Application.job_id == job_id,
+                     or_(User.is_suspended == False,  # noqa: E712
+                         User.is_suspended.is_(None))))
+    if hasattr(User, "is_deactivated"):
+        query = query.filter(or_(User.is_deactivated == False,  # noqa: E712
+                                 User.is_deactivated.is_(None)))
+    total = query.with_entities(func.count(Application.id)).scalar() or 0
+    if total > 10000:
+        raise HTTPException(
+            413, f"This job has {total} applicants; CSV export is "
+                 f"capped at 10000. Use the applicants list filters "
+                 f"to work through them in parts.")
+    pairs = query.all()
+    scored = sorted(((match_score(student, j), a, student)
+                     for a, student in pairs),
+                    key=lambda t: (t[0], t[1].id), reverse=True)
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(["name", "email", "phone", "city", "status",
                      "match_score", "applied_at", "cover_note"])
-    for a, student in rows:
+    for score, a, student in scored:
         applied = a.created_at
         if isinstance(applied, datetime):
             if applied.tzinfo is None:
@@ -925,11 +1413,10 @@ def export_applicants_csv(job_id: int,
             _csv_safe(student.phone),
             _csv_safe(student.city),
             _csv_safe(a.status),
-            _csv_safe(f"{(a.match_score or 0):.2f}"),
+            _csv_safe(f"{score:.2f}"),
             _csv_safe(applied_text),
             _csv_safe(a.cover_note),
         ])
-    # BOM so Excel opens UTF-8 names correctly.
     body = ("\ufeff" + buf.getvalue()).encode("utf-8")
     return Response(
         content=body,
@@ -939,6 +1426,7 @@ def export_applicants_csv(job_id: int,
                 f'attachment; filename="applicants-job-{job_id}.csv"',
             "Cache-Control": "private, no-store",
             "X-Content-Type-Options": "nosniff",
+            "X-Total-Count": str(total),
         },
     )
 

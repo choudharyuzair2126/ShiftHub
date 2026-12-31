@@ -30,7 +30,11 @@ export class Router {
     if (!handler) {
       handler = () => {
         const u = session.user;
-        const ctas = u?.role === "admin"
+        const ctas = u?.is_suspended
+          ? `<a href="#/suspended" class="btn btn--primary mt-4">Go to account status</a>`
+          : u?.is_deactivated
+            ? `<a href="#/deactivated" class="btn btn--primary mt-4">Reactivate account</a>`
+            : u?.role === "admin"
           ? `<a href="#/admin" class="btn btn--primary mt-4">Open Admin Panel</a>`
           : u
             ? `<a href="#/dashboard" class="btn btn--primary mt-4">Go to Dashboard</a> <a href="#/jobs" class="btn btn--ghost mt-4">Browse jobs</a>`

@@ -100,18 +100,29 @@ def compress_avatar(data: bytes) -> bytes:
     raise InvalidAvatar("Could not compress this image enough — try another")
 
 
+class AvatarStorageError(RuntimeError):
+    """Configured storage failed; caller must surface an upload error
+    instead of silently keeping an ephemeral local copy."""
+
+
 def store_avatar(jpeg_bytes: bytes, user_id: int) -> str:
     """Store compressed avatar bytes; returns the prefixed DB value.
-    Cloudinary private when configured, local private dir otherwise
-    (also the fallback if the Cloudinary upload itself fails, so an
-    avatar upload never hard-fails on a storage hiccup)."""
+
+    Cloudinary private when configured; local private dir ONLY when
+    Cloudinary is not configured at all (local dev). If Cloudinary IS
+    configured but the upload fails, raise: silently writing to local
+    disk in production (Render's filesystem is ephemeral) would show
+    the user a success, then lose the avatar on the next redeploy and
+    serve 404s from a DB row pointing at a vanished file."""
     if _cloud.cloudinary_enabled():
         try:
             public_id = _cloud.upload_avatar(jpeg_bytes, user_id)
             return f"cloudinary:{public_id}"
         except Exception as e:
-            print(f"⚠️  Avatar Cloudinary upload failed for user {user_id}: "
-                  f"{type(e).__name__}: {e} — using local private storage")
+            print(f"🚨 Avatar Cloudinary upload failed for user {user_id}: "
+                  f"{type(e).__name__}: {e}")
+            raise AvatarStorageError(
+                "Avatar upload failed — please try again") from e
     name = f"user_{user_id}_{uuid.uuid4().hex}.jpg"
     os.makedirs(LOCAL_AVATAR_DIR, exist_ok=True)
     path = os.path.join(LOCAL_AVATAR_DIR, name)
@@ -146,8 +157,18 @@ def fetch_avatar(stored: str):
         path = _local_path(stored)
     if not os.path.isfile(path):
         return None
+    # Never serve a truncated prefix with a 200: an oversized/corrupt
+    # local file is an error the caller turns into 502, not a broken
+    # half-JPEG. Stored avatars are <=100 KB; 1 MB matches the
+    # Cloudinary fetch cap for legacy files.
+    max_bytes = 1024 * 1024
+    if os.path.getsize(path) > max_bytes:
+        raise ValueError("Avatar file is too large")
     with open(path, "rb") as f:
-        return f.read(MAX_AVATAR_BYTES * 4 + 1)
+        data = f.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError("Avatar file is too large")
+    return data
 
 
 def delete_avatar(stored: str) -> None:
@@ -168,5 +189,5 @@ def delete_avatar(stored: str) -> None:
             path = _local_path(stored)
             if os.path.exists(path):
                 os.remove(path)
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"⚠️  Avatar storage delete failed: {type(e).__name__}: {e}")

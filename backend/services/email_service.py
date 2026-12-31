@@ -28,6 +28,17 @@ settings = get_settings()
 BREVO_API_URL = "https://api.brevo.com/v3/smtp/email"
 
 
+def clean_header_value(value: str, max_length: int = 200) -> str:
+    """Strip CR/LF and other control characters from anything that can
+    land in an email header (display name, subject). A stored name like
+    "Ali\r\nBcc: victim@x" must never become header injection via the
+    SMTP path or a malformed Brevo payload."""
+    cleaned = "".join(
+        ch if (ch >= " " and ch != "\x7f") else " "
+        for ch in str(value or ""))
+    return " ".join(cleaned.split())[:max_length].strip()
+
+
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
@@ -69,6 +80,10 @@ def send_email(to: str, subject: str, html: str, to_name: str = "") -> bool:
     """Queue the email on a bounded pool (max 4 threads, max 100 queued)
     so requests never block on Brevo/SMTP latency. Excess mail is dropped
     (logged) rather than queued forever."""
+    # Sanitize header-bound values once, for every caller/transport.
+    to = clean_header_value(to, 254)
+    to_name = clean_header_value(to_name, 120)
+    subject = clean_header_value(subject, 200)
     if not _email_slots.acquire(blocking=False):
         print(f"⚠️  Email queue full; dropping email to <{to}> Subject: {subject}")
         return False
@@ -95,7 +110,7 @@ def send_email(to: str, subject: str, html: str, to_name: str = "") -> bool:
 def _send_via_brevo_api(to: str, to_name: str, subject: str, html: str) -> bool:
     payload = {
         "sender": {
-            "name": settings.BREVO_SENDER_NAME,
+            "name": clean_header_value(settings.BREVO_SENDER_NAME, 120),
             "email": settings.BREVO_SENDER_EMAIL,
         },
         "to": [
@@ -132,7 +147,9 @@ def _send_via_brevo_api(to: str, to_name: str, subject: str, html: str) -> bool:
 def _send_via_smtp(to: str, to_name: str, subject: str, html: str) -> bool:
     msg = MIMEMultipart("alternative")
     msg["Subject"] = subject
-    msg["From"] = formataddr((settings.SMTP_FROM_NAME, settings.SMTP_FROM_EMAIL))
+    msg["From"] = formataddr(
+        (clean_header_value(settings.SMTP_FROM_NAME, 120),
+         settings.SMTP_FROM_EMAIL))
     msg["To"] = formataddr((to_name or to, to))
     msg.attach(MIMEText(html, "html", "utf-8"))
 
@@ -252,8 +269,12 @@ def account_deleted_email(name: str, by_admin: bool = False,
         safe_reason = _html.escape(reason.strip()).replace("\n", "<br>")
         paragraphs.append(f"<strong>Reason:</strong> {safe_reason}")
     paragraphs += [
-        "Your profile, jobs, applications, messages and saved jobs "
-        "have been removed. This cannot be undone.",
+        "Your profile, jobs, applications, messages, saved jobs, "
+        "resume, profile picture and verification files have been "
+        "removed. This cannot be undone.",
+        "For safety and support records, messages you sent through "
+        "the Contact form and admin audit records are retained, "
+        "detached from your deleted account.",
         "If you did not expect this, please contact the ShiftHub team "
         "through the Contact form on the website.",
     ]
@@ -359,7 +380,21 @@ def email_pref(user, key: str) -> bool:
     if not isinstance(prefs, dict):
         return True
     value = prefs.get(key, True)
-    return value is not False
+    # Agree with schemas.normalize_email_prefs on stored representations:
+    # only an explicit off value turns a category off. In particular the
+    # string "false" (legacy/JSON-string rows) means OFF, not truthy.
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in ("false", "no", "off", "0"):
+            return False
+        if lowered in ("true", "yes", "on", "1"):
+            return True
+        return True
+    if isinstance(value, (int, float)):
+        return value != 0
+    return True
 
 
 def normalized_email_prefs(user) -> dict:
@@ -443,3 +478,74 @@ def interview_email(name: str, job_title: str, when_text: str,
         paragraphs.append(f"<strong>Note from the employer:</strong> {safe_note}")
     paragraphs.append("Log in to ShiftHub to see the details.")
     return _account_notice(name, heading, paragraphs)
+
+
+def verification_decision_email(name: str, approved: bool,
+                                organization: str = "",
+                                reason: str = "") -> str:
+    """Essential mail (never gated by email prefs): admin approved or
+    rejected a verification request. Reason/org are untrusted text."""
+    org = (f" for <strong>{_html.escape(organization.strip())}</strong>"
+           if (organization or "").strip() else "")
+    if approved:
+        return _account_notice(name, "Verification approved ✓", [
+            f"Your verification{org} has been approved. You now have a "
+            "verified badge on ShiftHub.",
+        ])
+    safe_reason = _html.escape((reason or "").strip()).replace("\n", "<br>")
+    paragraphs = [f"Your verification request{org} was not approved."]
+    if safe_reason:
+        paragraphs.append(f"<strong>Reason:</strong> {safe_reason}")
+    paragraphs.append(
+        "You can submit again with clearer photos/documents from your "
+        "ShiftHub account.")
+    return _account_notice(name, "Verification not approved", paragraphs)
+
+
+def job_decision_email(name: str, job_title: str, approved: bool,
+                       reason: str = "", live_note: str = "") -> str:
+    """Employer job approve/reject notice. Gated by the
+    application_updates pref at the call site (send_gated_email)."""
+    safe_job = _html.escape(job_title or "")
+    if approved:
+        paragraphs = [
+            f"Your job <strong>{safe_job}</strong> was approved."]
+        if (live_note or "").strip():
+            paragraphs.append(_html.escape(live_note.strip()))
+        heading = ("Job published"
+                   if (live_note or "").strip().startswith("It is now live")
+                   else "Job approved")
+        return _account_notice(name, heading, paragraphs)
+    paragraphs = [
+        f"Your job <strong>{safe_job}</strong> was not approved."]
+    if (reason or "").strip():
+        safe_reason = _html.escape(reason.strip()).replace("\n", "<br>")
+        paragraphs.append(f"<strong>Reason:</strong> {safe_reason}")
+    paragraphs.append(
+        "You can edit the job and it will be reviewed again.")
+    return _account_notice(name, "Job not approved", paragraphs)
+
+
+def announcement_email(name: str, title: str, message: str) -> str:
+    """Admin broadcast. Gated by the announcements pref at the call
+    site. Title/message are admin-written: escape both."""
+    safe_title = _html.escape(clean_header_value(title, 120))
+    safe_message = _html.escape((message or "").strip()).replace(
+        "\n", "<br>")
+    return _account_notice(name, safe_title or "ShiftHub announcement",
+                           [safe_message])
+
+
+def admin_invite_email(name: str, link: str) -> str:
+    """Set-password link for a newly created admin account (reset-token
+    based, 24h expiry set by the caller)."""
+    return _account_notice(name, "Your ShiftHub admin account", [
+        "An admin account has been created for you on ShiftHub.",
+        "Set your password using this link (it expires in "
+        "<strong>24 hours</strong> and can be used once):<br>"
+        f'<a href="{_html.escape(link, quote=True)}" '
+        f'style="color:#4f46e5;word-break:break-all">'
+        f"{_html.escape(link)}</a>",
+        "If you did not expect this, ignore this email and contact "
+        "the ShiftHub team.",
+    ])

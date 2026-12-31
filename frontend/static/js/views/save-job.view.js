@@ -1,4 +1,4 @@
-import { session } from "../core/store.js";
+import { session, captureSession, isSessionCurrent } from "../core/store.js";
 import { toast } from "../core/toast.js";
 import { jobsVM } from "../viewmodels/jobs.vm.js";
 
@@ -16,6 +16,10 @@ import { jobsVM } from "../viewmodels/jobs.vm.js";
 // double-clicks (on any copy of the button) a no-op.
 
 const inFlight = new Set();
+// A toggle in flight during logout/user-switch must not block (or
+// paint into) the next session.
+window.addEventListener("sh-session-changed", () => inFlight.clear());
+window.addEventListener("sh-session-expired", () => inFlight.clear());
 
 function escape(s) {
   return String(s ?? "").replace(/[&<>"']/g, c => ({
@@ -60,11 +64,13 @@ export function bindSaveJobButtons(root = document) {
       }
       if (session.user.role !== "student") return; // button hidden for them anyway
       const wasSaved = btn.dataset.saved === "1";
+      const cap = captureSession();
       inFlight.add(jobId);
       paintButtons(jobId, !wasSaved); // optimistic
       try {
         const res = wasSaved ? await jobsVM.unsave(jobId)
                              : await jobsVM.save(jobId);
+        if (!isSessionCurrent(cap)) return; // session changed: no paint/toast
         const isSaved = !!res.is_saved;
         paintButtons(jobId, isSaved); // server truth wins
         document.querySelectorAll("[data-saved-count]").forEach(el => {
@@ -75,6 +81,7 @@ export function bindSaveJobButtons(root = document) {
         }));
         toast.success(isSaved ? "Job saved." : "Removed from saved jobs.");
       } catch (err) {
+        if (!isSessionCurrent(cap)) return;
         paintButtons(jobId, wasSaved); // rollback
         toast.error(err.message || "Could not update saved jobs.");
       } finally {

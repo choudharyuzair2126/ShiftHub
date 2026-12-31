@@ -150,7 +150,7 @@ tr:last-child td { border-bottom: none; }
   box-shadow: var(--shadow-lg);
   animation: slideIn .25s ease;
   font-size: .88rem; color: var(--c-text);
-  pointer-events: auto;
+  pointer-events: none; /* toasts never block clicks underneath */
 }
 .toast--success { border-left-color: var(--c-success); }
 .toast--error   { border-left-color: var(--c-danger); }

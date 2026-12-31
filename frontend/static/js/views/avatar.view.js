@@ -1,4 +1,5 @@
 import { API_BASE } from "../core/api.js";
+import { initialsOfName } from "../core/format.js";
 
 // Shared avatar rendering + upload compression.
 //
@@ -36,11 +37,7 @@ function displayName(u) {
   ).trim();
 }
 
-function initialsOf(name) {
-  const parts = name.split(/\s+/).filter(Boolean);
-  if (!parts.length) return "?";
-  return parts.slice(0, 2).map(p => p[0]).join("").toUpperCase();
-}
+function initialsOf(name) { return initialsOfName(name); }
 
 export function avatarHtml(user, { size = 40, version } = {}) {
   const u = user || {};
@@ -56,7 +53,7 @@ export function avatarHtml(user, { size = 40, version } = {}) {
          style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:50%"
          onerror="this.remove()" />`
     : "";
-  return `<span class="avatar" role="img" aria-label="${escape(name || "Avatar")}"
+  return `<span class="avatar" data-avatar-user="${escape(id ?? "")}" role="img" aria-label="${escape(name || "Avatar")}"
     title="${escape(name)}"
     style="position:relative;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;width:${px}px;height:${px}px;border-radius:50%;background:var(--grad-brand);color:#fff;font-family:var(--font-display);font-weight:700;font-size:${fontSize}px;overflow:hidden;vertical-align:middle">${escape(initialsOf(name))}${img}</span>`;
 }
@@ -86,6 +83,8 @@ export async function compressAvatar(file) {
       { maxSide: 384, quality: 0.45 },
       { maxSide: 320, quality: 0.4 },
       { maxSide: 256, quality: 0.35 },
+      { maxSide: 192, quality: 0.3 },
+      { maxSide: 128, quality: 0.25 },
     ];
     let best = null;
     for (const a of attempts) {
@@ -95,6 +94,9 @@ export async function compressAvatar(file) {
       if (blob.size <= AVATAR_TARGET_BYTES) break;
     }
     if (!best) throw new Error("Could not process that image \u2014 please try another.");
+    if (best.size > AVATAR_TARGET_BYTES) {
+      throw new Error("That photo could not be compressed under 100 KB — please choose a simpler/smaller image.");
+    }
     const name = (file.name || "avatar").replace(/\.[^.]+$/, "") + ".jpg";
     return new File([best], name, { type: "image/jpeg", lastModified: Date.now() });
   } finally {
@@ -131,4 +133,19 @@ function drawToBlob(bitmap, maxSide, quality) {
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   return new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+}
+
+// Refresh every avatar disc for this user already in the DOM (nav,
+// dashboard cards, modal preview) after upload/delete, cache-busting
+// the image URL so a replaced photo shows immediately everywhere.
+export function refreshAvatarsForUser(user) {
+  if (!user || user.id == null) return;
+  document.querySelectorAll(`[data-avatar-user="${CSS.escape(String(user.id))}"]`)
+    .forEach(el => {
+      const px = parseInt(el.style.width, 10) || 40;
+      const fresh = avatarHtml(user, { size: px, version: Date.now() });
+      const tmp = document.createElement("span");
+      tmp.innerHTML = fresh;
+      if (tmp.firstElementChild) el.replaceWith(tmp.firstElementChild);
+    });
 }

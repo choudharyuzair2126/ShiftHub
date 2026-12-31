@@ -84,33 +84,101 @@ def resume_signed_url(stored: str, expires_in: int = 3600) -> str:
     return url
 
 
-def delete_resume(public_id: str) -> None:
+def _delete_legacy_local_resume(stored: str) -> bool:
+    """Delete a legacy local resume file (uploads/resumes/<name>) by
+    basename only. Returns True if a file was removed (or none existed
+    at that exact legacy path)."""
+    name = os.path.basename(urllib.parse.urlparse(stored).path)
+    if not name or name in (".", ".."):
+        return False
+    path = os.path.join(_LEGACY_LOCAL_DIR, name)
+    try:
+        if os.path.isfile(path):
+            os.remove(path)
+        return True
+    except OSError as e:
+        print(f"🚨 Legacy local resume delete failed ({name}): {e}")
+        return False
+
+
+def _destroy_variants(pid: str, resource_type: str, delivery: str) -> bool:
+    """Destroy a Cloudinary asset, trying the delivery-type and
+    extension variants legacy uploads may exist under. True only when
+    Cloudinary confirms 'ok' (or 'not found' — already gone)."""
+    deliveries = [delivery] + [d for d in ("authenticated", "upload")
+                               if d != delivery]
+    pids = [pid]
+    if "." in pid.rsplit("/", 1)[-1]:
+        pids.append(pid.rsplit(".", 1)[0])
+    elif resource_type == "raw":
+        pids += [pid + ext for ext in (".pdf", ".docx")]
+    last = None
+    for d in deliveries:
+        for candidate in pids:
+            try:
+                result = cloudinary.uploader.destroy(
+                    candidate, resource_type=resource_type, type=d,
+                    invalidate=True)
+            except Exception as e:  # keep trying variants
+                last = e
+                continue
+            outcome = (result or {}).get("result")
+            if outcome == "ok":
+                return True
+            if outcome == "not found":
+                last = None
+                continue
+            last = RuntimeError(f"destroy returned {outcome!r}")
+    if last is not None:
+        print(f"🚨 Cloudinary resume delete not confirmed for {pid}: {last}")
+        return False
+    return True  # every variant already gone
+
+
+def delete_resume(public_id: str) -> bool:
     """Delete a resume asset, including legacy public URLs (parse the
     public_id/resource_type/delivery type out of the URL) so an old public
-    link actually dies when the student re-uploads."""
-    if not _enabled() or not public_id:
-        return
+    link actually dies when the student re-uploads, and legacy local
+    files even when Cloudinary is disabled. Returns True when the file
+    is confirmed gone; logs loudly when it cannot be (e.g. a Cloudinary
+    asset while Cloudinary credentials are missing)."""
+    if not public_id:
+        return True
+    stored = public_id.strip()
+    if stored.startswith("cloudinary:"):
+        stored = stored[len("cloudinary:"):]
+    if stored.startswith("local:"):
+        return _delete_legacy_local_resume(stored[len("local:"):])
+    # Legacy local paths delete without Cloudinary credentials.
+    if stored.startswith(("/uploads/", "uploads/")) or (
+            stored.startswith("/") and "/resumes/" in stored):
+        return _delete_legacy_local_resume(stored)
+    if not _enabled():
+        # A bare filename may still be a legacy local file.
+        if "/" not in stored and "://" not in stored:
+            if _delete_legacy_local_resume(stored):
+                return True
+        print("🚨 Cannot delete stored resume: Cloudinary is not "
+              "configured, so the remote file may still exist. "
+              "Configure Cloudinary and delete it manually.")
+        return False
     try:
-        if public_id.startswith(("http://", "https://")):
-            parsed = _parse_cloudinary_url(public_id)
+        if stored.startswith(("http://", "https://")):
+            parsed = _parse_cloudinary_url(stored)
             if not parsed:
-                return
+                # Non-Cloudinary URL: nothing we can delete remotely;
+                # a local-looking path still gets the local attempt.
+                if "/resumes/" in stored:
+                    return _delete_legacy_local_resume(stored)
+                print(f"🚨 Cannot parse legacy resume URL for deletion: "
+                      f"{stored[:120]}")
+                return False
             pid, resource_type, delivery = parsed
-            cloudinary.uploader.destroy(
-                pid, resource_type=resource_type, type=delivery, invalidate=True
-            )
-            # Raw assets sometimes need the extension kept/removed both ways.
-            if resource_type == "raw" and "." in pid.rsplit("/", 1)[-1]:
-                cloudinary.uploader.destroy(
-                    pid.rsplit(".", 1)[0], resource_type=resource_type,
-                    type=delivery, invalidate=True,
-                )
-            return
-        cloudinary.uploader.destroy(
-            public_id, resource_type="raw", type="authenticated", invalidate=True
-        )
-    except Exception:
-        pass
+            return _destroy_variants(pid, resource_type, delivery)
+        return _destroy_variants(stored, "raw", "authenticated")
+    except Exception as e:
+        print(f"🚨 Resume delete failed: {type(e).__name__}: {e}")
+        return False
 
 
 def _parse_cloudinary_url(url: str):
@@ -292,7 +360,11 @@ def fetch_avatar_bytes(public_id: str, max_bytes: int = 1024 * 1024):
 
 def delete_avatar(public_id: str) -> None:
     """Best-effort removal of an authenticated avatar asset."""
-    if not _enabled() or not public_id:
+    if not public_id:
+        return
+    if not _enabled():
+        print("🚨 Cannot delete Cloudinary avatar: Cloudinary is not "
+              "configured, so the remote file may still exist.")
         return
     try:
         cloudinary.uploader.destroy(

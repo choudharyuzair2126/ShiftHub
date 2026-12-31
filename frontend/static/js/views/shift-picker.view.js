@@ -168,23 +168,19 @@ export function parseShift(value) {
   }
   const single = _parseSingle(text);
   if (single) {
-    if (_hasUnrepresentableWords(text, single.match)) {
-      return { ...base, mode: "custom", custom: text };
-    }
-    const inferred = periodForMinutes(single.start);
-    return { ...base, mode: "picker", weekend,
-             period: explicitPeriod || inferred,
-             periodOverridden: !!explicitPeriod && explicitPeriod !== inferred,
-             start: minutesToTime(single.start) };
+    // Single-time legacy ("5 PM", "Evening 5 PM"): the picker needs a
+    // range, so preserve the original as Custom — editing any other
+    // field can then save unchanged instead of being blocked.
+    return { ...base, mode: "custom", custom: text };
   }
   if (explicitPeriod && !_hasUnrepresentableWords(text, null)) {
-    // "Evening" / "Night shift" / "Weekend Evening": period preset,
-    // employer adds the times (validation asks for them).
-    return { ...base, mode: "picker", period: explicitPeriod, weekend,
-             periodOverridden: true };
+    // Period-only legacy ("Evening" / "Night shift" / "Weekend
+    // Evening"): preserve as Custom for the same reason. Choosing a
+    // shift type in the picker replaces it with picked times.
+    return { ...base, mode: "custom", custom: text };
   }
   if (weekend && !_hasUnrepresentableWords(text, null)) {
-    return { ...base, mode: "picker", weekend: true };
+    return { ...base, mode: "custom", custom: text };
   }
   return { ...base, mode: "custom", custom: text };
 }

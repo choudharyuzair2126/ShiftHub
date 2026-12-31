@@ -157,9 +157,14 @@ def delete_file(provider: str, storage_key: str, resource_type: str = "image") -
                     storage_key, resource_type=resource_type or "image",
                     type="authenticated", invalidate=True,
                 )
+            elif storage_key:
+                print("🚨 Cannot delete Cloudinary verification file: "
+                      "Cloudinary is not configured, so the remote file "
+                      "may still exist.")
         else:
             path = local_path(storage_key)
             if os.path.exists(path):
                 os.remove(path)
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"⚠️  Verification file delete failed: "
+              f"{type(e).__name__}: {e}")

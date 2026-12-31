@@ -11,6 +11,7 @@ import { jobCardHTML, bindShareJobButtons } from "./jobs.view.js";
 
 function notFoundCTAs() {
   const u = session.user;
+  if (u?.is_suspended) return `<a href="#/suspended" class="btn btn--primary mt-4">Go to account status</a>`;
   if (u?.role === "admin") return `<a href="#/admin" class="btn btn--primary mt-4">Open Admin Panel</a>`;
   if (u) return `<a href="#/jobs" class="btn btn--primary mt-4">Browse jobs</a> <a href="#/dashboard" class="btn btn--ghost mt-4">Go to Dashboard</a>`;
   return `<a href="#/jobs" class="btn btn--primary mt-4">Browse jobs</a> <a href="#/" class="btn btn--ghost mt-4">Go home</a>`;
@@ -24,7 +25,7 @@ function memberSinceLabel(value) {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value || ""));
   if (!m) return "";
   const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-  if (Number.isNaN(d.getTime())) return "";
+  if (Number.isNaN(d.getTime()) || d.getMonth() !== Number(m[2]) - 1) return "";
   return d.toLocaleDateString("en-GB", { month: "short", year: "numeric" }); // "Jan 2025"
 }
 
@@ -83,7 +84,7 @@ export async function employerProfileView(ctx) {
       <h2 class="mt-6">Jobs from ${escape(name)}</h2>
       ${jobs.length
         ? `<div class="grid grid--3 mt-4">${jobs.map(jobCardHTML).join("")}</div>`
-        : `<div class="empty mt-4"><div class="empty__icon">📭</div><h3>No jobs listed right now</h3><p>Check back later, or browse other jobs.</p><a href="#/jobs" class="btn btn--primary mt-4">Browse jobs</a></div>`}
+        : `<div class="empty mt-4"><div class="empty__icon">📭</div><h3>No jobs listed right now</h3><p>Check back later${isAdmin ? "." : ", or browse other jobs."}</p>${isAdmin ? `<a href="#/admin" class="btn btn--primary mt-4">Open Admin Panel</a>` : `<a href="#/jobs" class="btn btn--primary mt-4">Browse jobs</a>`}</div>`}
     </div>
   </section>`;
 }

@@ -70,6 +70,10 @@ class User(Base):
     is_suspended = Column(Boolean, default=False)
     suspension_reason = Column(Text, default="")
     suspended_at = Column(DateTime, nullable=True)
+    # Self-chosen pause (distinct from admin suspension): jobs/profile
+    # hidden, applications paused, login returns is_deactivated=true
+    # with a limited token until POST /api/auth/reactivate.
+    is_deactivated = Column(Boolean, default=False)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     jobs = relationship("Job", back_populates="employer", cascade="all,delete")
@@ -108,6 +112,8 @@ class Job(Base):
     # Application deadline (date, Asia/Karachi end-of-day). NULL =
     # no deadline (legacy jobs never expire).
     deadline = Column(Date, nullable=True)
+    # Detail-page views by non-owner/non-admin viewers.
+    views_count = Column(Integer, default=0)
     client_request_id = Column(String(64), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
@@ -141,6 +147,10 @@ class Application(Base):
     # Interview scheduling (set by the employer; NULL = none scheduled).
     interview_at = Column(DateTime, nullable=True)
     interview_note = Column(String(500), nullable=True)
+    interview_location = Column(String(500), default="")
+    # accepted / declined / reschedule_requested; NULL = no answer yet.
+    # Mirrors the latest interview_* timeline event.
+    interview_response = Column(String(30), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     job = relationship("Job", back_populates="applications")
@@ -189,6 +199,8 @@ class Message(Base):
     sender_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     content = Column(Text, nullable=False)
     is_read = Column(Boolean, default=False)
+    # Soft-delete flag (content also becomes "Message deleted").
+    is_deleted = Column(Boolean, default=False)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     application = relationship("Application", back_populates="messages")
@@ -326,6 +338,12 @@ class ContactMessage(Base):
     message = Column(Text, nullable=False)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     is_read = Column(Boolean, default=False)
+    # Impersonation flag SNAPSHOT at submission time (claimed email did
+    # not belong to the sender then). NULL = legacy row predating the
+    # snapshot; admin list falls back to computing it live only then.
+    # Never recomputed for snapshot rows: a later legitimate email
+    # change must not retroactively flag an honest message.
+    email_mismatch = Column(Boolean, nullable=True)
     # Latest admin reply (emailed to `email`); re-replying overwrites.
     reply_text = Column(Text, default="")
     replied_at = Column(DateTime, nullable=True)
@@ -334,3 +352,54 @@ class ContactMessage(Base):
 
     user = relationship("User", foreign_keys=[user_id])
     replier = relationship("User", foreign_keys=[replied_by])
+
+
+class BlockedUser(Base):
+    """One user blocking another. Enforcement (messages/applications)
+    lives in those routers via is_blocked()/blocked_pair_exists()."""
+    __tablename__ = "blocked_users"
+    __table_args__ = (
+        UniqueConstraint("blocker_id", "blocked_id",
+                         name="uq_blocked_users_pair"),
+        Index("ix_blocked_users_blocker_id", "blocker_id"),
+        Index("ix_blocked_users_blocked_id", "blocked_id"),
+    )
+    id = Column(Integer, primary_key=True)
+    blocker_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    blocked_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    blocker = relationship("User", foreign_keys=[blocker_id])
+    blocked = relationship("User", foreign_keys=[blocked_id])
+
+
+def is_blocked(db, blocker_id, blocked_id) -> bool:
+    """True if blocker_id has blocked blocked_id (one direction)."""
+    if not blocker_id or not blocked_id or blocker_id == blocked_id:
+        return False
+    return db.query(BlockedUser.id).filter(
+        BlockedUser.blocker_id == blocker_id,
+        BlockedUser.blocked_id == blocked_id).first() is not None
+
+
+def blocked_pair_exists(db, user_a_id, user_b_id) -> bool:
+    """True if either user has blocked the other — the check message /
+    application creation should use before letting them interact."""
+    if not user_a_id or not user_b_id or user_a_id == user_b_id:
+        return False
+    return db.query(BlockedUser.id).filter(
+        ((BlockedUser.blocker_id == user_a_id)
+         & (BlockedUser.blocked_id == user_b_id))
+        | ((BlockedUser.blocker_id == user_b_id)
+           & (BlockedUser.blocked_id == user_a_id))).first() is not None
+
+
+def not_deactivated_condition():
+    """SQLAlchemy condition for publicly-visible employers/users:
+    jobs and public profiles must exclude deactivated accounts
+    (legacy NULL counts as active). Usage in other routers:
+        .filter(not_deactivated_condition())  # on a User join
+    """
+    from sqlalchemy import or_
+    return or_(User.is_deactivated == False,  # noqa: E712
+               User.is_deactivated.is_(None))

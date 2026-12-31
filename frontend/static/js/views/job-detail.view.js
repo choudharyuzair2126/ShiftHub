@@ -7,11 +7,13 @@ import { toast } from "../core/toast.js";
 import { currentModalEl, isModalCurrent, currentPath } from "../core/modal.js";
 import { saveJobButtonHTML, bindSaveJobButtons } from "./save-job.view.js";
 import { avatarHtml } from "./avatar.view.js";
+import { scorePercent } from "../core/format.js";
 import { jobCardHTML, deadlineHtml, isJobExpired, formatDeadline,
          shareJobButtonHTML, bindShareJobButtons, employerLinkHTML } from "./jobs.view.js";
 
 function notFoundCTAs() {
   const u = session.user;
+  if (u?.is_suspended) return `<a href="#/suspended" class="btn btn--primary mt-4">Go to account status</a>`;
   if (u?.role === "admin") return `<a href="#/admin" class="btn btn--primary mt-4">Open Admin Panel</a>`;
   if (u) return `<a href="#/jobs" class="btn btn--primary mt-4">Browse jobs</a> <a href="#/dashboard" class="btn btn--ghost mt-4">Go to Dashboard</a>`;
   return `<a href="#/jobs" class="btn btn--primary mt-4">Browse jobs</a> <a href="#/" class="btn btn--ghost mt-4">Go home</a>`;
@@ -48,7 +50,7 @@ export async function jobDetailView(ctx) {
   let alreadyApplied = false;
   if (canApply) {
     try {
-      const myApps = await studentVM.myApplications();
+      const { apps: myApps } = await studentVM.myApplications(100, 0);
       alreadyApplied = myApps.some(a => Number(a.job_id) === id && a.status !== "withdrawn");
     } catch {
       alreadyApplied = false;
@@ -59,7 +61,7 @@ export async function jobDetailView(ctx) {
   if (canApply && !alreadyApplied && !expired) {
     try {
       const data = await api.get(`/api/jobs/${id}/match`); // timeout + 401 handling included
-      score = data.score;
+      score = scorePercent(data.score ?? data.match_score);
     } catch {}
   }
 

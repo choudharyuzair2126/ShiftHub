@@ -4,11 +4,14 @@ import { verificationBadge } from "../viewmodels/verification.vm.js";
 import { saveJobButtonHTML, bindSaveJobButtons } from "./save-job.view.js";
 import { avatarHtml } from "./avatar.view.js";
 import { deadlineHtml, shareJobButtonHTML, bindShareJobButtons, employerLinkHTML } from "./jobs.view.js";
+import { normalizePage } from "../core/format.js";
 
 // Role-aware CTAs (M1): admin only uses the panel; signed-in users go to
 // their dashboard; guests register.
 function heroCTAs() {
   const u = session.user;
+  if (u?.is_suspended) return `<a href="#/suspended" class="btn btn--primary btn--lg">Go to account status</a>`;
+  if (u?.is_deactivated) return `<a href="#/deactivated" class="btn btn--primary btn--lg">Reactivate account</a>`;
   if (u?.role === "admin") return `<a href="#/admin" class="btn btn--primary btn--lg">Open Admin Panel</a>`;
   if (u?.role === "employer") return `<a href="#/dashboard" class="btn btn--primary btn--lg">Post a job</a>
           <a href="#/jobs" class="btn btn--ghost btn--lg">Browse jobs →</a>`;
@@ -21,6 +24,8 @@ function bottomCTAs() {
   const u = session.user;
   const primary = `class="btn btn--lg" style="background:#fff;color:var(--brand-700)"`;
   const ghost = `class="btn btn--lg" style="background:rgba(255,255,255,.15);color:#fff"`;
+  if (u?.is_suspended) return `<a href="#/suspended" ${primary}>Go to account status</a>`;
+  if (u?.is_deactivated) return `<a href="#/deactivated" ${primary}>Reactivate account</a>`;
   if (u?.role === "admin") return `<a href="#/admin" ${primary}>Open Admin Panel</a>`;
   if (u?.role === "employer") return `<a href="#/dashboard" ${primary}>Post a job</a>
           <a href="#/jobs" ${ghost}>Explore jobs</a>`;
@@ -31,6 +36,7 @@ function bottomCTAs() {
 }
 function postJobCTA() {
   const u = session.user;
+  if (u?.is_suspended) return `<a href="#/suspended" class="btn btn--primary btn--sm mt-3">Go to account status</a>`;
   if (u?.role === "admin") return `<a href="#/admin" class="btn btn--primary btn--sm mt-3">Open Admin Panel</a>`;
   if (u?.role === "employer") return `<a href="#/dashboard" class="btn btn--primary btn--sm mt-3">Post a job</a>`;
   if (u) return `<a href="#/dashboard" class="btn btn--primary btn--sm mt-3">Go to Dashboard</a>`;
@@ -144,15 +150,17 @@ function loadRealJobs() {
     }).catch(() => { if (statsEl.isConnected) statsEl.style.display = "none"; });
   }
   if (jobsEl) {
-    api.get("/api/jobs?limit=3").then(jobs => {
+    api.get("/api/jobs?limit=3").then(data => {
+      const jobs = normalizePage(data, { keys: ["jobs"], limit: 3 }).rows;
       if (!jobsEl.isConnected) return;
+      const isAdmin = session.user?.role === "admin";
       jobsEl.innerHTML = jobs.length ? jobs.map(j => `
       <div class="mock-card" style="display:block">
         <div class="mock-row">
           <div style="display:flex;gap:.6rem;align-items:flex-start;min-width:0">
             ${avatarHtml(j, { size: 36 })}
             <div style="min-width:0">
-              <div style="font-weight:700;font-family:var(--font-display)"><a href="#/jobs/${escapeHtml(j.id)}" style="color:inherit;text-decoration:none">${escapeHtml(j.title)}</a></div>
+              <div style="font-weight:700;font-family:var(--font-display)">${isAdmin ? escapeHtml(j.title) : `<a href="#/jobs/${escapeHtml(j.id)}" style="color:inherit;text-decoration:none">${escapeHtml(j.title)}</a>`}</div>
               <div class="text-muted text-sm">${employerLinkHTML(j)} · ${escapeHtml(j.city)}${j.pay ? ` · ${escapeHtml(j.pay)}` : ""}</div>
               <div class="mt-1">${verificationBadge(j.employer_verification_status)}</div>
               ${deadlineHtml(j) ? `<div class="mt-1">${deadlineHtml(j)}</div>` : ""}
@@ -173,7 +181,7 @@ function loadRealJobs() {
       bindSaveJobButtons(jobsEl);
       bindShareJobButtons(jobsEl);
     }).catch(() => {
-      if (jobsEl.isConnected) jobsEl.innerHTML = `<div class="mock-card"><div class="text-muted text-sm">Could not load jobs right now. <a href="#/jobs">Browse jobs →</a></div></div>`;
+      if (jobsEl.isConnected) jobsEl.innerHTML = `<div class="mock-card"><div class="text-muted text-sm">Could not load jobs right now. ${session.user?.role === "admin" ? `<a href="#/admin">Open Admin Panel →</a>` : session.user?.is_suspended ? `<a href="#/suspended">Go to account status →</a>` : `<a href="#/jobs">Browse jobs →</a>`}</div></div>`;
     });
   }
 }

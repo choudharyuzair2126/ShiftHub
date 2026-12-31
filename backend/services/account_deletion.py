@@ -23,9 +23,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..models import (
-    AdminAuditLog, Application, ApplicationEvent, ContactMessage, Job,
-    Message, Notification, SavedJob, User, VerificationFile,
-    VerificationRequest,
+    AdminAuditLog, Application, ApplicationEvent, BlockedUser,
+    ContactMessage, Job, Message, Notification, SavedJob, User,
+    VerificationFile, VerificationRequest,
 )
 from . import avatar_storage, verification_storage
 from .cloudinary_service import delete_resume
@@ -180,6 +180,12 @@ def delete_user_account(db: Session, user_id: int, *,
             or_(SavedJob.user_id == user_id,
                 SavedJob.job_id.in_(own_job_ids)))
     saved.delete(synchronize_session=False)
+
+    # Block rows in both directions go with the account.
+    db.query(BlockedUser).filter(
+        or_(BlockedUser.blocker_id == user_id,
+            BlockedUser.blocked_id == user_id)
+    ).delete(synchronize_session=False)
 
     # Timeline rows for affected applications go with them; events
     # this user authored on OTHER applications keep their history

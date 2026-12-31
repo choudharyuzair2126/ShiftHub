@@ -6,7 +6,7 @@ from pydantic import BaseModel, EmailStr, Field, field_validator, model_validato
 
 from .cities import validate_address, validate_city_fast, validate_title
 from .models import pkt_today
-from .shift import normalize_shift
+from .shift import normalize_shift, shift_error
 
 
 def _city_optional(v):
@@ -27,6 +27,11 @@ def _address_checked(v):
 
 
 def _shift_checked(v):
+    # >16h / equal-times explicit ranges are a clear 422, never a
+    # silently mangled shift (picker blocks them too).
+    err = shift_error(v or "")
+    if err:
+        raise ValueError(err)
     return normalize_shift(v or "")
 
 
@@ -76,8 +81,12 @@ def _deadline_checked(v):
     if isinstance(v, datetime):
         v = v.date()
     elif isinstance(v, str):
+        # Strict: trailing junk ("2026-01-31xyz", a time part, ...) is
+        # rejected instead of silently truncated to the first 10 chars.
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v.strip()):
+            raise ValueError("Deadline must be a date like 2026-01-31")
         try:
-            v = date.fromisoformat(v.strip()[:10])
+            v = date.fromisoformat(v.strip())
         except ValueError:
             raise ValueError("Deadline must be a date like 2026-01-31")
     if not isinstance(v, date):
@@ -219,6 +228,7 @@ class UserOut(BaseModel):
     is_suspended: bool = False
     suspension_reason: str = ""
     suspended_at: Optional[datetime] = None
+    is_deactivated: bool = False
     # Self-only payload (UserOut is never used for other users): the
     # address an email change is waiting on, "" when none is pending.
     pending_email: str = ""
@@ -241,7 +251,8 @@ class UserOut(BaseModel):
     )(_none_to_str)
     _vstatus = field_validator("verification_status", mode="before")(
         lambda v: "unverified" if v is None else v)
-    _bool_fields = field_validator("is_verified", "is_suspended", mode="before")(_none_to_bool)
+    _bool_fields = field_validator("is_verified", "is_suspended",
+                                   "is_deactivated", mode="before")(_none_to_bool)
     _prefs = field_validator("email_prefs", mode="before")(
         lambda v: normalize_email_prefs(v))
     _avatar = field_validator("has_avatar", mode="before")(_none_to_bool)
@@ -349,17 +360,57 @@ class JobDraftRequest(BaseModel):
     _check_shift = field_validator("shift")(_shift_checked)
 
 class JobDraftResponse(BaseModel):
-    title: str
-    description: str
-    category: str
-    city: str
-    address: str
-    pay: str
-    job_type: str
+    """AI draft output, re-validated server-side: category/job_type
+    must be allowlisted (anything else falls back, never leaks to the
+    form), and every text field is length-capped by truncation so a
+    runaway AI response cannot stuff the create form."""
+    title: str = ""
+    description: str = ""
+    category: str = "General"
+    city: str = ""
+    address: str = ""
+    pay: str = ""
+    job_type: str = "Part-time"
     required_skills: List[str] = Field(default_factory=list)
-    shift: str
+    shift: str = ""
 
-    _check_shift = field_validator("shift")(_shift_checked)
+    @field_validator("title", "description", "city", "address", "pay",
+                     mode="before")
+    @classmethod
+    def _cap_text(cls, v, info):
+        caps = {"title": 150, "description": 5000, "city": 80,
+                "address": 200, "pay": 60}
+        return str(v or "").strip()[:caps[info.field_name]]
+
+    @field_validator("category", mode="before")
+    @classmethod
+    def _category_allowlist(cls, v):
+        for c in JOB_CATEGORIES:
+            if c.lower() == str(v or "").strip().lower():
+                return c
+        return "General"
+
+    @field_validator("job_type", mode="before")
+    @classmethod
+    def _job_type_allowlist(cls, v):
+        for t in JOB_TYPES:
+            if t.lower() == str(v or "").strip().lower():
+                return t
+        return "Part-time"
+
+    @field_validator("required_skills", mode="before")
+    @classmethod
+    def _skills_capped(cls, v):
+        return (_clean_skills(v) or [])[:15]
+
+    @field_validator("shift", mode="before")
+    @classmethod
+    def _shift_safe(cls, v):
+        # A draft must never 500/422 the form: an invalid AI shift
+        # becomes empty for the employer to pick again.
+        if shift_error(v or ""):
+            return ""
+        return normalize_shift(v or "")
 
 class JobOut(BaseModel):
     id: int
@@ -389,6 +440,15 @@ class JobOut(BaseModel):
     is_saved: bool = False
     # Set on the saved-jobs list: when the student saved it.
     saved_at: Optional[datetime] = None
+    # Public availability (approved + active + unexpired + employer
+    # not suspended/deactivated). On the saved-jobs list an
+    # unavailable job keeps title/state only; description/address/
+    # pay/shift/skills are blanked server-side.
+    is_available: bool = True
+    unavailable_reason: str = ""
+    # applications received (own/admin lists) and detail-page views.
+    applicant_count: Optional[int] = None
+    views_count: int = 0
 
     @field_validator("required_skills", mode="before")
     @classmethod
@@ -405,6 +465,10 @@ class JobOut(BaseModel):
         lambda v: True if v is None else v)
     _expired = field_validator("is_expired", "employer_has_avatar",
                                mode="before")(_none_to_bool)
+    _avail = field_validator("is_available", mode="before")(
+        lambda v: True if v is None else v)
+    _views = field_validator("views_count", mode="before")(_none_to_int)
+    _unavail = field_validator("unavailable_reason", mode="before")(_none_to_str)
     _deadline = field_validator("deadline", mode="before")(
         lambda v: None if v == "" else v)
 
@@ -425,6 +489,8 @@ class EmployerProfileOut(BaseModel):
     _member_since = field_validator("member_since", mode="before")(_none_to_dt)
     has_avatar: bool = False
     jobs: List[JobOut] = []
+    jobs_total: int = 0
+    jobs_has_more: bool = False
 
     _str_fields = field_validator(
         "company_name", "full_name", "city", "bio", mode="before")(_none_to_str)
@@ -435,12 +501,20 @@ class EmployerProfileOut(BaseModel):
 
 class SavedJobsOut(BaseModel):
     count: int
+    total: int = 0  # alias of count for generic pagination clients
     jobs: List[JobOut] = []
     has_more: bool = False
 
 
 class ApplicationCreate(BaseModel):
+    # Cover-note cap applies to apply AND the cover-note PATCH (same
+    # schema): 2000 chars, stored stripped, null becomes "".
     cover_note: Optional[str] = Field(default="", max_length=2000)
+
+    @field_validator("cover_note", mode="before")
+    @classmethod
+    def _cover_note_clean(cls, v):
+        return "" if v is None else str(v).strip()
 
 class ApplicationTimelineItem(BaseModel):
     event: str
@@ -463,6 +537,16 @@ class ApplicationOut(BaseModel):
     match_score: float
     interview_at: Optional[datetime] = None
     interview_note: Optional[str] = None
+    # Where the interview happens (room / meeting link). Stored in an
+    # interview_location column when one exists, else encoded as a
+    # "Location: ..." first line of interview_note (split back out
+    # here, so the API shape is the same either way).
+    interview_location: str = ""
+    # Student's answer to the current interview, derived from the
+    # latest timeline event (no column needed):
+    # accepted / declined / reschedule_requested / None (no answer).
+    interview_response: Optional[str] = None
+    interview_response_note: Optional[str] = None
     timeline: List[ApplicationTimelineItem] = []
     created_at: datetime
     _created = field_validator("created_at", mode="before")(_none_to_dt)
@@ -470,8 +554,11 @@ class ApplicationOut(BaseModel):
     job_title: Optional[str] = None
     job_city: Optional[str] = None
     job_pay: Optional[str] = None
+    employer_id: Optional[int] = None
     employer_name: Optional[str] = None
     company_name: Optional[str] = None
+    # True when either party has blocked the other (chat header state).
+    is_blocked: bool = False
 
     student_name: Optional[str] = None
     student_has_avatar: bool = False
@@ -485,7 +572,8 @@ class ApplicationOut(BaseModel):
     student_has_resume: bool = False
     student_verification_status: Optional[str] = "unverified"
 
-    _str_fields = field_validator("cover_note", "status", mode="before")(_none_to_str)
+    _str_fields = field_validator("cover_note", "status",
+                                  "interview_location", mode="before")(_none_to_str)
     _float_fields = field_validator("match_score", mode="before")(_none_to_float)
     _timeline = field_validator("timeline", mode="before")(
         lambda v: [] if v is None else v)
@@ -563,12 +651,25 @@ class MessageOut(BaseModel):
     created_at: datetime
     _created = field_validator("created_at", mode="before")(_none_to_dt)
     sender_name: Optional[str] = None
+    # Soft-deleted by its sender: content is "Message deleted".
+    is_deleted: bool = False
 
     _str_fields = field_validator("content", mode="before")(_none_to_str)
+    _deleted = field_validator("is_deleted", mode="before")(_none_to_bool)
     _bool_fields = field_validator("is_read", mode="before")(_none_to_bool)
 
     class Config:
         from_attributes = True
+
+class MessagesPage(BaseModel):
+    """GET /api/messages/application/{id}: the LATEST page, ascending.
+    Pass ?before_id=<oldest_id> for the next older page while
+    has_more is true."""
+    messages: List[MessageOut] = []
+    has_more: bool = False
+    oldest_id: Optional[int] = None
+    next_before_id: Optional[int] = None
+
 
 class NotificationOut(BaseModel):
     id: int
@@ -697,6 +798,7 @@ class AdminUserOut(BaseModel):
     is_suspended: bool = False
     suspension_reason: str = ""
     suspended_at: Optional[datetime] = None
+    is_deactivated: bool = False
     has_avatar: bool = False
     created_at: datetime
     _created = field_validator("created_at", mode="before")(_none_to_dt)
@@ -710,7 +812,8 @@ class AdminUserOut(BaseModel):
     )(_none_to_str)
     _vstatus = field_validator("verification_status", mode="before")(
         lambda v: "unverified" if v is None else v)
-    _bool_fields = field_validator("is_verified", "is_suspended", "has_avatar",
+    _bool_fields = field_validator("is_verified", "is_suspended",
+                                   "is_deactivated", "has_avatar",
                                    mode="before")(_none_to_bool)
 
     class Config:

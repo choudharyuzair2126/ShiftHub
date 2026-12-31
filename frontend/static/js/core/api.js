@@ -19,7 +19,7 @@ export const tokenStore = {
 
 let authRedirecting = false;
 const AUTH_PATHS = ["/login", "/register", "/forgot", "/reset", "/verify", "/verify-pending", "/confirm-email-change"];
-function handleAuthFailure(status, path, detail) {
+export function handleApiAuthFailure(status, path, detail) {
   const suspended = status === 403 && /suspended/i.test(String(detail || ""));
   if (status !== 401 && !suspended) return;
   if (/\/api\/auth\/(login|register|forgot-password|reset-password|verify)/.test(path)) return;
@@ -36,16 +36,28 @@ function handleAuthFailure(status, path, detail) {
     }
     return;
   }
-  if (AUTH_PATHS.includes(currentPath)) return;
+  const onAuthPage = AUTH_PATHS.includes(currentPath);
   if (!tokenStore.get() && !session.user) return;
   tokenStore.clear();
   session.user = null;
   session.token = "";
   if (!authRedirecting) {
     authRedirecting = true;
-    toast.error("Session expired — please sign in again.");
+    if (!onAuthPage) {
+        // Suspension/deactivation/role-change revocation carries a
+        // specific detail — show it; generic expiry otherwise.
+        const specific = /suspended|deactivated/i.test(String(detail || ""));
+        toast.error(specific ? String(detail)
+                             : "Session expired — please sign in again.");
+      }
     window.dispatchEvent(new Event("sh-session-expired"));
-    window.location.hash = "#/login";
+    if (onAuthPage) {
+      // Already on an auth page: stay, but re-render so nav drops the
+      // stale signed-in state.
+      window.dispatchEvent(new Event("sh-session-cleared-on-auth-page"));
+    } else {
+      window.location.hash = "#/login";
+    }
     setTimeout(() => { authRedirecting = false; }, 1000);
   }
 }
@@ -70,7 +82,7 @@ async function fetchWithTimeout(url, options, timeoutMs, readBody) {
   }
 }
 
-async function request(path, { method = "GET", body, formData, auth = true, timeoutMs } = {}) {
+async function request(path, { method = "GET", body, formData, auth = true, timeoutMs, returnHeaders = false } = {}) {
   const headers = {};
   if (!formData) headers["Content-Type"] = "application/json";
   if (auth) {
@@ -87,6 +99,7 @@ async function request(path, { method = "GET", body, formData, auth = true, time
     body: formData ? formData : body ? JSON.stringify(body) : undefined,
   }, timeoutMs ?? (formData ? 120000 : 60000), // 60s default (cold starts); uploads/AI longer
   async (r) => ({ res: r, text: await r.text() }));
+  const responseHeaders = res.headers;
   let data = null;
   try {
     data = text ? JSON.parse(text) : null;
@@ -97,12 +110,13 @@ async function request(path, { method = "GET", body, formData, auth = true, time
   if (!res.ok) {
     const msg = prettifyDetail(data && (data.detail || data.message))
       || `Request failed (${res.status})`;
-    if (auth) handleAuthFailure(res.status, cleanPath, msg);
+    if (auth) handleApiAuthFailure(res.status, cleanPath, msg);
     const err = new Error(msg);
     err.status = res.status; // callers distinguish 401/403 from network/5xx
     throw err;
   }
 
+  if (returnHeaders) return { data, headers: responseHeaders };
   return data;
 }
 
@@ -121,7 +135,7 @@ async function requestBlob(path) {
       return { res: r, blob: await r.blob(), detail: "" };
     });
   if (!res.ok) {
-    handleAuthFailure(res.status, cleanPath, detail);
+    handleApiAuthFailure(res.status, cleanPath, detail);
     const err = new Error(detail || `Request failed (${res.status})`);
     err.status = res.status;
     throw err;
@@ -151,6 +165,8 @@ function prettifyDetail(detail) {
 export const api = {
   blob: (p) => requestBlob(p),
   get:    (p, o)       => request(p, { ...o, method: "GET" }),
+  // GET returning {data, headers} for X-Total-Count / X-Has-More lists.
+  getWithHeaders: (p, o) => request(p, { ...o, method: "GET", returnHeaders: true }),
   post:   (p, body, o) => request(p, { ...o, method: "POST", body }),
   patch:  (p, body, o) => request(p, { ...o, method: "PATCH", body }),
   put:    (p, body, o) => request(p, { ...o, method: "PUT", body }),

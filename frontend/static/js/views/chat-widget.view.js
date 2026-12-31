@@ -1,6 +1,13 @@
 import { chatVM } from "../viewmodels/chat.vm.js";
+import { session } from "../core/store.js";
 
 export function renderChatWidget() {
+  // AI chat is for signed-in students/employers: hidden for admins,
+  // and guests get a sign-in prompt instead of an erroring chat.
+  if (session.user?.role === "admin" || session.user?.is_suspended) return "";
+  if (!session.user) {
+    return `<a class="chat-fab" href="#/login" aria-label="Sign in to chat" title="Sign in to use the ShiftHub assistant" style="text-decoration:none">💬</a>`;
+  }
   const { open, loading, history, draft } = chatVM;
   return `
     ${open ? `

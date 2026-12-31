@@ -2,7 +2,8 @@ import { api } from "../core/api.js";
 import { session } from "../core/store.js";
 import { toast } from "../core/toast.js";
 import { verificationCardHTML, bindVerificationCard } from "./verification.view.js";
-import { dangerZoneHTML, bindDangerZone } from "./account-sections.view.js";
+import { dangerZoneHTML, bindDangerZone, securitySectionHTML, bindSecuritySection } from "./account-sections.view.js";
+import { formatDateTime } from "../core/format.js";
 
 function escape(s) {
   return String(s ?? "").replace(/[&<>"']/g, c => ({
@@ -16,14 +17,14 @@ function escape(s) {
 // backend allowlist in deps.py.
 export function suspendedView() {
   const u = session.user || {};
-  const when = u.suspended_at
-    ? new Date(u.suspended_at).toLocaleString() : "";
+  const when = u.suspended_at ? formatDateTime(u.suspended_at) : "";
+  const whenLabel = when && when !== "—" ? when : "";
   return `
   <section class="section"><div class="container" style="max-width:760px">
     <div class="badge badge--rose">Account suspended</div>
     <h1 class="mt-2">Your account has limited access</h1>
     <p class="text-muted">Hi ${escape(u.full_name || "")}, your ShiftHub account
-      was suspended by an admin${when ? ` on <b>${escape(when)}</b>` : ""}.
+      was suspended by an admin${whenLabel ? ` on <b>${escape(whenLabel)}</b>` : ""}.
       Jobs, applications, messages and other features are unavailable until
       an admin reactivates your account — but you can appeal below and
       resubmit your verification.</p>
@@ -61,6 +62,7 @@ export function suspendedView() {
       </form>
     </div>
 
+    <div class="card mt-4">${securitySectionHTML()}</div>
     <div class="card mt-4">
       <div class="card__title">Delete my account</div>
       <p class="text-muted text-sm">You may delete your account even while it is
@@ -73,6 +75,7 @@ export function suspendedView() {
 
 export function bindSuspended() {
   bindVerificationCard();
+  bindSecuritySection(document);
   bindDangerZone(document);
   const form = document.querySelector("[data-appeal-form]");
   if (!form) return;

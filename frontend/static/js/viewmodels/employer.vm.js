@@ -1,10 +1,12 @@
-import { api, tokenStore, API_BASE } from "../core/api.js";
+import { api, tokenStore, API_BASE, handleApiAuthFailure } from "../core/api.js";
+import { normalizePage } from "../core/format.js";
 import { Application } from "../models/application.model.js";
 
 export const employerVM = {
-  async applicants(jobId) {
-    const data = await api.get(`/api/applications/job/${jobId}`);
-    return data.map(Application.from);
+  async applicants(jobId, limit = 20, offset = 0) {
+    const data = await api.get(`/api/applications/job/${jobId}?limit=${limit}&offset=${offset}`);
+    const page = normalizePage(data, { keys: ["applications"], limit, offset });
+    return { apps: page.rows.map(Application.from), total: page.total, hasMore: page.hasMore };
   },
   async setStatus(appId, status) {
     await api.patch(`/api/applications/${appId}/status?status=${status}`, {});
@@ -14,9 +16,18 @@ export const employerVM = {
   },
   // Schedule or reschedule an interview. interview_at is an ISO
   // instant; interview_note is the note/location shown to the student.
-  async scheduleInterview(appId, interview_at, interview_note) {
-    const data = await api.post(`/api/applications/${appId}/interview`,
-      { interview_at, interview_note });
+  async scheduleInterview(appId, interview_at, interview_note, interview_location = "") {
+    let data;
+    try {
+      data = await api.post(`/api/applications/${appId}/interview`,
+        { interview_at, interview_note, interview_location });
+    } catch (e) {
+      if (e.status !== 422 || !interview_location) throw e;
+      // Backend without a location field: fold it into the note.
+      const note = [interview_note, `Location: ${interview_location}`].filter(Boolean).join("\n");
+      data = await api.post(`/api/applications/${appId}/interview`,
+        { interview_at, interview_note: note });
+    }
     return data && typeof data === "object" ? Application.from(data) : data;
   },
   async cancelInterview(appId) {
@@ -55,6 +66,9 @@ export const employerVM = {
       clearTimeout(timer);
     }
     if (!res.ok) {
+      // Route 401/suspended through the api layer's session-expired /
+      // limited-access flow instead of surfacing a raw export error.
+      handleApiAuthFailure(res.status, `/api/jobs/${jobId}/applicants.csv`, detail);
       const err = new Error(detail || `Export failed (${res.status})`);
       err.status = res.status;
       throw err;
@@ -78,9 +92,15 @@ function filenameFromDisposition(header) {
 }
 
 export const studentVM = {
-  async myApplications() {
-    const data = await api.get("/api/applications/mine");
-    return data.map(Application.from);
+  async myApplications(limit = 20, offset = 0) {
+    const data = await api.get(`/api/applications/mine?limit=${limit}&offset=${offset}`);
+    const page = normalizePage(data, { keys: ["applications"], limit, offset });
+    return { apps: page.rows.map(Application.from), total: page.total, hasMore: page.hasMore };
+  },
+  async respondInterview(appId, action, note = "") {
+    const data = await api.post(`/api/applications/${appId}/interview/respond`,
+      { response: action, note });
+    return data && typeof data === "object" && data.id ? Application.from(data) : data;
   },
   async withdraw(appId) {
     return await api.post(`/api/applications/${appId}/withdraw`, {});

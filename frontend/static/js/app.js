@@ -20,7 +20,8 @@ import { clearVerificationState } from "./views/verification.view.js";
 import { installModalGuards } from "./core/modal.js";
 import { aboutView, privacyView, contactView, bindContact } from "./views/info.view.js";
 import { suspendedView, bindSuspended } from "./views/suspended.view.js";
-import { confirmEmailChangeView } from "./views/account-sections.view.js";
+import { confirmEmailChangeView, deactivatedView, bindDeactivated } from "./views/account-sections.view.js";
+import { conversationsView, clearConversationsState } from "./views/conversations.view.js";
 import { closeChatModal } from "./views/chat-modal.view.js";
 
 const router = new Router();
@@ -35,7 +36,7 @@ const isSuspended = () => !!session.user?.is_suspended;
 // sessions included), so it must pass the suspended guard too.
 const SUSPENDED_PATHS = ["/suspended", "/about", "/contact", "/privacy", "/confirm-email-change"];
 // Admin only uses the Admin Panel: Jobs/Dashboard bounce there.
-const adminBlockedPath = (path) => isAdmin() && (path === "/dashboard" || path === "/jobs" || path.startsWith("/jobs/"));
+const adminBlockedPath = (path) => isAdmin() && (path === "/dashboard" || path === "/jobs" || path.startsWith("/jobs/") || path.startsWith("/employers/") || path === "/messages");
 
 const PUBLIC_ROUTES = ["/", "/login", "/register", "/forgot", "/reset", "/verify", "/verify-pending", "/about", "/contact", "/privacy", "/confirm-email-change"];
 const isPublicPath = (path) => PUBLIC_ROUTES.includes(path) || path.startsWith("/jobs") || path.startsWith("/employers/");
@@ -52,6 +53,12 @@ const routes = {
   "/contact": contactView,
   "/privacy": privacyView,
   "/suspended": suspendedView,
+  "/deactivated": deactivatedView,
+  "/messages": async () => {
+    if (!session.user) { window.location.hash = "#/login"; return ""; }
+    if (isAdmin()) { window.location.hash = "#/admin"; return ""; }
+    return conversationsView();
+  },
   "/jobs": jobsView,
   "/jobs/:id": jobDetailView,
   "/employers/:id": employerProfileView,
@@ -89,9 +96,11 @@ function refreshChat() {
 setChatRefresh(refreshChat);
 
 async function pollNotifications() {
-  if (!session.user || isSuspended()) return;
+  if (!session.user || isSuspended() || session.user.is_deactivated) return;
+  const pollUserId = session.user.id;
   try {
     const data = await api.get("/api/notifications/unread-count");
+    if (!session.user || Number(session.user.id) !== Number(pollUserId)) return;
     const unread = Number(data?.unread_count ?? 0);
     
     if (unread !== unreadNotifCount) {
@@ -110,7 +119,7 @@ async function pollNotifications() {
 }
 
 function startNotificationPolling() {
-  if (!session.user || isSuspended() || notifPollInterval) return;
+  if (!session.user || isSuspended() || session.user.is_deactivated || notifPollInterval) return;
   pollNotifications();
   notifPollInterval = setInterval(pollNotifications, 10000);
 }
@@ -130,12 +139,14 @@ function clearPerUserState() {
   clearAdminState();       // admin tab/filters/search + verification thumbnails
   clearJobsState();        // jobs filters/results
   clearVerificationState();
+  clearConversationsState();
   chatVM.reset();          // AI chat history/draft
 }
 window.addEventListener("sh-session-expired", () => { stopNotificationPolling(); clearPerUserState(); });
 // Login/register while signed in as someone else, logout, identity change:
 // previous user's chat and module state must not leak into the new session.
 window.addEventListener("sh-session-changed", clearPerUserState);
+window.addEventListener("sh-session-cleared-on-auth-page", () => { clearPerUserState(); render(); });
 installModalGuards(); // Escape-to-close + body scroll lock for all modals
 
 window.addEventListener("refresh-notifications", () => {
@@ -151,19 +162,20 @@ function navHTML() {
     <div class="container nav__inner">
       <a href="${isSuspended() ? "#/suspended" : "#/"}" class="brand"><span class="brand__mark">S</span> ShiftHub</a>
       <nav class="nav__links">
-        ${isSuspended() ? `<a class="nav__link ${isActive("/suspended")}" href="#/suspended">Account status</a>` : u && u.role === "admin" ? `<a class="nav__link ${isActive("/admin")}" href="#/admin">Admin Panel</a>` : `
+        ${isSuspended() ? `<a class="nav__link ${isActive("/suspended")}" href="#/suspended">Account status</a>` : u?.is_deactivated ? `<a class="nav__link ${isActive("/deactivated")}" href="#/deactivated">Reactivate account</a>` : u && u.role === "admin" ? `<a class="nav__link ${isActive("/admin")}" href="#/admin">Admin Panel</a>` : `
         <a class="nav__link ${isActive("/jobs")}" href="#/jobs">Jobs</a>
-        ${u ? `<a class="nav__link ${isActive("/dashboard")}" href="#/dashboard">Dashboard</a>` : ""}`}
+        ${u ? `<a class="nav__link ${isActive("/dashboard")}" href="#/dashboard">Dashboard</a>
+        <a class="nav__link ${isActive("/messages")}" href="#/messages">Messages</a>` : ""}`}
       </nav>
       <div class="nav__spacer"></div>
       <div class="nav__actions">
         <button class="btn btn--icon btn--ghost" data-theme-toggle title="Toggle theme">🌙</button>
         
-        <div id="notif-bell-root">${isSuspended() ? "" : renderNotificationBell(unreadNotifCount)}</div>
+        <div id="notif-bell-root">${isSuspended() || u?.is_deactivated ? "" : renderNotificationBell(unreadNotifCount)}</div>
 
         ${u ? `
           <div class="flex items-center gap-2">
-            <a href="${isSuspended() ? "#/suspended" : u.role === "admin" ? "#/admin" : "#/dashboard"}"
+            <a href="${isSuspended() ? "#/suspended" : u.is_deactivated ? "#/deactivated" : u.role === "admin" ? "#/admin" : "#/dashboard"}"
                class="flex items-center gap-2" style="color:inherit;text-decoration:none" title="${escape(u.full_name)}">
               ${avatarHtml(u, { size: 32 })}
               <span class="text-sm text-soft" style="display:inline">${escape(u.full_name)}</span>
@@ -183,12 +195,14 @@ function footerHTML() {
   const u = session.user;
   const productLinks = isSuspended()
     ? `<li><a href="#/suspended">Account status</a></li>`
+    : u?.is_deactivated
+    ? `<li><a href="#/deactivated">Reactivate account</a></li>`
     : isAdmin()
     ? `<li><a href="#/admin">Admin Panel</a></li>`
     : u?.role === "employer"
-      ? `<li><a href="#/jobs">Browse jobs</a></li><li><a href="#/dashboard">Post a job</a></li><li><a href="#/dashboard">Dashboard</a></li>`
+      ? `<li><a href="#/jobs">Browse jobs</a></li><li><a href="#/dashboard">Post a job</a></li><li><a href="#/dashboard">Dashboard</a></li><li><a href="#/messages">Messages</a></li>`
       : u
-        ? `<li><a href="#/jobs">Browse jobs</a></li><li><a href="#/dashboard">Dashboard</a></li>`
+        ? `<li><a href="#/jobs">Browse jobs</a></li><li><a href="#/dashboard">Dashboard</a></li><li><a href="#/messages">Messages</a></li>`
         : `<li><a href="#/jobs">Browse jobs</a></li><li><a href="#/register">Post a job</a></li>`; // guest: no Dashboard
   return `
   <footer class="footer">
@@ -211,6 +225,15 @@ async function render() {
 
   if (adminBlockedPath(path)) { window.location.hash = "#/admin"; return; }
 
+  if (session.user?.is_deactivated && !["/deactivated", "/login", "/about", "/contact", "/privacy"].includes(path)) {
+    window.location.hash = "#/deactivated";
+    return;
+  }
+  if (!session.user?.is_deactivated && path === "/deactivated") {
+    window.location.hash = session.user ? (isAdmin() ? "#/admin" : "#/dashboard") : "#/login";
+    return;
+  }
+
   if (isSuspended() && !SUSPENDED_PATHS.includes(path)) {
     window.location.hash = "#/suspended";
     return;
@@ -227,6 +250,10 @@ async function render() {
   }
 
   const app = document.getElementById("app");
+  // Jobs page already painted: keep its filter form node (typing/focus)
+  // and swap only the results region after resolve.
+  const existingJobsForm = path === "/jobs" ? document.querySelector("[data-filter-form]") : null;
+  const existingSessionUserId = session.user?.id ?? null;
   let html;
   try {
     ({ html } = await router.resolve());
@@ -240,11 +267,25 @@ async function render() {
   }
   if (seq !== renderSeq) return; // stale async render must not overwrite newer page
 
+  if (existingJobsForm && existingJobsForm.isConnected
+      && (session.user?.id ?? null) === existingSessionUserId
+      && document.getElementById("jobs-results")) {
+    const parsed = new DOMParser().parseFromString(html, "text/html");
+    const freshResults = parsed.getElementById("jobs-results");
+    const currentResults = document.getElementById("jobs-results");
+    if (freshResults && currentResults) {
+      currentResults.innerHTML = freshResults.innerHTML;
+      bindJobs();
+      if (session.user) startNotificationPolling(); else stopNotificationPolling();
+      return;
+    }
+  }
+
   app.innerHTML = `
     ${navHTML()}
     <main id="view-root">${html}</main>
     ${footerHTML()}
-    <div id="chat-widget-root">${isSuspended() ? "" : renderChatWidget()}</div>
+    <div id="chat-widget-root">${isSuspended() || session.user?.is_deactivated ? "" : renderChatWidget()}</div>
   `;
 
   document.querySelectorAll("[data-theme-toggle]").forEach(btn => {
@@ -256,14 +297,19 @@ async function render() {
   document.querySelectorAll("[data-logout]").forEach(b => b.addEventListener("click", handleLogout)); // nav + verify-pending buttons
 
   const chatMount = document.getElementById("chat-widget-root");
-  if (chatMount && !isSuspended()) bindChatWidget(chatMount);
+  if (chatMount && !isSuspended() && !session.user?.is_deactivated) bindChatWidget(chatMount);
 
-  if (!isSuspended()) bindNotificationEvents();
+  if (!isSuspended() && !session.user?.is_deactivated) bindNotificationEvents();
   bindForms();
   bindResendVerification();
   if (path === "/jobs") bindJobs();
   if (path === "/contact") bindContact();
   if (path === "/suspended") bindSuspended();
+  if (path === "/deactivated") bindDeactivated();
+  document.querySelector("[data-confirm-retry]")?.addEventListener("click", (e) => {
+    e.currentTarget.disabled = true;
+    window.dispatchEvent(new Event("hashchange")); // re-render: failure was not cached
+  });
   if (session.user) startNotificationPolling(); else stopNotificationPolling();
 }
 
@@ -301,11 +347,11 @@ function bindForms() {
         if (form.dataset.form === "login") {
           const u = await authVM.login({ email: data.email, password: data.password });
           startNotificationPolling();
-          window.location.hash = u.is_suspended ? "#/suspended" : u.role === "admin" ? "#/admin" : (u.is_verified ? "#/dashboard" : "#/verify-pending");
+          window.location.hash = u.is_deactivated ? "#/deactivated" : u.is_suspended ? "#/suspended" : u.role === "admin" ? "#/admin" : (u.is_verified ? "#/dashboard" : "#/verify-pending");
         } else if (form.dataset.form === "register") {
           const u = await authVM.register(data);
           startNotificationPolling();
-          window.location.hash = u.is_suspended ? "#/suspended" : u.role === "admin" ? "#/admin" : (u.is_verified ? "#/dashboard" : "#/verify-pending");
+          window.location.hash = u.is_deactivated ? "#/deactivated" : u.is_suspended ? "#/suspended" : u.role === "admin" ? "#/admin" : (u.is_verified ? "#/dashboard" : "#/verify-pending");
         } else if (form.dataset.form === "forgot") {
           await authVM.forgot(data.email); window.location.hash = "#/login";
         } else if (form.dataset.form === "reset") {
@@ -314,7 +360,21 @@ function bindForms() {
         }
         // success: stay disabled, page is navigating away
       } catch (err) {
-        toast.error(err.message);
+        if (form.dataset.form === "login" && err.code === "deactivated") {
+          // Backend refused the login itself: offer credential-based
+          // reactivation right here.
+          if (confirm("Your account is deactivated. Reactivate it and sign in?")) {
+            try {
+              const u = await authVM.reactivate({ email: data.email, password: data.password });
+              toast.success("Welcome back — your account is active again.");
+              startNotificationPolling();
+              window.location.hash = u?.role === "admin" ? "#/admin" : "#/dashboard";
+              return;
+            } catch (e2) { toast.error(e2.message || "Could not reactivate your account."); }
+          }
+        } else {
+          toast.error(err.message);
+        }
         form.dataset.submitting = "";
         if (btn) { btn.disabled = false; btn.textContent = originalText; }
       }

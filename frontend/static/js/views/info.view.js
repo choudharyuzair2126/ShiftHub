@@ -43,7 +43,9 @@ export function aboutView() {
         <li>See something suspicious? <a href="#/contact">Report it through the Contact page</a>.</li>
       </ul>`)}
     <div class="flex gap-2 mt-6" style="flex-wrap:wrap">
-      ${session.user?.role === "admin"
+      ${session.user?.is_suspended
+        ? `<a href="#/suspended" class="btn btn--primary">Go to account status</a>`
+        : session.user?.role === "admin"
         ? `<a href="#/admin" class="btn btn--primary">Open Admin Panel</a>`
         : session.user
           ? `<a href="#/dashboard" class="btn btn--primary">Go to Dashboard</a>
@@ -114,7 +116,7 @@ export function contactView() {
           <label>Message</label>
           <textarea class="textarea" name="message" required minlength="10" maxlength="2000"
                     placeholder="Write your message here (at least 10 characters)…">${escape(prefill.message || "")}</textarea>
-          <div class="text-xs text-muted mt-1"><span id="contact-count">0</span> / 2000 characters</div>
+          <div class="text-xs text-muted mt-1"><span id="contact-count">${escape((prefill.message || "").length)}</span> / 2000 characters</div>
         </div>
         <button class="btn btn--primary w-full mt-2" type="submit" data-contact-submit>Send message</button>
       </form>
@@ -154,6 +156,7 @@ export function bindContact() {
   }
   const count = document.getElementById("contact-count");
   const messageEl = form.querySelector('[name="message"]');
+  if (count && messageEl) count.textContent = String(messageEl.value.length); // prefill included
   messageEl?.addEventListener("input", () => {
     if (count) count.textContent = String(messageEl.value.length);
   });
