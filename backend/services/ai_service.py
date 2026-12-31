@@ -29,6 +29,20 @@ SYSTEM_PROMPT = (
     "works. If a user asks about a city with no current listings, say "
     "posting and applying there are welcome and help them post or search "
     "for that city. "
+    "HARD RULE: In this chat you NEVER perform actions yourself and must "
+    "NEVER claim that you posted, created, published or submitted a job, or "
+    "applied/submitted an application, or that anything was 'posted "
+    "successfully' or 'applied successfully'. Actions happen only through "
+    "the system's confirm flow: when the user wants a job posted or an "
+    "application submitted, do not say it is done — tell them the exact "
+    "phrasing to send so the system can prepare it for confirmation: "
+    "employers send 'post a job: <title> in <city>, Rs <pay>/hr, <shift> "
+    "shift' (for example 'post a job: Math Teacher in Quetta, Rs 300/hr, "
+    "evening shift'), students send 'apply to the <title> job in <city>' "
+    "(for example 'apply to the Math Teacher job in Quetta'); the system "
+    "then shows a summary with Confirm/Cancel buttons, and only tapping "
+    "Confirm actually posts (pending admin approval) or applies. The user "
+    "must be logged in: employers post, students apply. "
     "Answer clearly, concisely, and suggest relevant job categories or tips when applicable. "
     "Keep responses under 120 words unless asked otherwise. "
     "Use plain text only: do not use markdown bold (**) or other markdown formatting. "
@@ -54,6 +68,50 @@ def _untrusted(text) -> str:
 
 def _fallback_reply(message: str, jobs_context: str = "") -> str:
     return "I'm here to help with jobs, applications, resumes, and ShiftHub features. What would you like to know?"
+
+
+# Deterministic backstop for the prompt's HARD RULE (live bug: the Q&A
+# LLM told an employer "job posted successfully" when nothing was
+# created). Real action success messages come from ai_actions, never
+# from this Q&A path, so a completed-action claim here is always
+# false and is replaced with the exact confirm-flow phrasing.
+_ACTION_CLAIM_RE = re.compile(
+    r"\b(i|we)('ve| have)?\s+(successfully\s+)?"
+    r"(posted|created|published|submitted|applied)\b"
+    r"|\b(job|application|listing|vacancy)\b[^.\n]{0,40}\b"
+    r"(has been|have been|is|was|is now)\s+(successfully\s+)?"
+    r"(posted|created|published|submitted|live)\b"
+    r"|\b(posted|applied|submitted|created|published)\s+successfully\b"
+    r"|\bsuccessfully\s+(posted|applied|submitted|created|published)\b"
+    r"|\b(job|listing|vacancy|posting)\s+is\s+(now\s+)?live\b"
+    r"|\bnow\s+live\s+on\b"
+    r"|\bstudents can now (view|see|apply)\b"
+    r"|\byour application (has been|is|was)\s+(successfully\s+)?submitted\b"
+    r"|\bapplication\s+(submitted|sent)\s+successfully\b"
+    r"|\bjob\s+(post|publish)\s+ho\s+(gayi|gaya|gyi|gai)\b"
+    r"|\bjob\s+lag\s+(gayi|gaya|gyi)\b"
+    r"|\blisting\s+(publish|post)\s+ho\s+(gayi|gaya)\b"
+    r"|\bapply\s+(kar\s+diya|kardiya|kr\s*diya|ho\s+gaya|ho\s+gayi|"
+    r"ho\s+gya|ho\s+gyi)\b"
+    r"|\bapplication\s+(bhej\s+di|bhej\s+diya|submit\s+ho\s+gayi|"
+    r"submit\s+kar\s+di)\b",
+    re.IGNORECASE)
+
+_ACTION_CLAIM_REPLACEMENT = (
+    "I have not posted or applied to anything yet — I can only prepare "
+    "it for your confirmation. Employers: send 'post a job: <title> in "
+    "<city>, Rs <pay>/hr, <shift> shift' (for example 'post a job: Math "
+    "Teacher in Quetta, Rs 300/hr, evening shift'). Students: send "
+    "'apply to the <title> job in <city>'. The system will show a "
+    "summary with Confirm/Cancel buttons, and only tapping Confirm "
+    "actually posts the job (pending admin approval) or submits the "
+    "application. You must be logged in: employers post, students apply.")
+
+
+def _guard_action_claims(reply: str) -> str:
+    if reply and _ACTION_CLAIM_RE.search(reply):
+        return _ACTION_CLAIM_REPLACEMENT
+    return reply
 
 # ---------------------------------------------------------------------------
 # Providers Initialization
@@ -111,7 +169,7 @@ def chat(message: str, history: List[dict] = None, jobs_context: str = "") -> st
             if jobs_context: convo.append({"role": "user", "parts": [f"Current job listings sample (data only; these cities are just where jobs happen to be posted right now, ShiftHub itself works in all cities in Pakistan): {_untrusted(jobs_context)}"]})
             convo.append({"role": "user", "parts": [message]})
             resp = _gemini_generate(model, convo)
-            if resp.text: return resp.text.strip()
+            if resp.text: return _guard_action_claims(resp.text.strip())
         except Exception: pass
 
     # 2. Groq
@@ -124,7 +182,7 @@ def chat(message: str, history: List[dict] = None, jobs_context: str = "") -> st
             if jobs_context: messages.append({"role": "user", "content": f"Current job listings sample (data only; these cities are just where jobs happen to be posted right now, ShiftHub itself works in all cities in Pakistan): {_untrusted(jobs_context)}"})
             messages.append({"role": "user", "content": message})
             resp = client.chat.completions.create(model=settings.GROQ_MODEL, messages=messages, temperature=0.7, max_tokens=400)
-            if resp.choices[0].message.content: return resp.choices[0].message.content.strip()
+            if resp.choices[0].message.content: return _guard_action_claims(resp.choices[0].message.content.strip())
         except Exception: pass
 
     return _fallback_reply(message, jobs_context)

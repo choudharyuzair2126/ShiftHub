@@ -63,40 +63,84 @@ _CATEGORY_SKILLS = {
 # Intent detection (current message only)
 # ---------------------------------------------------------------------------
 
+# Roman Urdu imperative variants users actually type: kar do / kardo /
+# krdo / kar dein / karna hai ... Missing these was a live bug: "job
+# post krdo" fell through to the Q&A LLM, which then hallucinated
+# "job posted successfully" although nothing was created.
+_KAR = (r"(?:kar\s*do|kardo|krdo|kar\s*dein|kar\s*den|kar\s*dijiye|"
+        r"karna\s+hai|karni\s+hai|karna\s+chahta|karna\s+chahti)")
 _POST_RE = re.compile(
     r"\b(post|create|publish|add)\b[^.\n]{0,40}\b(job|vacancy|posting|advert)\b"
-    r"|\bjob post kar\b|\bpost kar do\b"
+    r"|\bjob post kar\b|\bpost\s+" + _KAR + r"\b"
+    r"|\b(job|vacancy|posting)\b[^.\n]{0,30}\b(post|laga|lagaa|daal|dal|add)\s*"
+    r"(?:kar\s*do|kardo|krdo|do|dein|den)\b"
+    r"|\b(ye|isay|is\s+ko|isey)\b[^.\n]{0,25}\b(laga|daal|dal|post)\s*"
+    r"(?:kar\s*do|kardo|krdo|do|dein|den)\b"
+    r"|\b(laga|daal|dal)\s+(?:kar\s*do|kardo|krdo)\b"
     r"|\b(i (want|need) to hire|hire (a|an)|hiring (a|an)|looking for (a|an))\b"
-    r"|\bmujhe\b[^.\n]{0,60}\bchahiye\b", re.IGNORECASE)
+    r"|\bhire\s+(?:karna|karni|karne)\b"
+    r"|\bmujhe\b[^.\n]{0,60}\bchahiye\b"
+    r"|\b(banda|worker|staff|employee|teacher|tutor|rider|waiter|"
+    r"cashier|helper|salesman|salesperson)\s+chahiye\b", re.IGNORECASE)
 _APPLY_RE = re.compile(
     r"^\s*(please\s+)?apply\b"
-    r"|\bapply\b[^.\n]{0,30}\b(for me|kar do|kar dein|kardo)\b"
+    r"|\bapply\s+" + _KAR + r"\b"
+    r"|\bapply\b[^.\n]{0,30}\b(for me|kar\s*do|kar\s*dein|kardo|krdo)\b"
     r"|\b(apply|application)\s+(to|for|on)\b"
     r"|\bsubmit (my )?application\b|\bsign me up\b"
-    r"|\bapply kar\b|\bapplication (bhej|submit) kar\b", re.IGNORECASE)
+    r"|\bapply kar\b"
+    r"|\bapplication\b[^.\n]{0,20}\b(bhej|submit)\s*"
+    r"(?:kar\s*do|kardo|krdo|do|dein|den)?\b", re.IGNORECASE)
 _QUESTION_RE = re.compile(
-    r"^\s*(how|what|where|when|why|can i|do i|is it|steps|guide)\b",
+    r"^\s*(how|what|where|when|why|can i|do i|is it|steps|guide|"
+    r"kaise|kaisay|kese|tareeqa|tarika)\b"
+    r"|\b(kaise|kaisay|kese)\s+(karun|karoon|karu|karon|hoga|hogi)\b",
     re.IGNORECASE)
 
 
-def detect_intent(message: str) -> Optional[str]:
+def _details_only_post(text: str, role: str) -> bool:
+    """Employer sends just the details ("Quetta 300/hr 5-9 PM",
+    "math teacher Quetta 300/hr evening") with no post verb. Only for
+    a signed-in employer, only with a known city plus pay or a shift
+    time, and never for a question — students/guests chatting about a
+    city and pay stay Q&A."""
+    if role != "employer" or "?" in text:
+        return False
+    if _QUESTION_RE.search(text):
+        return False
+    if not _known_city(text):
+        return False
+    has_pay = bool(_PAY_RE.search(text))
+    has_time = bool(re.search(
+        r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm)?\s*(?:-|–|to)\s*"
+        r"\d{1,2}(?::\d{2})?\s*(?:am|pm)\b", text, re.IGNORECASE))
+    return has_pay or has_time
+
+
+def detect_intent(message: str, role: str = "") -> Optional[str]:
     """'apply_job' | 'post_job' | None from the current message only.
     How-to questions are Q&A, never actions."""
     text = " ".join(str(message or "").split())
     low = text.lower()
     if not text or low.rstrip(".!") in _CONFIRM_WORDS:
         return None
-    if _QUESTION_RE.match(text) and "for me" not in low \
-            and not re.search(r"\bapply to (that|this)\b", low):
+    if _QUESTION_RE.search(text) and "for me" not in low \
+            and not re.search(r"\bapply to (that|this)\b", low) \
+            and not re.search(r"\b(apply|post)\s+" + _KAR + r"\b", low):
         return None
     if re.search(r"\b(can i apply|jobs? (i|to) apply|where can i apply)\b", low):
         return None
-    if _POST_RE.search(text) and not re.search(
-            r"\bneed (a|an) job\b", low):
+    # "mujhe job/nokri chahiye" = I need a job (student), never a post.
+    wants_job = bool(re.search(
+        r"\b(need (a|an) job|job chahiye|nokri chahiye|naukri chahiye|"
+        r"kaam chahiye)\b", low))
+    if _POST_RE.search(text) and not wants_job:
         # "post a job so students can apply" is a post, not an apply.
         return "post_job"
     if _APPLY_RE.search(text):
         return "apply_job"
+    if _details_only_post(text, role):
+        return "post_job"
     return None
 
 
@@ -212,9 +256,42 @@ def _clean_title(raw: str) -> str:
         title = re.sub(r"\s+in\s+" + re.escape(city) + r"$", "", title,
                        flags=re.IGNORECASE).strip(" ,.;:-")
     if title.lower() in ("job", "vacancy", "posting", "that", "this",
-                         "it", "that one", "this one", ""):
+                         "it", "that one", "this one", "",
+                         "krdo", "kardo", "kar do", "kar dein", "laga do",
+                         "daal do", "post", "apply"):
         return ""
     return title[:150]
+
+
+def _clean_post_title(candidate: str, message: str = "") -> str:
+    """One-sentence posts put everything in one line ("math teacher
+    Quetta 300/hr 5-9 PM"); the whole line must not become the title.
+    Strip the pay segment, shift/time segment, period words and the
+    city named in the message from the title candidate."""
+    title = str(candidate or "")
+    title = _PAY_RE.sub(" ", title)
+    title = re.sub(r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm)?\s*(?:-|–|to)\s*"
+                   r"\d{1,2}(?::\d{2})?\s*(?:am|pm)?\b", " ", title,
+                   flags=re.IGNORECASE)
+    title = re.sub(r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b", " ", title,
+                   flags=re.IGNORECASE)
+    title = re.sub(r"\b(pay|salary|rs|pkr|per|hour|hr)\b", " ", title,
+                   flags=re.IGNORECASE)
+    # The city actually named in the message (or in the candidate).
+    for city in {_known_city(message), _known_city(candidate)} - {""}:
+        title = re.sub(r"\b" + re.escape(city) + r"\b", " ", title,
+                       flags=re.IGNORECASE)
+    title = re.split(r"[,;]", title)[0]
+    # Trailing shift-period / filler words only ("math teacher
+    # evening", "math teacher in"), so real titles like
+    # "Night Watchman" survive.
+    title = re.sub(
+        r"(\s+\b(morning|afternoon|evening|night|flexible|weekend|"
+        r"shift|mein|in|at|job|post|krdo|kardo)\b)+\s*$", "", title,
+        flags=re.IGNORECASE)
+    title = re.sub(r"\b(morning|afternoon|evening|night|flexible|"
+                   r"weekend)\s+shift\b", " ", title, flags=re.IGNORECASE)
+    return _clean_title(title)
 
 
 def _ai_fields(message: str, role: str) -> dict:
@@ -420,6 +497,20 @@ def _resolve_apply_job(db, user, message, history, ai):
     if not phrase and ai.get("job_title"):
         phrase = _clean_title(ai["job_title"])
     city = _known_city(message) or _known_city(ai.get("city", ""))
+    if not phrase:
+        # Roman Urdu order: "is job mein apply krdo, math teacher
+        # Quetta" — strip the imperative/filler and the city, what is
+        # left (short phrase) is the title being referred to.
+        rest = re.sub(
+            r"\b(apply|application|krdo|kardo|kar|do|dein|is|iss|job|"
+            r"mein|par|please|mujhe|ke|liye|to|for|the|that|this)\b",
+            " ", message, flags=re.IGNORECASE)
+        if city:
+            rest = re.sub(r"\b" + re.escape(city) + r"\b", " ", rest,
+                          flags=re.IGNORECASE)
+        rest = " ".join(re.findall(r"[A-Za-z][A-Za-z&/ -]*", rest)).strip()
+        if rest and len(rest.split()) <= 5:
+            phrase = _clean_title(rest)
     if phrase:
         matches, elsewhere = _match_jobs(jobs, phrase, city)
         if len(matches) == 1:
@@ -517,13 +608,13 @@ def _apply_proposal(db, user, message, history):
 
 def _post_title(message: str, kv: dict) -> str:
     if kv.get("title"):
-        return _clean_title(kv["title"])
+        return _clean_post_title(kv["title"], message)
     m = re.search(r":\s*(.+)$", message)
-    if m and re.search(r"\b(post|create|publish|add)\b", message,
-                       re.IGNORECASE):
+    if m and re.search(r"\b(post|create|publish|add|laga|daal|hire)\b",
+                       message, re.IGNORECASE):
         segment = re.split(r"[,;]", m.group(1))[0]
-        title = _clean_title(re.split(r"\s+in\s+", segment,
-                                      flags=re.IGNORECASE)[0])
+        title = _clean_post_title(re.split(r"\s+in\s+", segment,
+                                      flags=re.IGNORECASE)[0], message)
         if title:
             return title
     m = re.search(
@@ -532,7 +623,7 @@ def _post_title(message: str, kv: dict) -> str:
         r"(.+?)(?=\s+in\s+[A-Z]|\s*[,.;:]|\s+pay\b|\s+shift\b|$)",
         message, re.IGNORECASE)
     if m:
-        title = _clean_title(m.group(1))
+        title = _clean_post_title(m.group(1), message)
         if title:
             return title
     m = re.search(
@@ -540,7 +631,59 @@ def _post_title(message: str, kv: dict) -> str:
         r"(.+?)(?=\s+in\s+[A-Z]|\s*[,.;:]|\s+pay\b|\s+shift\b|$)",
         message, re.IGNORECASE)
     if m:
-        return _clean_title(m.group(1))
+        title = _clean_post_title(m.group(1), message)
+        if title:
+            return title
+    # "hire karna hai math teacher" / "math teacher chahiye Quetta mein"
+    m = re.search(
+        r"\bhire\s+(?:karna|karni)\s+(?:hai\s+)?(?:a\s+|an\s+|ek\s+)?"
+        r"(.+?)(?=\s+in\s+[A-Z]|\s+mein\b|\s*[,.;:]|\s+pay\b|$)",
+        message, re.IGNORECASE)
+    if m:
+        title = _clean_post_title(m.group(1), message)
+        if title:
+            return title
+    m = re.search(
+        r"^(?:mujhe\s+|mujhay\s+|ek\s+|a\s+|an\s+)?(.+?)\s+chahiye\b",
+        message, re.IGNORECASE)
+    if m:
+        title = _clean_post_title(m.group(1), message)
+        if title:
+            return title
+    # Details-only message ("math teacher Quetta 300/hr evening"):
+    # whatever is left after removing city/pay/shift/filler is the
+    # title, when it is a short phrase. "Quetta 300/hr 5-9 PM" leaves
+    # nothing, so the assistant asks for the title instead.
+    if _known_city(message) and (_PAY_RE.search(message) or re.search(
+            r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b", message, re.IGNORECASE)):
+        rest = _PAY_RE.sub(" ", message)
+        rest = re.sub(r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm)?\s*(?:-|–|to)\s*"
+                      r"\d{1,2}(?::\d{2})?\s*(?:am|pm)?\b", " ", rest,
+                      flags=re.IGNORECASE)
+        city = _known_city(rest)
+        if city:
+            rest = re.sub(r"\b" + re.escape(city) + r"\b", " ", rest,
+                          flags=re.IGNORECASE)
+        rest = re.sub(
+            r"\b(morning|afternoon|evening|night|flexible|weekend|shift|"
+            r"job|post|krdo|kardo|kar|do|mein|in|at|rs|pkr|per|hour|hr)\b",
+            " ", rest, flags=re.IGNORECASE)
+        rest = " ".join(re.findall(r"[A-Za-z][A-Za-z&/ -]*", rest)).strip()
+        if rest and len(rest.split()) <= 5:
+            return _clean_post_title(rest, message)
+    # Short freeform answer in a post flow ("Math Teacher" after the
+    # assistant asked for title/city). City/pay-only answers clean to
+    # empty, so they never become a title.
+    if "?" not in message and len(message.split()) <= 5 \
+            and not _QUESTION_RE.search(message):
+        title = _clean_post_title(
+            re.sub(r"\b(post|create|publish|add|job|vacancy|a|an|the|"
+                   r"krdo|kardo|kar|do|please)\b", " ", message,
+                   flags=re.IGNORECASE), message)
+        if title and title.lower() not in (
+                "yes", "no", "ok", "thanks", "thank you", "shukriya",
+                "cancel", "haan"):
+            return title
     return ""
 
 
@@ -585,7 +728,7 @@ def _post_fields(message: str, history, ai: dict) -> dict:
                 if s.strip()][:15]
     # AI extraction fills only what deterministic parsing missed.
     if not fields["title"] and ai.get("title"):
-        fields["title"] = _clean_title(ai["title"])
+        fields["title"] = _clean_post_title(ai["title"], message)
     if not fields["city"] and ai.get("city"):
         fields["city"] = ai["city"]
     if not fields["pay"] and ai.get("pay"):
@@ -725,6 +868,110 @@ def _post_proposal(db, user, message, history):
 # Chat entry point
 # ---------------------------------------------------------------------------
 
+# Confirm variants users actually type after a proposal/draft:
+# "yes post", "haan post krdo", "yes publish", "confirm krdo",
+# "theek hai post kar do". Plain yes/confirm/haan keep working.
+_CONFIRM_RE = re.compile(
+    r"^(yes|yeah|yep|haan|han|ji|jee|ok|okay|theek hai|thik hai|"
+    r"bilkul|sure)?\s*"
+    r"(post|publish|confirm|apply|submit)?\s*"
+    r"(kar do|kardo|krdo|kar dein|kar den|karna hai)?$",
+    re.IGNORECASE)
+
+
+def _is_confirm(text: str) -> bool:
+    low = " ".join(str(text or "").lower().split()).strip(" .!،")
+    if not low:
+        return False
+    m = _CONFIRM_RE.fullmatch(low)
+    if not m:
+        return False
+    # Must contain a confirm word or an explicit confirm/post verb;
+    # a bare "post" is a new intent, not a confirmation. Weak
+    # acknowledgements alone ("ok", "ji", "theek hai") must never
+    # execute a pending proposal — only with a post/apply verb.
+    if m.group(2) == "confirm":
+        return True
+    if m.group(2) and (m.group(1) or m.group(3)):
+        return True
+    if m.group(3) and m.group(1):
+        return True
+    return m.group(1) in ("yes", "haan", "han") and not m.group(2)
+
+
+def _is_strong_confirm(text: str) -> bool:
+    """Confirm with an actual yes/confirm word ("yes post",
+    "confirm krdo"). Weak forms ("apply krdo", "post krdo") are new
+    intents when no proposal is pending, confirmations only when
+    one is."""
+    low = " ".join(str(text or "").lower().split()).strip(" .!،")
+    m = _CONFIRM_RE.fullmatch(low)
+    return bool(m and (m.group(1) or m.group(2) == "confirm"))
+
+
+def _history_context(history) -> Optional[str]:
+    """Multi-turn continuation: what flow was the recent conversation
+    in? 'post_job' when the user asked to post or the assistant asked
+    for title/city (or showed a draft); 'apply_job' when the user
+    asked to apply or the assistant asked which job. History only
+    selects the flow — fields still come from the user's own turns,
+    role/validation/confirm all still apply, so a fabricated history
+    cannot execute anything."""
+    recent = list(history or [])[-6:]
+    for turn in reversed(recent):
+        content = str(turn.get("content") or "")
+        low = content.lower()
+        if turn.get("role") == "user":
+            intent = detect_intent(content, "")
+            if intent:
+                return intent
+            if _kv_pairs(content).get("title"):
+                return "post_job"
+        else:
+            if ("what job title should i post" in low
+                    or "which city" in low and "post" in low
+                    or "draft for your job post" in low
+                    or "shall i publish" in low
+                    or "post a job:" in low):
+                return "post_job"
+            if ("which job should i apply" in low
+                    or "which one should i apply" in low
+                    or "more than one matching job" in low):
+                return "apply_job"
+    return None
+
+
+def _looks_like_details(text: str, context: str) -> bool:
+    """Current message carries the details the assistant asked for
+    (labeled fields or freeform), rather than a new question."""
+    if _QUESTION_RE.search(text):
+        return False
+    kv = _kv_pairs(text)
+    if context == "post_job":
+        if kv.get("title") or kv.get("city") or kv.get("pay"):
+            return True
+        if _known_city(text) and (_PAY_RE.search(text)
+                                  or _parse_shift(text, kv)):
+            return True
+        # Short freeform answer to "title and city?" e.g.
+        # "Math Teacher, Quetta" / "Barista Lahore" / title only
+        # "Math Teacher" / city only "Quetta".
+        if text.lower().strip(" .!") in (
+                "thanks", "thank you", "shukriya", "ok", "no",
+                "cancel", "yes", "haan"):
+            return False
+        return len(text.split()) <= 8 and "?" not in text
+    if context == "apply_job":
+        if text.lower().strip(" .!") in (
+                "thanks", "thank you", "shukriya", "ok", "no",
+                "cancel", "yes", "haan"):
+            return False
+        if re.search(r"#\s*\d+", text) or kv.get("title"):
+            return True
+        return len(text.split()) <= 8 and "?" not in text
+    return False
+
+
 def handle_chat_action(db: Session, user: Optional[User], message: str,
                        history) -> Optional[dict]:
     """Action handling for one chat message. Returns the chat response
@@ -733,7 +980,7 @@ def handle_chat_action(db: Session, user: Optional[User], message: str,
     Suspended/deactivated tokens never reach here: the chat endpoint's
     optional_current_user dependency already 403s them."""
     text = " ".join(str(message or "").split())
-    if user is not None and text.lower().rstrip(".!") in _CONFIRM_WORDS:
+    if user is not None and _is_confirm(text):
         latest = (db.query(PendingAiAction)
                   .filter(PendingAiAction.user_id == user.id,
                           PendingAiAction.status == "pending",
@@ -744,11 +991,54 @@ def handle_chat_action(db: Session, user: Optional[User], message: str,
             check_rate_limit(f"ai-action-confirm:user:{user.id}", 10)
             result = confirm_action(db, user, latest.id)
             return {"reply": result["message"], "action_result": result}
-        return None  # plain 'yes' with nothing pending: normal chat
+        if text.lower().rstrip(".!") in _CONFIRM_WORDS:
+            return None  # plain 'yes' with nothing pending: normal chat
+        if not _is_strong_confirm(text):
+            pass  # "apply krdo"/"post krdo": new intent, handled below
+        else:
+            # "yes post" but no proposal exists (e.g. an older draft was
+            # only shown in chat): never claim it is done. Rebuild a real
+            # proposal from the user's own earlier details when possible,
+            # otherwise say honestly that nothing is pending.
+            context = _history_context(history)
+            if context and user.is_verified and (
+                    (context == "post_job" and user.role == "employer")
+                    or (context == "apply_job" and user.role == "student")):
+                details = next(
+                    (str(h.get("content") or "") for h in reversed(history or [])
+                     if h.get("role") == "user"
+                     and _looks_like_details(str(h.get("content") or ""),
+                                             context)), "")
+                if details:
+                    proposal_reply = (
+                        _post_proposal(db, user, details, history)
+                        if context == "post_job"
+                        else _apply_proposal(db, user, details, history))
+                    if "action_proposal" in proposal_reply:
+                        proposal_reply["reply"] = (
+                            "Nothing was posted/applied yet — here is the "
+                            "real summary to confirm. "
+                            + proposal_reply["reply"])
+                    return proposal_reply
+            return _reply(
+                "Nothing is pending confirmation right now, so nothing "
+                "was posted or applied. Employers: send 'post a job: "
+                "<title> in <city>, Rs <pay>/hr, <shift> shift'. Students: "
+                "send 'apply to the <title> job in <city>'. I will show a "
+                "summary with Confirm/Cancel buttons.")
 
-    intent = detect_intent(text)
+    intent = detect_intent(text, user.role if user is not None else "")
     if intent is None:
-        return None
+        # Multi-turn continuation: "post a job" -> assistant asks
+        # title/city -> user sends details (labeled or freeform).
+        # The details message alone has no post verb, so without this
+        # it fell to the Q&A LLM, which hallucinated a draft and then
+        # "successfully posted" (live transcript bug).
+        context = _history_context(history)
+        if context and _looks_like_details(text, context):
+            intent = context
+        else:
+            return None
     if user is None:
         return _reply(
             "Please log in first — I can only "
@@ -829,9 +1119,12 @@ def confirm_action(db: Session, user: User, action_id: str) -> dict:
                 ApplicationCreate(cover_note=payload.get("cover_note") or ""),
                 user=fresh, db=db)
             return {"ok": True, "type": row.type,
-                    "message": (f"Application submitted for "
-                                f"'{result.job_title}' in {result.job_city}. "
-                                "The employer will review it."),
+                    "message": (f"Application submitted successfully for "
+                                f"job #{result.job_id} '{result.job_title}' "
+                                f"in {result.job_city} "
+                                f"(status: {result.status}). The employer "
+                                "will review it — you can track it in your "
+                                "student Dashboard under Applications."),
                     "application_id": result.id, "job_id": result.job_id,
                     "status": result.status}
         if row.type == "post_job":
@@ -843,9 +1136,14 @@ def confirm_action(db: Session, user: User, action_id: str) -> dict:
                              client_request_id=f"ai-action-{row.id}"[:64])
             result = create_job_endpoint(data, user=fresh, db=db)
             return {"ok": True, "type": row.type,
-                    "message": (f"Job '{result.title}' in {result.city} "
-                                "submitted for admin approval. Students "
-                                "will see it once an admin approves it."),
+                    "message": (f"Job #{result.id} '{result.title}' in "
+                                f"{result.city} submitted successfully — "
+                                "it is now PENDING admin approval, so it "
+                                "is NOT visible on the Jobs page yet. You "
+                                "can see it in your Employer Dashboard "
+                                "with a Pending badge; students will see "
+                                "it on the Jobs page once an admin "
+                                "approves it."),
                     "job_id": result.id,
                     "moderation_status": result.moderation_status,
                     "status": result.moderation_status}
