@@ -15,6 +15,27 @@ import { avatarSectionHTML, bindAvatarSection, emailChangeHTML, bindEmailChange,
 import { formatDate, formatInterviewPKT, matchScoreLabel, todayPKT, addDaysDateStr, mailtoHref, telHref, safeLinkHtml } from "../core/format.js";
 import { shiftPickerHTML, bindShiftPicker } from "./shift-picker.view.js";
 
+// Mirror of backend.pay normalize_pay_value for blur display only;
+// the server re-normalizes and is the authority on validity.
+function normalizePayInput(raw) {
+  const text = String(raw || "").trim().replace(/\s+/g, " ");
+  if (!text) return "";
+  if (/^negotiable$/i.test(text)) return "Negotiable";
+  const m = text.match(/^(?:(?:give\s+)?(?:salary|pay|tankhwah|tankha|wages?)\s*(?:is|:|=)?\s*)?(?:rs\.?|pkr)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k|lakh|lac|hazar|thousand)?(?:\s*-\s*(?:rs\.?|pkr)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k|lakh|lac|hazar|thousand)?)?(?:\s*(?:\/\s*(hr|hour|day|week|month)|per\s+(hour|day|week|month)|(hourly|daily|weekly|monthly)))?$/i);
+  if (!m) return "";
+  const mult = { k: 1e3, thousand: 1e3, hazar: 1e3, lakh: 1e5, lac: 1e5 };
+  const amounts = [[m[1], m[2]], ...(m[3] ? [[m[3], m[4]]] : [])]
+    .map(([n, x]) => parseFloat(n.replace(/,/g, "")) * (x ? mult[x.toLowerCase()] : 1));
+  if (amounts.length === 2 && !m[2] && m[4] && amounts[0] < 1000)
+    amounts[0] *= mult[m[4].toLowerCase()];
+  const unitWord = (m[5] || m[6] || m[7] || "").toLowerCase();
+  const unit = { hr: "/hr", hour: "/hr", hourly: "/hr", day: "/day", daily: "/day",
+    week: "/week", weekly: "/week", month: "/month", monthly: "/month" }[unitWord]
+    || (/\b(salary|tankhwah|tankha|k|lakh|lac|hazar|thousand)\b/i.test(text)
+      ? "/month" : amounts[0] < 2000 ? "/hr" : "/month");
+  return `Rs ${amounts.map(a => Math.round(a)).join("-")}${unit}`;
+}
+
 let currentApplicants = []; // module-scoped: applicant PII never goes on window
 export function clearApplicantsCache() {
   currentApplicants = [];
@@ -389,7 +410,7 @@ function openPostModal(editJob = null, duplicate = false) {
                 ${categories.map(c => `<option ${editJob?.category === c ? "selected" : ""}>${escape(c)}</option>`).join("")}
               </select>
             </div>
-            <div class="field"><label>Pay</label><input class="input" name="pay" maxlength="60" placeholder="Rs 300/hr" value="${escape(editJob?.pay || "")}" /></div>
+            <div class="field"><label>Pay</label><input class="input" name="pay" maxlength="60" placeholder="Rs 300/hr or 30k/month" value="${escape(editJob?.pay || "")}" /><div class="text-xs text-muted mt-1">Write it your way — "30k/month", "Rs 400/hr" and "Negotiable" all work</div></div>
             <div class="field"><label>Job type</label>
               <select class="select" name="job_type">${jobTypes.map(t => `<option ${editJob?.job_type === t ? "selected" : ""}>${escape(t)}</option>`).join("")}</select>
             </div>
@@ -427,6 +448,13 @@ function openPostModal(editJob = null, duplicate = false) {
   // "5-9 PM" prefills as canonical "Evening (5–9 PM)" without
   // counting as an employer edit.
   const shiftPicker = bindShiftPicker(form);
+  // Show the employer the canonical pay on blur ("30k/month" ->
+  // "Rs 30000/month"), mirroring backend.pay; unparseable text is
+  // left alone for the server's error message to explain.
+  form.querySelector('[name="pay"]')?.addEventListener("blur", (e) => {
+    const v = normalizePayInput(e.target.value);
+    if (v) e.target.value = v;
+  });
   const initialValues = {};
   form.querySelectorAll("input, textarea, select").forEach(el => {
     if (el.name) initialValues[el.name] = el.value;

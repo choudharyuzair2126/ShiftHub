@@ -33,6 +33,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..cities import CITIES, looks_gibberish, validate_city
+from ..pay import PAY_SEARCH_RE, normalize_pay
 from ..models import (Application, BlockedUser, Job, PendingAiAction,
                       User, blocked_pair_exists, pkt_today)
 from ..ratelimit import check_rate_limit
@@ -201,85 +202,11 @@ def _known_city(text: str) -> str:
     return ""
 
 
-# Pay as employers actually write it: "400/hr", "Rs 30,000/month",
-# "30k/month", "salary 30k", "give salary 30k per month",
-# "tankhwah 35k", "1.5 lakh monthly", "800/day". A bare amount with
-# no unit/multiplier only counts after a pay word (salary/pay/
-# tankhwah), so shift times ("5 to 12pm") are never read as pay.
-_PAY_AMOUNT = r"\d[\d,]*(?:\.\d+)?\s*(?:k|lakh|lac|hazar|thousand)?"
-_PAY_UNIT = (r"(?:/\s*(?:hr|hour|day|week|month)"
-             r"|per\s+(?:hour|day|week|month)"
-             r"|hourly|daily|weekly|monthly)")
-_PAY_RE = re.compile(
-    r"(negotiable"
-    # Pay word + amount, unit optional: "salary 30k", "tankhwah 35000"
-    r"|\b(?:salary|pay|tankhwah|tankha|wages?)\b\s*(?:is|:|=)?\s*"
-    r"(?:rs\.?|pkr)?\s*" + _PAY_AMOUNT +
-    r"(?:\s*-\s*(?:rs\.?|pkr)?\s*" + _PAY_AMOUNT + r")?"
-    r"(?:\s*" + _PAY_UNIT + r")?"
-    # Amount with k/lakh multiplier, unit optional: "30k", "1.5 lakh/month"
-    r"|(?:rs\.?|pkr)?\s*\d[\d,]*(?:\.\d+)?\s*(?:k|lakh|lac|hazar|thousand)\b"
-    r"(?:\s*-\s*(?:rs\.?|pkr)?\s*" + _PAY_AMOUNT + r")?"
-    r"(?:\s*" + _PAY_UNIT + r")?"
-    # Plain amount must carry a unit: "400/hr", "Rs 30,000 per month"
-    r"|(?:rs\.?|pkr)?\s*\d[\d,]*\s*"
-    r"(?:-\s*(?:rs\.?|pkr)?\s*\d[\d,]*)?\s*" + _PAY_UNIT + r")",
-    re.IGNORECASE)
-_UNIT = {"hr": "/hr", "hour": "/hr", "hourly": "/hr", "day": "/day",
-         "daily": "/day", "week": "/week", "weekly": "/week",
-         "month": "/month", "monthly": "/month"}
-_MULTIPLIER = {"k": 1000, "thousand": 1000, "hazar": 1000,
-               "lakh": 100000, "lac": 100000}
-
-
-def _normalize_pay(raw: str) -> str:
-    """'400 per hour' / 'salary 30k/month' / 'Rs. 40,000 per month'
-    -> 'Rs 400/hr' / 'Rs 30000/month' / 'Rs 40000/month'. Employer-
-    given pay is always used as given; '' only when nothing pay-like
-    is present (caller may then suggest)."""
-    text = " ".join(str(raw or "").split())
-    if text.lower() == "negotiable":
-        return "Negotiable"
-    m = _PAY_RE.search(text)
-    if not m:
-        # Bare amount only counts as pay in an explicit pay: field.
-        amounts = re.findall(r"\d[\d,]*", text)
-        if amounts and re.fullmatch(r"(rs\.?|pkr)?\s*\d[\d,]*", text,
-                                    re.IGNORECASE):
-            amount = int(amounts[0].replace(",", ""))
-            return f"Rs {amount}/hr" if amount < 2000 else f"Rs {amount}/month"
-        return ""
-    found = m.group(1)
-    if found.lower() == "negotiable":
-        return "Negotiable"
-    parts = re.findall(
-        r"(\d[\d,]*(?:\.\d+)?)\s*(k|lakh|lac|hazar|thousand)?\b",
-        found, re.IGNORECASE)
-    amounts = []
-    for num, mult in parts:
-        value = float(num.replace(",", ""))
-        if mult:
-            value *= _MULTIPLIER[mult.lower()]
-        amounts.append(value)
-    # "30-35k/month": the trailing k applies to both ends.
-    if len(amounts) == 2 and not parts[0][1] and parts[1][1] \
-            and amounts[0] < 1000:
-        amounts[0] *= _MULTIPLIER[parts[1][1].lower()]
-    amounts = [str(int(round(a))) for a in amounts]
-    unit_m = re.search(
-        r"(?:/|per\s+)(hr|hour|day|week|month)\b"
-        r"|\b(hourly|daily|weekly|monthly)\b", found, re.IGNORECASE)
-    if unit_m:
-        unit = _UNIT[(unit_m.group(1) or unit_m.group(2)).lower()]
-    elif re.search(r"\b(salary|tankhwah|tankha)\b", found, re.IGNORECASE):
-        unit = "/month"  # salary/tankhwah is monthly unless stated
-    elif re.search(r"\b(k|lakh|lac|hazar|thousand)\b", found,
-                   re.IGNORECASE):
-        unit = "/month"  # bare "30k" from an employer means monthly
-    else:
-        unit = "/hr" if int(amounts[0]) < 2000 else "/month"
-    return f"Rs {'-'.join(amounts)}{unit}"
-
+# Pay parsing lives in backend.pay (shared with the job form
+# schema validator) so chat and form accept exactly the same
+# forms: "30k/month", "salary 30k", "1.5 lakh monthly", ...
+_PAY_RE = PAY_SEARCH_RE
+_normalize_pay = normalize_pay
 
 def _parse_shift(text: str, kv: dict) -> str:
     # "Time: 5-9PM" is a shift, same as "Shift: ...".

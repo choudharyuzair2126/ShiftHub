@@ -6,6 +6,7 @@ from pydantic import BaseModel, EmailStr, Field, field_validator, model_validato
 
 from .cities import validate_address, validate_city_fast, validate_title
 from .models import pkt_today
+from .pay import normalize_pay_value
 from .shift import normalize_shift, shift_error
 
 
@@ -117,38 +118,12 @@ def _job_type_checked(v):
     raise ValueError(f"Job type must be one of: {', '.join(JOB_TYPES)}")
 
 
-_PAY_RE = re.compile(
-    r"^(negotiable|"
-    r"(rs\.?|pkr)?\s*\d[\d,]*\s*(-\s*(rs\.?|pkr)?\s*\d[\d,]*)?\s*"
-    r"(/\s*(hr|hour|day|week|month)|per\s+(hour|day|week|month))?)$",
-    re.IGNORECASE,
-)
-
-
 def _pay_checked(v):
-    if v is None or (isinstance(v, str) and not v.strip()):
-        return ""
-    v = " ".join(str(v).strip().split())
-    if not _PAY_RE.match(v):
-        raise ValueError("Pay must look like 'Rs 300/hr', 'Rs 1500/day', "
-                         "'Rs 40000/month' or 'Negotiable'")
-    if v.lower() != "negotiable":
-        amounts = [int(a.replace(",", "")) for a in re.findall(r"\d[\d,]*", v)]
-        low = v.lower()
-        if "/hr" in low or "per hour" in low or "hour" in low:
-            maximum = 10000
-        elif "/day" in low or "per day" in low:
-            maximum = 50000
-        elif "/week" in low or "per week" in low:
-            maximum = 100000
-        else:  # /month or unitless
-            maximum = 200000
-        if (not amounts or any(a < 50 or a > maximum for a in amounts)
-                or (len(amounts) == 2 and amounts[0] > amounts[1])):
-            raise ValueError(
-                "Pay amount looks unrealistic — enter a real amount like "
-                "'Rs 300/hr' or 'Rs 40000/month'")
-    return v
+    # Canonicalize however the employer wrote it ("30k/month",
+    # "salary 30k", "1.5 lakh/month") to the stored form
+    # ("Rs 30000/month"); gibberish/unrealistic amounts raise the
+    # user-facing ValueError from backend.pay.
+    return normalize_pay_value(v)
 
 
 def _non_empty(v):
@@ -385,6 +360,18 @@ class JobDraftResponse(BaseModel):
         caps = {"title": 150, "description": 5000, "city": 80,
                 "address": 200, "pay": 60}
         return str(v or "").strip()[:caps[info.field_name]]
+
+    @field_validator("pay", mode="after")
+    @classmethod
+    def _pay_safe(cls, v):
+        # Canonicalize an AI-written pay ("30k/month" ->
+        # "Rs 30000/month"); an unparseable/unrealistic one becomes
+        # empty rather than filling the form with a value the
+        # create endpoint would then reject.
+        try:
+            return normalize_pay_value(v)
+        except ValueError:
+            return ""
 
     @field_validator("category", mode="before")
     @classmethod
