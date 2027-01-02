@@ -19,7 +19,7 @@ function notFoundCTAs() {
 }
 
 function emptyState(icon, title, message) {
-  return `<div class="container section"><div class="empty"><div class="empty__icon">${icon}</div><h3>${escape(title)}</h3><p>${escape(message)}</p><div class="flex gap-2" style="justify-content:center;flex-wrap:wrap">${notFoundCTAs()}</div></div></div>`;
+  return `<div class="container section detail-page"><div class="empty detail-empty"><div class="empty__icon">${icon}</div><h3>${escape(title)}</h3><p>${escape(message)}</p><div class="flex gap-2" style="justify-content:center;flex-wrap:wrap">${notFoundCTAs()}</div></div></div>`;
 }
 
 function memberSinceLabel(value) {
@@ -61,34 +61,56 @@ export async function employerProfileView(ctx) {
 
   const verified = employer.verification_status === "verified";
   return `
-  <section class="section">
+  <section class="section detail-page">
     <div class="container detail-wrap">
       ${isAdmin ? `<a href="#/admin" class="text-sm pg-back">← Back to Admin Panel</a>` : `<a href="#/jobs" class="text-sm pg-back">← Back to jobs</a>`}
       <div class="card detail-card">
-        <div class="profile-head">
-          ${avatarHtml(employer, { size: 84 })}
-          <div style="flex:1;min-width:220px">
-            <h1>${escape(name)}</h1>
-            ${employer.company_name && employer.full_name && employer.full_name !== employer.company_name
-              ? `<div class="text-muted">${escape(employer.full_name)}</div>` : ""}
-            <div class="mt-2">${verificationBadge(employer.verification_status)}</div>
-            <div class="profile-meta">
-              ${employer.city ? `<span>${icons.pin} ${escape(employer.city)}</span>` : ""}
-              ${memberSince ? `<span>${icons.calendar} On ShiftHub since ${escape(memberSince)}</span>` : ""}
-              <span>${icons.briefcase} ${jobs.length} ${jobs.length === 1 ? "job" : "jobs"} listed</span>
+        <div class="profile-cover">
+          <div class="profile-head">
+            <span class="profile-cover__avatar">${avatarHtml(employer, { size: 96 })}</span>
+            <div style="flex:1;min-width:220px">
+              <h1>${escape(name)}</h1>
+              ${employer.company_name && employer.full_name && employer.full_name !== employer.company_name
+                ? `<div class="profile-cover__sub">${escape(employer.full_name)}</div>` : ""}
+              <div class="mt-2">${verificationBadge(employer.verification_status)}</div>
+              <div class="profile-meta">
+                ${employer.city ? `<span>${icons.pin} ${escape(employer.city)}</span>` : ""}
+                ${memberSince ? `<span>${icons.calendar} On ShiftHub since ${escape(memberSince)}</span>` : ""}
+                <span>${icons.briefcase} ${jobs.length} ${jobs.length === 1 ? "job" : "jobs"} listed</span>
+              </div>
             </div>
           </div>
         </div>
+
+        <div class="profile-stats">
+          <div class="profile-stat profile-stat--jobs">
+            <div class="profile-stat__label">${icons.briefcase} Jobs listed</div>
+            <div class="profile-stat__value">${jobs.length}</div>
+          </div>
+          ${employer.city ? `<div class="profile-stat profile-stat--city">
+            <div class="profile-stat__label">${icons.pin} Location</div>
+            <div class="profile-stat__value">${escape(employer.city)}</div>
+          </div>` : ""}
+          ${memberSince ? `<div class="profile-stat profile-stat--since">
+            <div class="profile-stat__label">${icons.calendar} On ShiftHub since</div>
+            <div class="profile-stat__value">${escape(memberSince)}</div>
+          </div>` : ""}
+          <div class="profile-stat ${verified ? "profile-stat--verified" : "profile-stat--unverified"}">
+            <div class="profile-stat__label">${icons.shield} Verification</div>
+            <div class="profile-stat__value">${verified ? "Verified" : "Not verified"}</div>
+          </div>
+        </div>
+
         ${verified
-          ? `<div class="detail-alerts"><div class="pg-alert">${icons.shield}<p><b>Verified employer.</b> This business sent photos of its premises and a ShiftHub admin reviewed them. Jobs below were also checked by an admin before they were published.</p></div></div>`
+          ? `<div class="detail-alerts"><div class="pg-alert pg-alert--verified">${icons.shield}<p><b>Verified employer.</b> This business sent photos of its premises and a ShiftHub admin reviewed them. Jobs below were also checked by an admin before they were published.</p></div></div>`
           : `<div class="detail-alerts"><div class="pg-alert">${icons.alert}<p><b>This employer is not verified by ShiftHub yet.</b> We have not reviewed photos of the business, although each job below was checked by an admin before it was published. Apply carefully, meet at the business address, and do not pay any fee to anyone.</p></div></div>`}
-        ${employer.bio ? `<div class="detail-body"><h2>About</h2><p>${escape(employer.bio)}</p></div>` : ""}
+        ${employer.bio ? `<div class="detail-body profile-about"><div class="detail-panel detail-panel--about"><h2>${icons.building} About</h2><p>${escape(employer.bio)}</p></div></div>` : ""}
       </div>
 
-      <h2 class="profile-jobs-head">Jobs from ${escape(name)}</h2>
+      <h2 class="profile-jobs-head">Jobs from ${escape(name)}${jobs.length ? ` <span class="similar-head__count">${jobs.length} listed</span>` : ""}</h2>
       ${jobs.length
         ? `<div class="job-grid">${jobs.map(jobCardHTML).join("")}</div>`
-        : `<div class="empty jobs-empty"><div class="empty__icon">${icons.briefcase}</div><h3>No jobs listed right now</h3><p>Check back later${isAdmin ? "." : ", or browse other jobs."}</p>${isAdmin ? `<a href="#/admin" class="btn btn--primary mt-4">Open Admin Panel</a>` : `<a href="#/jobs" class="btn btn--primary mt-4">Browse jobs</a>`}</div>`}
+        : `<div class="empty jobs-empty"><div class="empty__icon">${icons.briefcase}</div><h3>No jobs listed right now</h3><p>Check back later${isAdmin ? "." : ", or browse other jobs."}</p><div class="jobs-empty__cta">${isAdmin ? `<a href="#/admin" class="btn btn--primary">Open Admin Panel</a>` : `<a href="#/jobs" class="btn btn--primary">${icons.search} Browse jobs</a>`}</div></div>`}
     </div>
   </section>`;
 }

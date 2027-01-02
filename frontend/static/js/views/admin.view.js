@@ -46,6 +46,10 @@ function disableRowButtons(btn) {
   btns.forEach(x => { x.disabled = true; });
   return () => btns.forEach(x => { x.disabled = false; });
 }
+// v32 presentation helpers: initials disc + tone class from a name.
+const vaInitials = (name) => String(name || "?").trim().split(/\s+/).filter(Boolean)
+  .slice(0, 2).map(w => w[0].toUpperCase()).join("") || "?";
+const vaTone = (seed) => `va-tone-${[...String(seed ?? "")].reduce((a, c) => a + c.charCodeAt(0), 0) % 6}`;
 const onAdminPage = () =>
   window.location.hash.replace(/^#/, "").split("?")[0] === "/admin";
 
@@ -122,15 +126,23 @@ export async function adminDashboardView() {
   setTimeout(loadAdmin, 0);
   return `
   <section class="section admin-page"><div class="container admin-shell">
-    <header class="admin-head">
-      <p class="admin-eyebrow">Admin panel</p>
+    <header class="admin-head va-admin-head">
+      <span class="va-admin-head__orb va-admin-head__orb--a" aria-hidden="true"></span>
+      <span class="va-admin-head__orb va-admin-head__orb--b" aria-hidden="true"></span>
+      <p class="admin-eyebrow">${icons.shield} Admin panel</p>
       <h1 class="admin-title">ShiftHub admin</h1>
       <p class="admin-lede">Review verification requests, manage users and jobs. Every action is recorded in the audit log.</p>
+      <div class="va-admin-head__chips" aria-hidden="true">
+        <span>${icons.check} Approve / reject queues</span>
+        <span>${icons.users} Users &amp; verification</span>
+        <span>${icons.briefcase} Job moderation</span>
+        <span>${icons.doc} Audit-logged actions</span>
+      </div>
     </header>
     <div id="admin-stats" class="admin-stats"><p class="text-muted">Loading stats…</p></div>
     <div class="admin-tabs" id="admin-tabs">
-      ${[["verifications", "Verification queue"], ["users", "Users"], ["jobs", "Jobs"], ["contact", "Contact messages"], ["applications", "Applications"], ["audit", "Audit log"], ["broadcast", "Broadcast"], ["account", "Account"]]
-        .map(([key, label]) => `<button class="btn btn--sm admin-tab${key === activeTab ? " is-active" : ""}" data-admin-tab="${key}">${label}</button>`).join("")}
+      ${[["verifications", "Verification queue", icons.shield], ["users", "Users", icons.users], ["jobs", "Jobs", icons.briefcase], ["contact", "Contact messages", icons.chat], ["applications", "Applications", icons.doc], ["audit", "Audit log", icons.clock], ["broadcast", "Broadcast", icons.bell], ["account", "Account", icons.eye]]
+        .map(([key, label, icon]) => `<button class="btn btn--sm admin-tab${key === activeTab ? " is-active" : ""}" data-admin-tab="${key}">${icon}<span>${label}</span></button>`).join("")}
     </div>
     <div id="admin-content" class="admin-content"><p class="text-muted">Loading…</p></div>
   </div></section>`;
@@ -160,17 +172,24 @@ async function loadStats() {
     if (seq !== statsSeq) return;
     const target = document.getElementById("admin-stats");
     if (target) target.innerHTML = [
-      ["Pending verifications", s.pending_verifications],
-      ["Jobs pending approval", s.pending_jobs ?? 0],
-      ["Students", s.students], ["Employers", s.employers],
-      ["Verified users", s.verified_users], ["Active jobs", `${s.active_jobs} / ${s.total_jobs}`],
-      ["Applications", s.total_applications],
-      ["Unread contact messages", s.unread_contact_messages ?? 0],
-    ].map(([label, value]) => `<div class="stat admin-stat"><div class="stat__value">${escape(value)}</div><div class="stat__label">${escape(label)}</div></div>`).join("");
+      ["Pending verifications", s.pending_verifications, icons.shield, "va-tone-2", "Waiting for review"],
+      ["Jobs pending approval", s.pending_jobs ?? 0, icons.briefcase, "va-tone-5", "Waiting for moderation"],
+      ["Students", s.students, icons.users, "va-tone-1", "Registered students"],
+      ["Employers", s.employers, icons.building, "va-tone-0", "Registered employers"],
+      ["Verified users", s.verified_users, icons.check, "va-tone-1", "Identity verified"],
+      ["Active jobs", `${s.active_jobs} / ${s.total_jobs}`, icons.star, "va-tone-4", "Live out of all jobs"],
+      ["Applications", s.total_applications, icons.doc, "va-tone-3", "Submitted by students"],
+      ["Unread contact messages", s.unread_contact_messages ?? 0, icons.chat, "va-tone-2", "In the contact inbox"],
+    ].map(([label, value, icon, tone, sub]) => `<div class="stat admin-stat">
+        <span class="va-stat__disc ${tone}" aria-hidden="true">${icon}</span>
+        <span class="va-stat__body"><span class="stat__value">${escape(value)}</span>
+        <span class="stat__label" style="display:block">${escape(label)}</span>
+        <span class="va-stat__sub" style="display:block">${escape(sub)}</span></span></div>`).join("")
+      + adminChartHTML(s);
     const contactTab = document.querySelector('[data-admin-tab="contact"]');
     if (contactTab) {
       const unread = Number(s.unread_contact_messages ?? 0);
-      contactTab.textContent = unread > 0 ? `Contact messages (${unread})` : "Contact messages";
+      contactTab.innerHTML = `${icons.chat}<span>${unread > 0 ? `Contact messages (${unread})` : "Contact messages"}</span>`;
     }
   } catch (e) {
     if (seq !== statsSeq) return;
@@ -181,6 +200,58 @@ async function loadStats() {
       target.querySelector("[data-stats-retry]")?.addEventListener("click", loadStats);
     }
   }
+}
+
+// CSS bar + donut chart built ONLY from the stats payload already
+// fetched by loadStats (adminVM.stats): students / employers / admins,
+// verified users, active jobs, applications. Zero-safe: bars sit at 0
+// on their track and the donut falls back to an empty ring.
+function adminChartHTML(s) {
+  const num = (v) => Math.max(0, Number(v) || 0);
+  const bars = [
+    ["Students", num(s.students), "linear-gradient(90deg,var(--va-teal),var(--va-cyan))"],
+    ["Employers", num(s.employers), "linear-gradient(90deg,var(--va-indigo),var(--va-violet))"],
+    ["Verified users", num(s.verified_users), "linear-gradient(90deg,var(--va-green),var(--va-teal))"],
+    ["Active jobs", num(s.active_jobs), "linear-gradient(90deg,var(--va-sky),var(--va-indigo))"],
+    ["Applications", num(s.total_applications), "linear-gradient(90deg,var(--va-amber),var(--va-orange),var(--va-rose))"],
+  ];
+  const max = Math.max(1, ...bars.map(([, v]) => v));
+  const slices = [
+    ["Students", num(s.students), "#14b8a6"],
+    ["Employers", num(s.employers), "#6366f1"],
+    ["Admins", num(s.admins), "#f97316"],
+  ];
+  const total = num(s.total_users) || slices.reduce((a, [, v]) => a + v, 0);
+  let acc = 0;
+  const stops = total > 0 ? slices.filter(([, v]) => v > 0).map(([, v, color]) => {
+    const from = (acc / total) * 360; acc += v;
+    return `${color} ${from.toFixed(1)}deg ${((acc / total) * 360).toFixed(1)}deg`;
+  }).join(", ") : "";
+  const donutBg = stops
+    ? `background:conic-gradient(${stops})`
+    : "background:conic-gradient(color-mix(in srgb,var(--va-indigo) 16%,var(--c-bg-muted)) 0deg 360deg)";
+  return `<div class="va-chart">
+    <div>
+      <h2 class="va-chart__title">${icons.star} Platform at a glance</h2>
+      <p class="va-chart__sub">Live counts from the admin stats — bars scale to the largest value.</p>
+      <div class="va-bars" role="img" aria-label="${escape(bars.map(([l, v]) => `${l}: ${v}`).join(", "))}">
+        ${bars.map(([label, value, grad]) => `<div class="va-bar">
+          <span class="va-bar__label">${escape(label)}</span>
+          <span class="va-bar__track"><span class="va-bar__fill" style="display:block;width:${((value / max) * 100).toFixed(1)}%;background:${grad}"></span></span>
+          <span class="va-bar__value">${escape(value)}</span></div>`).join("")}
+      </div>
+    </div>
+    <div class="va-donut-wrap">
+      <div class="va-donut" style="${donutBg}" role="img"
+        aria-label="Users by role: ${escape(slices.map(([l, v]) => `${l} ${v}`).join(", "))}">
+        <div class="va-donut__center"><b>${escape(total)}</b><span>Total users</span></div>
+      </div>
+      <div class="va-legend">
+        ${slices.map(([label, value, color]) => `<div class="va-legend__row">
+          <span class="va-legend__dot" style="background:${color}"></span>${escape(label)}<b>${escape(value)}</b></div>`).join("")}
+      </div>
+    </div>
+  </div>`;
 }
 
 function loadTab() {
@@ -373,11 +444,14 @@ async function loadVerifications() {
 
 function verificationCardHTML(r) {
   return `
-    <div class="card admin-card admin-verify-card" data-verification-card="${escape(r.id)}">
+    <div class="card admin-card admin-verify-card va-verify--${escape(r.status)}" data-verification-card="${escape(r.id)}">
       <div class="card__head">
-        <div>
+        <div class="va-verify-head">
+          <span class="va-avatar ${vaTone(r.organization || r.user_name || r.id)}" aria-hidden="true">${escape(vaInitials(r.organization || r.user_name))}</span>
+          <div>
           <div class="card__title">${escape(r.organization || "—")} ${verificationBadge(r.status === "approved" ? "verified" : r.status, r.role)}</div>
           <div class="text-muted text-sm">${escape(r.user_name || "")} · ${escape(r.role)} · ${escape(r.user_email || "")}${r.user_phone ? ` · ${escape(r.user_phone)}` : ""}${r.user_city ? ` · ${escape(r.user_city)}` : ""}</div>
+          </div>
         </div>
         <span class="badge badge--slate admin-chip">${escape(r.status)}</span>
       </div>
@@ -547,9 +621,9 @@ function userRowHTML(u) {
     <td><div class="flex gap-2" style="align-items:center">
       <span style="display:inline-flex;line-height:0;flex:none">${avatarHtml({ id: u.id, has_avatar: !!u.has_avatar, name: u.full_name || "", company: u.company_name || "" })}</span>
       <span><b>${escape(u.full_name)}</b><div class="text-xs text-muted">${escape(u.email)}${u.company_name ? ` · ${escape(u.company_name)}` : ""}${u.is_suspended ? ` · <span class="admin-flag">Suspended</span>` : ""}${u.is_deactivated ? ` · <span class="admin-flag">Deactivated</span>` : ""}${u.is_locked ? ` · <span class="admin-flag">${escape(lockedLabel(u))}</span>` : ""}${u.is_primary_admin ? ` · <span class="badge badge--brand admin-chip">Primary admin</span>` : ""}</div>${u.is_suspended && u.suspension_reason ? `<div class="text-xs text-danger" style="white-space:pre-wrap;word-break:break-word">Reason: ${escape(u.suspension_reason)}</div>` : ""}</span></div></td>
-    <td>${escape(u.role)}</td>
+    <td><span class="va-role va-role--${escape(u.role)}">${escape(u.role)}</span></td>
     <td>${verificationBadge(u.verification_status, u.role === "student" ? "student" : "employer")}</td>
-    <td>${escape(u.jobs_count)} / ${escape(u.applications_count)}</td>
+    <td><span class="va-count">${escape(u.jobs_count)} / ${escape(u.applications_count)}</span></td>
     <td><div class="admin-actions admin-actions--cell">
       <button class="btn btn--ghost btn--sm" data-user-view="${escape(u.id)}">${icons.eye} View profile</button>
       ${u.role !== "admin" ? `
@@ -891,10 +965,10 @@ function moderationBadge(j) {
 
 function adminJobRowHTML(j) {
   return `<tr>
-    <td><b>${escape(j.title)}</b>
+    <td><div class="va-job-cell"><span class="va-job-disc ${vaTone(j.category || j.title)}" aria-hidden="true">${icons.briefcase}</span><div><b>${escape(j.title)}</b>
       <div class="text-xs text-muted">${escape(j.city)}${j.address ? ` · ${escape(j.address)}` : ""} · ${escape(j.pay || "Negotiable")} · ${escape(j.category)} · ${escape(j.job_type)}${j.shift ? ` · ${escape(j.shift)}` : ""}</div>
       ${j.deadline ? `<div class="text-xs mt-1">${deadlineHtml(j)}</div>` : ""}
-      ${j.moderation_status === "rejected" && j.rejection_reason ? `<div class="text-xs" style="color:var(--c-danger)">Reason: ${escape(j.rejection_reason)}</div>` : ""}</td>
+      ${j.moderation_status === "rejected" && j.rejection_reason ? `<div class="text-xs" style="color:var(--c-danger)">Reason: ${escape(j.rejection_reason)}</div>` : ""}</div></div></td>
     <td>${escape(j.company_name || j.employer_name || "—")}<div>${verificationBadge(j.employer_verification_status)}</div></td>
     <td>${escape(j.applicant_count ?? j.applications_count ?? 0)}${(j.views_count ?? j.view_count ?? j.views ?? 0) != null ? `<div class="text-xs text-muted">${escape(j.views_count ?? j.view_count ?? j.views ?? 0)} views</div>` : ""}</td>
     <td>${moderationBadge(j)}</td>
@@ -1060,10 +1134,13 @@ function contactCardHTML(m) {
   return `
     <div class="card admin-card admin-contact-card" data-contact-card="${escape(m.id)}" data-contact-read-state="${m.is_read ? "read" : "unread"}" ${m.is_read ? "" : 'style="border-left:3px solid var(--brand-600)"'}>
       <div class="card__head">
-        <div>
+        <div class="va-verify-head">
+          <span class="va-avatar ${vaTone(m.name || m.email || m.id)}" aria-hidden="true">${escape(vaInitials(m.name || m.email))}</span>
+          <div>
           <div class="card__title">${escape(m.subject)} ${m.is_read ? "" : '<span class="badge badge--amber admin-chip" data-unread-badge>Unread</span>'} ${m.email_mismatch ? '<span class="badge badge--amber admin-chip">Email differs from account</span>' : ""}</div>
           <div class="text-muted text-sm">${escape(m.name)} · <a href="${escape(mailtoHref(m.email))}">${escape(m.email)}</a>${m.user_id ? ` · user #${escape(m.user_id)}` : " · guest"}</div>
           ${m.email_mismatch ? `<div class="text-xs mt-1 admin-warning">This sender is signed in as a ShiftHub user, but the email above is not their account email. A reply goes to the address above — check it is really them before sending anything sensitive.</div>` : ""}
+          </div>
         </div>
         <span class="text-xs text-muted">${escape(formatDateTime(m.created_at))}</span>
       </div>
@@ -1350,7 +1427,7 @@ async function loadApplications(append = false, keepControls = false) {
         <td>${escape(a.student_name || "—")}</td>
         <td>${escape(a.employer_name || "—")}</td>
         <td>${escape(matchScoreLabel(a.match_score))}</td>
-        <td><span class="badge badge--slate admin-chip">${escape(a.status)}</span></td>
+        <td><span class="badge admin-chip ${/reject|withdraw/i.test(a.status || "") ? "badge--rose" : /hire|accept|shortlist|interview/i.test(a.status || "") ? "badge--mint" : /pending|applied|review/i.test(a.status || "") ? "badge--amber" : "badge--slate"}">${escape(a.status)}</span></td>
         <td>${escape(formatDate(a.created_at))}</td></tr>`;
     if (append) {
       list.querySelector("[data-admin-load-more-wrap]")?.remove();

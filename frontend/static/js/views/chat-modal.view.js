@@ -33,6 +33,10 @@ function applyBlockedFields(src) {
   }
 }
 
+// v32 presentation helpers: initials disc + tone class from a name.
+const vaInitials = (name) => String(name || "?").trim().split(/\s+/).filter(Boolean)
+  .slice(0, 2).map(w => w[0].toUpperCase()).join("") || "?";
+const vaTone = (seed) => `va-tone-${[...String(seed ?? "")].reduce((a, c) => a + c.charCodeAt(0), 0) % 6}`;
 function stopPolling() {
   if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
 }
@@ -59,7 +63,7 @@ export async function openChatModal(appId, otherPersonName = null, jobTitle = nu
   root.innerHTML = `
     <div class="modal-backdrop ap-backdrop" data-close>
       <div class="modal ap-modal ap-chat-modal ap-chat-modal--loading" data-modal>
-        <div class="text-muted">Loading chat…</div>
+        <div class="va-chat-loading"><span class="va-chat-loading__disc" aria-hidden="true">${icons.chat}</span>Loading chat…</div>
       </div>
     </div>`;
   const loadingEl = currentModalEl();
@@ -88,12 +92,15 @@ export async function openChatModal(appId, otherPersonName = null, jobTitle = nu
     <div class="modal-backdrop ap-backdrop" data-close>
       <div class="modal ap-modal ap-chat-modal" data-modal data-chat-app-id="${escape(appId)}">
         <div class="ap-chat-head">
-          <div style="min-width:0">
+          <div class="va-chat-head-main">
+            <span class="va-avatar ${vaTone(otherPersonName || "Chat")}" aria-hidden="true">${escape(vaInitials(otherPersonName || "Chat"))}</span>
+            <div style="min-width:0">
             <h3 class="ap-chat-title">${escape(otherPersonName || "Chat")}</h3>
-            <div class="text-xs text-muted">Re: ${escape(jobTitle || "Job")}</div>
+            <div class="va-chat-job">${icons.briefcase}<span>Re: ${escape(jobTitle || "Job")}</span></div>
             <div class="flex gap-2 mt-1" style="flex-wrap:wrap">
               <button class="btn btn--ghost btn--sm" data-chat-block ${state.otherUserId ? "" : "disabled"}>${blockButtonLabel()}</button>
               <button class="btn btn--ghost btn--sm" data-chat-report ${state.otherUserId ? "" : "disabled"}>${icons.flag} Report</button>
+            </div>
             </div>
           </div>
           <button class="btn btn--icon btn--ghost ap-close" data-close aria-label="Close">${icons.x}</button>
@@ -104,7 +111,7 @@ export async function openChatModal(appId, otherPersonName = null, jobTitle = nu
         </div>
         <form id="chat-form" class="ap-chat-form">
           <input class="input" id="chat-input" placeholder="Type a message…" autocomplete="off" maxlength="2000" required ${isBlocked() ? "disabled" : ""} />
-          <button class="btn btn--primary" type="submit" id="chat-send-btn" ${isBlocked() ? "disabled" : ""}>Send</button>
+          <button class="btn btn--primary" type="submit" id="chat-send-btn" ${isBlocked() ? "disabled" : ""}>Send ${icons.arrowRight}</button>
         </form>
       </div>
     </div>`;
@@ -171,7 +178,7 @@ function blockedBannerHTML() {
   if (state.blockedByThem) lines.push("You are blocked by this user. Messages can't be sent.");
   if (!lines.length) lines.push("This conversation is blocked. Messages can't be sent.");
   return `<div class="text-sm ap-blocked-banner">
-    ${lines.join("<br>")}</div>`;
+    <span class="va-blocked-disc" aria-hidden="true">${icons.ban}</span><span>${lines.join("<br>")}</span></div>`;
 }
 // Repaint banner/input/button from state. The block button only
 // exists when there is something THIS user can do: Block (nobody
@@ -372,7 +379,7 @@ function renderMessages(gen, { isInitial = false, forceScroll = false, prepended
   state.lastSig = sig;
 
   if (!msgs.length) {
-    container.innerHTML = `<div class="text-center text-muted text-sm" style="margin-top:2rem">No messages yet. Write the first message below.</div>`;
+    container.innerHTML = `<div class="va-chat-empty"><span class="va-chat-empty__disc" aria-hidden="true">${icons.chat}</span><span>No messages yet. Write the first message below.</span></div>`;
     return;
   }
   container.innerHTML = `
@@ -406,8 +413,11 @@ function messageHTML(m) {
         ${isMe ? "You" : escape(m.sender_name || "Them")}${time ? ` · ${escape(time)}` : ""}
         ${isMe && !deleted ? `<button type="button" class="ap-msg__delete" data-delete-message="${escape(m.id)}" title="Delete message">Delete</button>` : ""}
       </div>
-      <div class="ap-msg__bubble">
-        <div class="ap-msg__text${deleted ? " ap-msg__text--deleted" : ""}">${deleted ? "Message deleted" : escape(m.content)}</div>
+      <div class="va-msg-row">
+        ${isMe ? "" : `<span class="va-avatar va-msg-avatar ${vaTone(m.sender_name || "Them")}" aria-hidden="true">${escape(vaInitials(m.sender_name || "Them"))}</span>`}
+        <div class="ap-msg__bubble">
+          <div class="ap-msg__text${deleted ? " ap-msg__text--deleted" : ""}">${deleted ? "Message deleted" : escape(m.content)}</div>
+        </div>
       </div>
     </div>`;
 }

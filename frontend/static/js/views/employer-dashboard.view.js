@@ -55,41 +55,259 @@ export async function employerDashboardView(ctx) {
   }, 0);
 
   return `
-  <section class="section ap-page ap-dash">
+  <section class="section ap-page ap-dash vdash vdash--employer">
     <div class="container">
-      <div class="flex justify-between items-center mb-6 ap-dash-head" style="flex-wrap:wrap;gap:1rem">
-        <div>
-          <div class="badge badge--brand">Employer dashboard</div>
-          <h1 class="mt-2 ap-dash-title">Your postings</h1>
-          <p class="text-muted">Your job listings, their status, and the students who applied.</p>
+      <div class="vd-hero">
+        <div class="vd-hero__top">
+          <div>
+            <span class="badge badge--brand vd-eyebrow">${icons.building || icons.briefcase} Employer dashboard</span>
+            <h1 class="mt-2 ap-dash-title">Your postings</h1>
+            <p class="vd-hero__sub">Your job listings, their status, and the students who applied.</p>
+          </div>
+          <div class="flex gap-2 vd-hero__actions">
+            <button class="btn btn--ghost" data-edit-profile>${icons.doc} Edit profile</button>
+            <a href="#/messages" class="btn btn--ghost">${icons.chat} Messages</a>
+            <button class="btn btn--primary" data-new-job>${icons.briefcase} Post a job</button>
+          </div>
         </div>
-        <div class="flex gap-2">
-          <button class="btn btn--ghost" data-edit-profile>Edit profile</button>
-          <a href="#/messages" class="btn btn--ghost">Messages</a>
-          <button class="btn btn--primary" data-new-job>Post a job</button>
-        </div>
-      </div>
-
-      <div class="ap-profile-summary">
-        ${avatarHtml(session.user, { size: 44 })}
-        <div class="ap-profile-summary__main">
-          <div class="ap-profile-summary__name">${escape(session.user.company_name || session.user.full_name || "")}</div>
-          <div class="text-sm text-muted">${[session.user.city, session.user.full_name].filter(Boolean).map(escape).join(" · ")}</div>
+        <div class="ap-profile-summary">
+          ${avatarHtml(session.user, { size: 64 })}
+          <div class="ap-profile-summary__main">
+            <div class="ap-profile-summary__name">${escape(session.user.company_name || session.user.full_name || "")}</div>
+            <div class="text-sm text-muted">${[session.user.city, session.user.full_name].filter(Boolean).map(escape).join(" · ")}</div>
+          </div>
+          <span class="vd-hero__badges">${verificationBadge(session.user.verification_status, "employer")}</span>
         </div>
       </div>
 
       ${verificationCardHTML()}
-      ${loadError ? `<div class="empty"><div class="empty__icon">${icons.alert}</div><h3>Could not load your jobs</h3><p>${escape(loadError)}</p><button class="btn btn--primary mt-4" data-retry-jobs>Try again</button></div>` : jobs.length ? `
-        <p class="text-muted text-sm mb-4" data-postings-count>${postingsCountLabel()}</p>
-        <div class="ap-postings" data-postings-grid>
-          ${jobs.map(postingCardHTML).join("")}
+      ${loadError ? "" : `<div class="vd-metrics" data-vd-metrics>${employerMetricsHTML(jobs)}</div>`}
+      <div class="vd-layout"${loadError ? ' style="grid-template-columns:minmax(0,1fr)"' : ""}>
+        <div class="vd-main">
+          <h2 class="ap-section-title"><span class="vd-disc vd-disc--sm">${icons.briefcase}</span>Job postings</h2>
+          ${loadError ? `<div class="empty">${emptyArt("alert")}<h3>Could not load your jobs</h3><p>${escape(loadError)}</p><button class="btn btn--primary mt-4" data-retry-jobs>Try again</button></div>` : jobs.length ? `
+            <p class="text-muted text-sm mb-4" data-postings-count>${postingsCountLabel()}</p>
+            <div class="ap-postings" data-postings-grid>
+              ${jobs.map(postingCardHTML).join("")}
+            </div>
+            ${postingsState.hasMore ? `<div class="text-center mt-6"><button class="btn btn--ghost" data-postings-load-more>Load more postings</button></div>` : ""}`
+            : `<div class="empty">${emptyArt()}<h3>No jobs yet</h3>
+               <p>Post your first job to start receiving applications from students near you. Every job goes through a quick admin approval before students see it.</p>
+               <button class="btn btn--primary mt-4" data-new-job>${icons.briefcase} Post your first job</button></div>`}
         </div>
-        ${postingsState.hasMore ? `<div class="text-center mt-6"><button class="btn btn--ghost" data-postings-load-more>Load more postings</button></div>` : ""}`
-        : `<div class="empty"><div class="empty__icon">${icons.briefcase}</div><h3>No jobs yet</h3><p>Post your first job to start receiving applications.</p></div>`}
+        <aside class="vd-side" data-vd-side>${loadError ? "" : employerSideHTML(jobs)}</aside>
+      </div>
     </div>
   </section>`;
 }
 
+
+// ---- v32 vibrant presentation helpers (real data only) ----
+// Mutually exclusive posting buckets for the chart/metrics.
+function jobBucket(j) {
+  if (j.moderation_status === "rejected") return "rejected";
+  if (j.moderation_status === "pending") return "pending";
+  return j.is_active ? "published" : "closed";
+}
+const JOB_BUCKET_META = {
+  published: { label: "Published", color: "#059669" },
+  pending:   { label: "Pending approval", color: "#d97706" },
+  rejected:  { label: "Rejected", color: "#e11d48" },
+  closed:    { label: "Closed", color: "#64748b" },
+};
+const applicantsOf = (j) => j.applicant_count ?? j.applications_count ?? j.applicants_count;
+const viewsOf = (j) => j.view_count ?? j.views ?? j.views_count;
+// Sum a numeric field only when at least one posting actually carries
+// it; otherwise report absent so no metric is invented.
+function sumField(jobs, pick) {
+  let total = 0, present = false;
+  jobs.forEach(j => {
+    const v = pick(j);
+    if (v != null && Number.isFinite(Number(v))) { present = true; total += Number(v); }
+  });
+  return { total, present };
+}
+function emptyArt(kind = "briefcase") {
+  const glyph = kind === "alert"
+    ? `<path class="a-orange" d="M72 26l34 58H38z"/><path class="a-stroke" d="M72 48v16M72 74h.01"/>`
+    : `<rect class="a-indigo" x="38" y="42" width="68" height="46" rx="10"/>
+       <path d="M56 42v-6a8 8 0 0 1 8-8h16a8 8 0 0 1 8 8v6" fill="none" stroke="#7c3aed" stroke-width="6"/>
+       <path class="a-stroke" d="M38 62h68M66 62v7h12v-7"/>`;
+  return `<svg class="vd-art" viewBox="0 0 144 112" aria-hidden="true" focusable="false">
+    <circle class="a-soft" cx="72" cy="56" r="50"/>
+    <circle class="a-amber" cx="24" cy="30" r="7" opacity=".85"/>
+    <circle class="a-cyan" cx="122" cy="82" r="6" opacity=".85"/>
+    <circle class="a-teal" cx="116" cy="24" r="4.5"/>
+    <path class="a-line" d="M18 96h108" fill="none"/>
+    ${glyph}
+  </svg>`;
+}
+function employerMetricsHTML(jobs) {
+  const counts = { published: 0, pending: 0, rejected: 0, closed: 0 };
+  jobs.forEach(j => { counts[jobBucket(j)]++; });
+  const applicants = sumField(jobs, applicantsOf);
+  const views = sumField(jobs, viewsOf);
+  const total = postingsState.total != null ? postingsState.total : jobs.length;
+  const loadedNote = postingsState.hasMore
+    ? `Breakdown from ${jobs.length} loaded postings`
+    : "Across all your postings";
+  const fourth = applicants.present
+    ? { cls: "vd-metric--violet", disc: "vd-disc--violet", icon: icons.users,
+        label: "Applicants", value: applicants.total, sub: loadedNote }
+    : views.present
+      ? { cls: "vd-metric--violet", disc: "vd-disc--violet", icon: icons.eye,
+          label: "Job views", value: views.total, sub: loadedNote }
+      : { cls: "vd-metric--violet", disc: "vd-disc--violet", icon: icons.alert,
+          label: "Needs attention", value: counts.pending + counts.rejected,
+          sub: "Pending or rejected postings" };
+  const cards = [
+    { cls: "", disc: "", icon: icons.briefcase, label: "Total postings",
+      value: total, sub: postingsState.hasMore ? `${jobs.length} loaded so far` : "Every job you have posted" },
+    { cls: "vd-metric--teal", disc: "vd-disc--teal", icon: icons.check, label: "Published",
+      value: counts.published, sub: "Live for students to apply" },
+    { cls: "vd-metric--orange", disc: "vd-disc--orange", icon: icons.clock, label: "Pending approval",
+      value: counts.pending, sub: "Waiting for admin review" },
+    fourth,
+  ];
+  return cards.map(c => `
+    <div class="stat vd-metric ${c.cls}"><span class="vd-disc ${c.disc}">${c.icon}</span><div>
+      <div class="stat__label">${escape(c.label)}</div>
+      <div class="stat__value">${escape(c.value)}</div>
+      <div class="vd-metric__sub">${escape(c.sub)}</div></div></div>`).join("");
+}
+function employerSideHTML(jobs) {
+  const counts = { published: 0, pending: 0, rejected: 0, closed: 0 };
+  jobs.forEach(j => { counts[jobBucket(j)]++; });
+  const order = ["published", "pending", "rejected", "closed"].filter(k => counts[k]);
+  const partial = postingsState.hasMore
+    || (postingsState.total != null && postingsState.total > jobs.length);
+  let chart;
+  if (!jobs.length) {
+    chart = `<div class="vd-chart-empty">${emptyArt()}
+      <p>No postings yet, so there is nothing to chart. Post your first job and its status will show up here.</p>
+      <button class="btn btn--primary btn--sm" data-new-job>${icons.briefcase} Post a job</button></div>`;
+  } else {
+    let acc = 0;
+    const segments = order.map(k => {
+      const from = (acc / jobs.length) * 100;
+      acc += counts[k];
+      const to = (acc / jobs.length) * 100;
+      return `${JOB_BUCKET_META[k].color} ${from.toFixed(2)}% ${to.toFixed(2)}%`;
+    }).join(", ");
+    const max = Math.max(...order.map(k => counts[k]));
+    chart = `
+      <div class="vd-donut-wrap">
+        <div class="vd-donut" style="background:conic-gradient(${segments})" role="img"
+             aria-label="Postings by status: ${order.map(k => `${escape(JOB_BUCKET_META[k].label)} ${counts[k]}`).join(", ")}">
+          <div class="vd-donut__center"><span class="vd-donut__num">${jobs.length}</span>
+          <span class="vd-donut__cap">Loaded postings</span></div>
+        </div>
+        <ul class="vd-legend">${order.map(k => `
+          <li><span class="vd-legend__dot" style="background:${JOB_BUCKET_META[k].color}"></span>
+          ${escape(JOB_BUCKET_META[k].label)}<span class="vd-legend__n">${counts[k]}</span></li>`).join("")}
+        </ul>
+      </div>
+      <div class="vd-bars">${order.map(k => `
+        <div><div class="vd-bar__row"><span class="vd-bar__label">${escape(JOB_BUCKET_META[k].label)}</span>
+          <span class="vd-bar__n">${counts[k]}</span></div>
+          <div class="vd-bar__track"><div class="vd-bar__fill"
+            style="width:${Math.round((counts[k] / max) * 100)}%;background:${JOB_BUCKET_META[k].color}"></div></div>
+        </div>`).join("")}
+      </div>
+      ${partial ? `<p class="vd-panel__note mt-3">Based on the ${jobs.length} postings loaded so far — load more to include the rest.</p>` : ""}`;
+  }
+
+  // Applicants-per-job bars when the API provides counts; views as
+  // the fallback. Omitted entirely when neither field is present.
+  const applicants = sumField(jobs, applicantsOf);
+  const views = sumField(jobs, viewsOf);
+  const barField = applicants.present
+    ? { pick: applicantsOf, title: "Applicants per job", unit: "applicant" }
+    : views.present
+      ? { pick: viewsOf, title: "Views per job", unit: "view" } : null;
+  let barsPanel = "";
+  if (barField && jobs.length) {
+    const rows = jobs
+      .map(j => ({ title: j.title, n: Number(barField.pick(j)) || 0 }))
+      .sort((a, b) => b.n - a.n).slice(0, 5);
+    const max = Math.max(1, ...rows.map(r => r.n));
+    const palette = ["#4f46e5", "#0d9488", "#ea580c", "#7c3aed", "#0891b2"];
+    barsPanel = `
+      <div class="vd-panel">
+        <div class="vd-panel__head"><span class="vd-disc vd-disc--sm vd-disc--teal">${icons.users}</span>
+          <div><h3 class="vd-panel__title">${escape(barField.title)}</h3>
+          <div class="vd-panel__note">Top ${rows.length} of your loaded postings</div></div></div>
+        <div class="vd-bars" style="margin-top:0">${rows.map((r, i) => `
+          <div><div class="vd-bar__row"><span class="vd-bar__label">${escape(r.title)}</span>
+            <span class="vd-bar__n">${r.n} ${escape(barField.unit)}${r.n === 1 ? "" : "s"}</span></div>
+            <div class="vd-bar__track"><div class="vd-bar__fill"
+              style="width:${Math.round((r.n / max) * 100)}%;background:${palette[i % palette.length]}"></div></div>
+          </div>`).join("")}
+        </div>
+      </div>`;
+  }
+
+  const attention = jobs.filter(j =>
+    j.moderation_status === "rejected" || j.moderation_status === "pending" || jobExpired(j));
+  const latest = [...jobs]
+    .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))
+    .slice(0, 5);
+  return `
+    <div class="vd-panel">
+      <div class="vd-panel__head"><span class="vd-disc vd-disc--sm vd-disc--violet">${icons.eye}</span>
+        <div><h3 class="vd-panel__title">Postings by status</h3>
+        <div class="vd-panel__note">Published, pending, rejected and closed</div></div></div>
+      ${chart}
+    </div>
+    ${barsPanel}
+    <div class="vd-panel">
+      <div class="vd-panel__head"><span class="vd-disc vd-disc--sm vd-disc--orange">${icons.alert}</span>
+        <div><h3 class="vd-panel__title">Needs attention</h3>
+        <div class="vd-panel__note">Pending, rejected or expired postings</div></div></div>
+      ${attention.length ? `<ul class="vd-recent">${attention.slice(0, 5).map(j => `
+        <li><span class="vd-recent__dot" style="background:${JOB_BUCKET_META[jobBucket(j)].color}"></span>
+          <div class="vd-recent__main">
+            <div class="vd-recent__title">${escape(j.title)}</div>
+            <div class="vd-recent__meta">${j.moderation_status === "rejected"
+              ? `Rejected${j.rejection_reason ? ` — ${escape(j.rejection_reason)}` : ""}`
+              : j.moderation_status === "pending" ? "Waiting for admin approval"
+              : "Deadline has passed — extend it to reopen applications"}</div>
+          </div>
+        </li>`).join("")}</ul>`
+        : `<p class="text-sm text-muted" style="margin:0">All clear — nothing pending, rejected or expired in your loaded postings.</p>`}
+    </div>
+    ${jobs.length ? `
+    <div class="vd-panel">
+      <div class="vd-panel__head"><span class="vd-disc vd-disc--sm vd-disc--teal">${icons.clock}</span>
+        <div><h3 class="vd-panel__title">Recent postings</h3>
+        <div class="vd-panel__note">Your latest job listings</div></div></div>
+      <ul class="vd-recent">${latest.map(j => `
+        <li><span class="vd-recent__dot" style="background:${JOB_BUCKET_META[jobBucket(j)].color}"></span>
+          <div class="vd-recent__main">
+            <div class="vd-recent__title">${escape(j.title)}</div>
+            <div class="vd-recent__meta">${escape(j.city || "")}${j.created_at ? ` · Posted ${escape(formatDate(j.created_at))}` : ""}${applicantsOf(j) != null ? ` · ${escape(applicantsOf(j))} applicant${Number(applicantsOf(j)) === 1 ? "" : "s"}` : ""}</div>
+          </div>
+          <span class="badge vd-pill vd-pill--${jobBucket(j)}">${escape(JOB_BUCKET_META[jobBucket(j)].label)}</span>
+        </li>`).join("")}</ul>
+    </div>` : `
+    <div class="vd-panel">
+      <div class="vd-panel__head"><span class="vd-disc vd-disc--sm">${icons.briefcase}</span>
+        <div><h3 class="vd-panel__title">How posting works</h3>
+        <div class="vd-panel__note">From draft to applicants in three steps</div></div></div>
+      <ol class="vd-steps">
+        <li><span><b>Post your job</b> — title, city, pay and shift. AI can draft the description for you.</span></li>
+        <li><span><b>Admin approval</b> — every job is reviewed before students can see it.</span></li>
+        <li><span><b>Review applicants</b> — shortlist, message and schedule interviews from here.</span></li>
+      </ol>
+    </div>`}`;
+}
+// Repaint metrics + side panels after Load more appends postings.
+function paintEmployerPanels() {
+  const metrics = document.querySelector("[data-vd-metrics]");
+  if (metrics) metrics.innerHTML = employerMetricsHTML(postingsState.jobs);
+  const side = document.querySelector("[data-vd-side]");
+  if (side) { side.innerHTML = employerSideHTML(postingsState.jobs); bind(postingsState.jobs); }
+}
 
 function postingsCountLabel() {
   return postingsState.total != null
@@ -100,21 +318,23 @@ function postingCardHTML(j) {
   const applicants = j.applicant_count ?? j.applications_count ?? j.applicants_count;
   const views = j.view_count ?? j.views ?? j.views_count;
   return `
-    <div class="card ap-posting-row" style="${j.is_active ? '' : 'opacity: 0.65;'}">
+    <div class="card ap-posting-row ap-posting--${jobBucket(j)}" style="${j.is_active ? '' : 'opacity: 0.65;'}">
       <div class="card__head">
         <div>
           <div class="card__title">${escape(j.title)}</div>
           <div class="text-muted text-sm ap-meta-line">${icons.pin} ${escape(j.city)} · ${escape(j.job_type)}</div>
         </div>
         <span class="flex gap-2" style="flex-wrap:wrap;justify-content:flex-end">
-          ${jobExpired(j) ? `<span class="badge badge--rose">Expired</span>` : ""}
-          <span class="badge ${j.moderation_status === "pending" ? "badge--amber" : j.moderation_status === "rejected" ? "badge--rose" : j.is_active ? "badge--mint" : "badge--slate"}">${j.moderation_status === "pending" ? "Pending" : j.moderation_status === "rejected" ? "Rejected" : j.is_active ? "Published" : "Closed"}</span>
+          ${jobExpired(j) ? `<span class="badge badge--rose vd-pill vd-pill--expired">Expired</span>` : ""}
+          <span class="badge vd-pill vd-pill--${jobBucket(j)} ${j.moderation_status === "pending" ? "badge--amber" : j.moderation_status === "rejected" ? "badge--rose" : j.is_active ? "badge--mint" : "badge--slate"}">${j.moderation_status === "pending" ? "Pending" : j.moderation_status === "rejected" ? "Rejected" : j.is_active ? "Published" : "Closed"}</span>
         </span>
       </div>
       ${j.moderation_status === "pending" ? `<p class="text-sm text-muted mt-2">Waiting for admin approval — students will see this job once it is published.</p>` : ""}
       ${j.moderation_status === "rejected" && j.rejection_reason ? `<p class="text-sm mt-2" style="color:var(--c-danger)">Reason: ${escape(j.rejection_reason)}</p>` : ""}
+      ${j.category ? `<div class="flex gap-2 mt-2" style="flex-wrap:wrap"><span class="vd-cat-chip">${escape(j.category)}</span></div>` : ""}
       <div class="card__meta mt-2">
-        <span class="ap-meta-line">${icons.wallet} ${escape(j.payLabel)}</span>
+        <span class="ap-meta-line">${icons.wallet} <span class="vd-pay">${escape(j.payLabel)}</span></span>
+        ${j.created_at ? `<span class="ap-meta-line">${icons.calendar} Posted ${escape(formatDate(j.created_at))}</span>` : ""}
         ${j.shift ? `<span class="ap-meta-line">${icons.clock} ${escape(j.shift)}</span>` : ""}
         ${j.deadline ? `<span class="ap-meta-line">${icons.calendar} ${jobExpired(j) ? "Deadline passed" : "Apply by"} ${escape(formatDeadline(j.deadline))}</span>` : ""}
         ${applicants != null ? `<span class="ap-meta-line">${icons.users} ${escape(applicants)} applicant${Number(applicants) === 1 ? "" : "s"}</span>` : ""}
@@ -145,8 +365,10 @@ function bind(jobs) {
     el.dataset.bound = "1";
     el.addEventListener("click", fn);
   };
-  once(document.querySelector("[data-new-job]"), () => openPostModal());
-  once(document.querySelector("[data-edit-profile]"), () => openEmployerProfile());
+  document.querySelectorAll("[data-new-job]").forEach(el =>
+    once(el, () => openPostModal()));
+  document.querySelectorAll("[data-edit-profile]").forEach(el =>
+    once(el, () => openEmployerProfile()));
   once(document.querySelector("[data-postings-load-more]"), async (e) => {
     const btn = e.currentTarget;
     if (btn.disabled || postingsState.loadingMore || !postingsState.hasMore) return;
@@ -167,6 +389,7 @@ function bind(jobs) {
       const count = document.querySelector("[data-postings-count]");
       if (count) count.textContent = postingsCountLabel();
       bind(postingsState.jobs);
+      paintEmployerPanels();
       if (!postingsState.hasMore) btn.remove();
       else { btn.disabled = false; btn.textContent = "Load more postings"; }
     } catch (err) {
@@ -729,8 +952,8 @@ function applicantRowHTML(a, job) {
       <td><span class="badge badge--brand">${escape(matchScoreLabel(a.match_score))}</span></td>
       <td>
         ${a.status === "withdrawn"
-          ? `<span class="badge badge--slate">withdrawn</span>`
-          : `<select class="select" data-status="${escape(a.id)}" style="padding:.35rem .5rem;font-size:.8rem">
+          ? `<span class="badge badge--slate vd-pill vd-pill--withdrawn">withdrawn</span>`
+          : `<select class="select vd-status--${escape(a.status)}" data-status="${escape(a.id)}" style="padding:.35rem .5rem;font-size:.8rem">
           ${["pending","shortlisted","rejected","hired"].map(st => `<option ${st === a.status ? "selected" : ""}>${st}</option>`).join("")}
         </select>`}
       </td>

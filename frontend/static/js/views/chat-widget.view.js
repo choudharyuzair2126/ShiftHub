@@ -15,7 +15,7 @@ export function renderChatWidget() {
       <div class="chat-panel ap-chat-panel" role="dialog" aria-label="ShiftHub Assistant">
         <div class="chat-panel__head">
           <div style="display:flex;align-items:center;gap:.6rem">
-            <div class="brand__mark" style="width:28px;height:28px;font-size:.75rem">AI</div>
+            <div class="brand__mark chat-panel__mark">AI</div>
             <div>
               <div class="ap-chat-panel__title">ShiftHub Assistant</div>
               <div class="ap-chat-panel__sub">Ask about jobs, or ask it to apply / post for you</div>

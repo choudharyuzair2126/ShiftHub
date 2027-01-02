@@ -11,26 +11,26 @@ export function renderNotificationBell(unreadCount) {
       <button class="btn btn--icon btn--ghost ap-notif-bell" id="notif-bell" aria-label="Notifications" style="position:relative">
         ${icons.bell}
         ${unreadCount > 0 ? `
-          <span data-notif-badge style="position:absolute;top:-2px;right:-2px;background:var(--c-danger);color:#fff;font-size:10px;font-weight:bold;padding:2px 5px;border-radius:10px;line-height:1;">
+          <span data-notif-badge style="position:absolute;top:-2px;right:-2px;background:linear-gradient(120deg,#f43f5e,#f97316);color:#fff;font-size:10px;font-weight:bold;padding:2px 5px;border-radius:10px;line-height:1;">
             ${unreadCount > 9 ? '9+' : unreadCount}
           </span>
         ` : ""}
       </button>
       
-      <div id="notif-panel" class="hidden ap-notif-panel" style="position:absolute;top:100%;right:0;width:min(320px, calc(100vw - 2rem));max-width:calc(100vw - 2rem);background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);z-index:1000;margin-top:.5rem;overflow:hidden">
-        <div style="padding:.75rem 1rem;border-bottom:1px solid var(--c-border);display:flex;justify-content:space-between;align-items:center;background:var(--c-bg-soft)">
-          <b style="font-size:.9rem;color:var(--c-text)">Notifications</b>
+      <div id="notif-panel" class="hidden ap-notif-panel" style="position:absolute;top:100%;right:0;width:min(340px, calc(100vw - 2rem));max-width:calc(100vw - 2rem);z-index:1000;margin-top:.5rem">
+        <div class="va-notif-head">
+          <b>${icons.bell} Notifications</b>
           <span class="flex gap-2">
-            <button class="text-xs text-muted" id="mark-read-btn" style="background:none;border:none;cursor:pointer;text-decoration:underline">Mark all read</button>
-            <button class="text-xs text-muted" id="clear-notifs-btn" style="background:none;border:none;cursor:pointer;text-decoration:underline">Clear all</button>
+            <button class="text-xs" id="mark-read-btn">Mark all read</button>
+            <button class="text-xs" id="clear-notifs-btn">Clear all</button>
           </span>
         </div>
-        <div class="flex gap-2" style="padding:.5rem .5rem 0">
+        <div class="va-notif-filters">
           <button class="btn btn--soft btn--sm" data-notif-filter="all">All</button>
           <button class="btn btn--ghost btn--sm" data-notif-filter="unread">Unread</button>
         </div>
-        <div id="notif-list" style="max-height:300px;overflow-y:auto;padding:.5rem">
-          <div class="text-center text-muted text-sm" style="padding:1rem">Loading…</div>
+        <div id="notif-list" class="va-notif-list">
+          <div class="va-notif-empty"><span class="va-notif-empty__disc" aria-hidden="true">${icons.bell}</span><span>Loading…</span></div>
         </div>
       </div>
     </div>
@@ -52,7 +52,7 @@ export function updateNotificationBadge(unreadCount) {
     if (!badge) {
       badge = document.createElement("span");
       badge.setAttribute("data-notif-badge", "");
-      badge.style.cssText = "position:absolute;top:-2px;right:-2px;background:var(--c-danger);color:#fff;font-size:10px;font-weight:bold;padding:2px 5px;border-radius:10px;line-height:1;";
+      badge.style.cssText = "position:absolute;top:-2px;right:-2px;background:linear-gradient(120deg,#f43f5e,#f97316);color:#fff;font-size:10px;font-weight:bold;padding:2px 5px;border-radius:10px;line-height:1;";
       bell.appendChild(badge);
     }
     badge.textContent = unreadCount > 9 ? "9+" : String(unreadCount);
@@ -72,18 +72,37 @@ export function clearNotificationState() {
                  seen: new Set(), newestId: null, oldestId: null };
 }
 
+// v32: colorful type disc per notification type (real types from the
+// backend; anything unknown falls back to the bell).
+const NOTIF_TYPE_ICONS = {
+  message: [icons.chat, "va-tone-1"],
+  application: [icons.doc, "va-tone-0"],
+  interview: [icons.calendar, "va-tone-3"],
+  job: [icons.briefcase, "va-tone-2"],
+  job_alert: [icons.briefcase, "va-tone-2"],
+  job_removed: [icons.ban, "va-tone-5"],
+  saved_deadline: [icons.clock, "va-tone-2"],
+  verification: [icons.shield, "va-tone-1"],
+  account: [icons.users, "va-tone-4"],
+  account_deleted: [icons.users, "va-tone-5"],
+  status: [icons.check, "va-tone-1"],
+  admin: [icons.bell, "va-tone-3"],
+};
 function notifItemHTML(n) {
+  const [icon, tone] = NOTIF_TYPE_ICONS[n.type] || [icons.bell, "va-tone-0"];
   return `
-    <div class="ap-notif-item" data-notif-id="${escape(n.id)}" data-app-id="${escape(n.application_id || '')}" data-type="${escape(n.type || 'info')}" data-is-read="${escape(!!n.is_read)}"
-         style="padding:.75rem;border-bottom:1px solid var(--c-border);font-size:.85rem;background:${n.is_read ? 'transparent' : 'var(--brand-50)'}; border-radius:6px; margin-bottom:4px; cursor:pointer;">
-      <div style="display:flex;justify-content:space-between;gap:.5rem">
-        <div style="font-weight:600;color:var(--c-text)">${escape(n.title)}</div>
-        <button data-notif-delete="${escape(n.id)}" title="Delete notification" class="ap-notif-delete" aria-label="Delete notification">${icons.x}</button>
+    <div class="ap-notif-item${n.is_read ? "" : " va-notif--unread"}" data-notif-id="${escape(n.id)}" data-app-id="${escape(n.application_id || '')}" data-type="${escape(n.type || 'info')}" data-is-read="${escape(!!n.is_read)}">
+      <span class="va-notif-disc ${tone}" aria-hidden="true">${icon}</span>
+      <div class="va-notif-body">
+        <div class="va-notif-title">${escape(n.title)}</div>
+        <div class="va-notif-content">${escape(n.content)}</div>
+        <span class="va-notif-time">${escape(formatDateTime(n.created_at))}</span>
       </div>
-      <div style="color:var(--c-text-soft);margin-top:.2rem">${escape(n.content)}</div>
-      <div style="font-size:.7rem;color:var(--c-text-muted);margin-top:.35rem">${escape(formatDateTime(n.created_at))}</div>
+      <button data-notif-delete="${escape(n.id)}" title="Delete notification" class="ap-notif-delete" aria-label="Delete notification">${icons.x}</button>
     </div>`;
 }
+const notifEmptyHTML = (text) =>
+  `<div class="va-notif-empty"><span class="va-notif-empty__disc" aria-hidden="true">${icons.bell}</span><span>${escape(text)}</span></div>`;
 
 async function fetchNotifs(offset) {
   const filterParam = notifState.filter === "unread" ? "&filter=unread" : "";
@@ -139,7 +158,7 @@ export function bindNotificationEvents() {
           btn.closest("[data-notif-id]")?.remove();
           window.dispatchEvent(new CustomEvent("refresh-notifications"));
           if (!list.querySelector("[data-notif-id]") && !notifState.hasMore) {
-            list.innerHTML = `<div class="text-center text-muted text-sm" style="padding:1rem">No notifications yet.</div>`;
+            list.innerHTML = notifEmptyHTML("No notifications yet.");
           }
         } catch { btn.disabled = false; }
       });
@@ -176,7 +195,7 @@ export function bindNotificationEvents() {
     });
   };
   async function loadFirst(seq, cap) {
-    list.innerHTML = `<div class="text-center text-muted text-sm" style="padding:1rem">Loading…</div>`;
+    list.innerHTML = notifEmptyHTML("Loading…");
     try {
       const { rows, rawCount, hasMore } = await fetchNotifs(0);
       if (seq !== notifSeq || panel.classList.contains("hidden") || !isSessionCurrent(cap)) return;
@@ -187,12 +206,12 @@ export function bindNotificationEvents() {
       notifState.newestId = ids.length ? Math.max(...ids) : null;
       notifState.oldestId = ids.length ? Math.min(...ids) : null;
       list.innerHTML = rows.length ? rows.map(notifItemHTML).join("")
-        : `<div class="text-center text-muted text-sm" style="padding:1rem">${notifState.filter === "unread" ? "No unread notifications." : "No notifications yet."}</div>`;
+        : notifEmptyHTML(notifState.filter === "unread" ? "No unread notifications." : "No notifications yet.");
       bindItems(list);
       paintMoreButton();
     } catch (err) {
       if (seq === notifSeq && !panel.classList.contains("hidden")) {
-        list.innerHTML = `<div class="text-center text-danger text-sm" style="padding:1rem">Failed to load.</div>`;
+        list.innerHTML = notifEmptyHTML("Failed to load.");
       }
     }
   }

@@ -148,13 +148,16 @@ function authShell(title, subtitle, body) {
         <div class="brand__mark ap-auth-mark">S</div>
         <p class="ap-auth-side__title">Shift work for students, posted by local employers.</p>
         <ul class="ap-auth-side__list">
-          <li>${icons.briefcase}<span>Part-time and shift jobs near your city</span></li>
-          <li>${icons.shield}<span>Verified students and employers</span></li>
-          <li>${icons.chat}<span>Message about a job before you start</span></li>
+          <li><span class="va-benefit-disc va-tone-2">${icons.briefcase}</span><span>Part-time and shift jobs near your city</span></li>
+          <li><span class="va-benefit-disc va-tone-1">${icons.shield}</span><span>Verified students and employers</span></li>
+          <li><span class="va-benefit-disc va-tone-3">${icons.chat}</span><span>Message about a job before you start</span></li>
+          <li><span class="va-benefit-disc va-tone-4">${icons.clock}</span><span>Shift timing and pay shown on every job</span></li>
         </ul>
+        <div class="va-auth-chips"><span>Students</span><span>Employers</span><span>All cities in Pakistan</span></div>
       </aside>
       <div class="auth-card ap-auth-card">
         <div class="ap-auth-head">
+          <span class="va-auth-eyebrow">${icons.star} ShiftHub account</span>
           <h2>${title}</h2>
           <p class="text-muted text-sm">${subtitle}</p>
         </div>

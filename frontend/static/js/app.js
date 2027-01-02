@@ -203,7 +203,7 @@ function navHTML() {
   return `
   <header class="nav">
     <div class="container nav__inner">
-      <a href="${isSuspended() ? "#/suspended" : "#/"}" class="brand"><span class="brand__mark">S</span> ShiftHub</a>
+      <a href="${isSuspended() ? "#/suspended" : "#/"}" class="brand"><span class="brand__mark">S</span> <span class="brand__word">Shift<span class="brand__accent">Hub</span></span></a>
       <nav class="nav__links">
         ${isSuspended() ? `<a class="nav__link ${isActive("/suspended")}" href="#/suspended">Account status</a>` : u?.is_deactivated ? `<a class="nav__link ${isActive("/deactivated")}" href="#/deactivated">Reactivate account</a>` : u && u.role === "admin" ? `<a class="nav__link ${isActive("/admin")}" href="#/admin">Admin Panel</a>` : `
         <a class="nav__link ${isActive("/jobs")}" href="#/jobs">Jobs</a>
@@ -212,14 +212,14 @@ function navHTML() {
       </nav>
       <div class="nav__spacer"></div>
       <div class="nav__actions">
-        <button class="btn btn--icon btn--ghost" data-theme-toggle title="Toggle theme" aria-label="Toggle theme"></button>
+        <button class="btn btn--icon btn--ghost nav__theme" data-theme-toggle title="Toggle theme" aria-label="Toggle theme"></button>
         
         <div id="notif-bell-root">${isSuspended() || u?.is_deactivated ? "" : renderNotificationBell(unreadNotifCount)}</div>
 
         ${u ? `
           <div class="flex items-center gap-2">
             <a href="${isSuspended() ? "#/suspended" : u.is_deactivated ? "#/deactivated" : u.role === "admin" ? "#/admin" : "#/dashboard"}"
-               class="flex items-center gap-2" style="color:inherit;text-decoration:none" title="${escape(u.full_name)}">
+               class="flex items-center gap-2 nav__user" style="color:inherit;text-decoration:none" title="${escape(u.full_name)}">
               ${avatarHtml(u, { size: 32 })}
               <span class="text-sm text-soft" style="display:inline">${escape(u.full_name)}</span>
             </a>
@@ -250,10 +250,10 @@ function footerHTML() {
   return `
   <footer class="footer">
     <div class="container footer__grid">
-      <div><div class="brand mb-2"><span class="brand__mark">S</span> ShiftHub</div><p class="text-sm" style="max-width:280px">Part-time jobs for students, posted by local businesses and checked by our team before they go live.</p></div>
-      <div><div class="footer__title">Product</div><ul class="footer__list">${productLinks}</ul></div>
-      <div><div class="footer__title">Company</div><ul class="footer__list"><li><a href="#/about">About</a></li><li><a href="#/contact">Contact</a></li><li><a href="#/privacy">Privacy Policy</a></li></ul></div>
-      <div><div class="footer__title">Get in touch</div><ul class="footer__list"><li><a href="#/contact">Contact Us form</a></li><li><span class="text-sm text-muted">Sahiwal, Pakistan</span></li></ul></div>
+      <div class="footer__col footer__col--brand"><div class="brand mb-2"><span class="brand__mark">S</span> <span class="brand__word">Shift<span class="brand__accent">Hub</span></span></div><p class="text-sm footer__tagline">Part-time jobs for students, posted by local businesses and checked by our team before they go live.</p></div>
+      <div class="footer__col footer__col--product"><div class="footer__title">Product</div><ul class="footer__list">${productLinks}</ul></div>
+      <div class="footer__col footer__col--company"><div class="footer__title">Company</div><ul class="footer__list"><li><a href="#/about">About</a></li><li><a href="#/contact">Contact</a></li><li><a href="#/privacy">Privacy Policy</a></li></ul></div>
+      <div class="footer__col footer__col--contact"><div class="footer__title">Get in touch</div><ul class="footer__list"><li><a href="#/contact">Contact Us form</a></li><li><span class="text-sm footer__loc">Sahiwal, Pakistan</span></li></ul></div>
     </div>
     <div class="container footer__bottom"><span>© ${new Date().getFullYear()} ShiftHub. All rights reserved.</span><span>For students and local employers.</span></div>
   </footer>`;
