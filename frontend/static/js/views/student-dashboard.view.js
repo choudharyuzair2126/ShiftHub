@@ -1,4 +1,5 @@
 import { cityDatalist } from "../core/cities.js";
+import { icons } from "../core/icons.js";
 import { session, captureSession, isSessionCurrent } from "../core/store.js";
 import { api } from "../core/api.js";
 import { authVM } from "../viewmodels/auth.vm.js";
@@ -14,6 +15,7 @@ import { deadlineHtml, shareJobButtonHTML, bindShareJobButtons } from "./jobs.vi
 import { formatDate, formatInterviewPKT, matchScoreLabel, scorePercent, todayPKT, safeLinkHtml } from "../core/format.js";
 import { verificationBadge } from "../viewmodels/verification.vm.js";
 import { currentModalEl, isModalCurrent, anyModalOpen } from "../core/modal.js";
+import { avatarHtml } from "./avatar.view.js";
 
 const skillsText = (u) => (Array.isArray(u?.skills) ? u.skills : []).join(", ");
 
@@ -40,7 +42,7 @@ const TIMELINE_LABELS = {
   pending: "Application received",
   shortlisted: "Shortlisted",
   rejected: "Rejected",
-  hired: "Hired 🎉",
+  hired: "Hired",
   withdrawn: "Application withdrawn",
   interview_scheduled: "Interview scheduled",
   interview_rescheduled: "Interview rescheduled",
@@ -58,17 +60,17 @@ function timelineLabel(event) {
 function interviewRowHTML(a) {
   if (!a.interview_at || a.status === "withdrawn" || a.status === "rejected") return "";
   const response = a.interview_response || a.interview_status || "";
-  const responseLabel = { accepted: "✓ You accepted this interview",
+  const responseLabel = { accepted: "You accepted this interview",
     declined: "You declined this interview",
-    reschedule_requested: "↩ You asked to reschedule",
-    reschedule: "↩ You asked to reschedule" }[response] || "";
+    reschedule_requested: "You asked to reschedule",
+    reschedule: "You asked to reschedule" }[response] || "";
   const location = a.interview_location || a.location || "";
   const interviewPast = new Date(a.interview_at).getTime() <= Date.now();
   return `<tr><td colspan="5" style="padding-top:0">
-    <div class="card" data-interview-banner="${escape(a.id)}" style="background:var(--c-bg-soft);border:1px solid var(--brand-500,#0f766e);padding:.85rem 1rem">
-      <div style="font-weight:700">📅 Interview ${interviewPast ? "(time has passed)" : "scheduled"}</div>
+    <div class="card ap-interview" data-interview-banner="${escape(a.id)}" style="background:var(--c-bg-soft);border:1px solid var(--brand-300);padding:.85rem 1rem">
+      <div class="ap-inline-title">${icons.calendar} Interview ${interviewPast ? "(time has passed)" : "scheduled"}</div>
       <div class="text-sm mt-1">${escape(formatInterviewPKT(a.interview_at))}</div>
-      ${location ? `<div class="text-sm mt-1">📍 ${safeLinkHtml(location, escape)}</div>` : ""}
+      ${location ? `<div class="text-sm mt-1 ap-meta-line">${icons.pin} ${safeLinkHtml(location, escape)}</div>` : ""}
       ${a.interview_note ? `<div class="text-sm text-muted mt-1" style="white-space:pre-wrap;word-break:break-word">${escape(a.interview_note)}</div>` : ""}
       ${responseLabel ? `<div class="text-sm mt-2" style="font-weight:600">${escape(responseLabel)}</div>` : ""}
       ${interviewPast
@@ -89,7 +91,7 @@ function timelineRowHTML(a) {
 function timelineHTML(a) {
   const events = Array.isArray(a.timeline) ? a.timeline : [];
   if (!events.length) return "";
-  return `<ol style="margin:0;padding-left:1.1rem;display:grid;gap:.35rem">
+  return `<ol class="ap-timeline">
     ${events.map(ev => `<li class="text-sm">
       <b>${escape(timelineLabel(ev?.event))}</b>
       ${ev?.created_at ? `<span class="text-xs text-muted"> · ${escape(formatInterviewPKT(ev.created_at))}</span>` : ""}
@@ -117,13 +119,13 @@ export async function studentDashboardView(ctx) {
   }, 0);
 
   return `
-  <section class="section">
+  <section class="section ap-page ap-dash">
     <div class="container">
-      <div class="flex justify-between items-center mb-6" style="flex-wrap:wrap;gap:1rem">
+      <div class="flex justify-between items-center mb-6 ap-dash-head" style="flex-wrap:wrap;gap:1rem">
         <div>
           <div class="badge badge--brand">Student dashboard</div>
-          <h1 class="mt-2">Hi, ${escape(session.user.full_name.split(" ")[0])} 👋</h1>
-          <p class="text-muted">Here are jobs picked for you and your application status.</p>
+          <h1 class="mt-2 ap-dash-title">Hi, ${escape(session.user.full_name.split(" ")[0])}</h1>
+          <p class="text-muted">Your applications, saved jobs and recommendations.</p>
         </div>
         <div class="flex gap-2">
           <button class="btn btn--ghost" data-profile>Edit profile</button>
@@ -132,24 +134,34 @@ export async function studentDashboardView(ctx) {
         </div>
       </div>
 
-      ${verificationCardHTML()}
-      <div class="grid grid--3 mb-6">
-        <div class="stat"><div class="stat__label">Applications</div><div class="stat__value" id="stat-apps">-</div></div>
-        <div class="stat"><div class="stat__label">Recommended</div><div class="stat__value" id="stat-recs">-</div></div>
-        <div class="stat"><div class="stat__label">Identity verification</div><div class="stat__value" id="stat-identity">${({verified:"Verified ✓",pending:"Pending ⏳",rejected:"Rejected"})[session.user.verification_status] || "Not verified"}</div></div>
+      <div class="ap-profile-summary">
+        ${avatarHtml(session.user, { size: 44 })}
+        <div class="ap-profile-summary__main">
+          <div class="ap-profile-summary__name">${escape(session.user.full_name)}</div>
+          <div class="text-sm text-muted">${[session.user.city, session.user.education].filter(Boolean).map(escape).join(" · ") || "Add your city and education so employers can find you."}</div>
+          ${Array.isArray(session.user.skills) && session.user.skills.length ? `<div class="chip-list mt-1">${session.user.skills.slice(0, 6).map(s => `<span class="chip">${escape(s)}</span>`).join("")}</div>` : ""}
+        </div>
+        <span class="badge ${session.user.has_resume ? "badge--mint" : "badge--slate"}">${session.user.has_resume ? "CV uploaded" : "No CV yet"}</span>
       </div>
 
-      <h2>Your applications</h2>
+      ${verificationCardHTML()}
+      <div class="grid grid--3 mb-6 ap-stats">
+        <div class="stat"><div class="stat__label">Applications</div><div class="stat__value" id="stat-apps">-</div></div>
+        <div class="stat"><div class="stat__label">Recommended</div><div class="stat__value" id="stat-recs">-</div></div>
+        <div class="stat"><div class="stat__label">Identity verification</div><div class="stat__value" id="stat-identity">${({verified:"Verified",pending:"Pending",rejected:"Rejected"})[session.user.verification_status] || "Not verified"}</div></div>
+      </div>
+
+      <h2 class="ap-section-title">Your applications</h2>
       <div id="applications-container">
         <div class="empty mt-2"><div class="text-muted">Loading your applications...</div></div>
       </div>
 
-      <h2 class="mt-6">Saved jobs <span class="text-muted" data-saved-count></span></h2>
+      <h2 class="mt-6 ap-section-title">Saved jobs <span class="text-muted" data-saved-count></span></h2>
       <div id="saved-container" class="mt-2">
         <div class="empty mt-2"><div class="text-muted">Loading your saved jobs...</div></div>
       </div>
 
-      <h2 class="mt-6">Recommended for you</h2>
+      <h2 class="mt-6 ap-section-title">Recommended for you</h2>
       <div id="recommended-container" class="grid grid--3 mt-2">
         <!-- Skeleton Loaders for AI Recommendations -->
         ${Array(3).fill(`
@@ -161,7 +173,7 @@ export async function studentDashboardView(ctx) {
           </div>
         `).join("")}
         <div style="grid-column: 1 / -1; text-align:center; padding: 1rem;">
-          <span class="text-sm text-brand" style="font-weight: 600; color: var(--c-brand-text);">✨ AI is finding your best matches...</span>
+          <span class="text-sm text-brand" style="font-weight: 600; color: var(--c-brand-text);">Finding jobs that match your profile…</span>
         </div>
       </div>
     </div>
@@ -276,7 +288,7 @@ function bindSavedLoadMore(container, seq) {
 }
 
 function savedEmptyHTML() {
-  return `<div class="empty mt-2"><div class="empty__icon">🔖</div>
+  return `<div class="empty mt-2"><div class="empty__icon">${icons.bookmark}</div>
     <p>No saved jobs yet. Tap “Save” on any job to keep it here.</p></div>`;
 }
 
@@ -293,15 +305,15 @@ function savedJobCard(j) {
     ? `<a href="#/jobs/${escape(j.id)}" style="color:inherit;text-decoration:none">${escape(j.title)}</a>`
     : escape(j.title);
   return `
-  <div class="card" data-saved-card="${escape(j.id)}" style="display:flex;flex-direction:column;height:100%${viewable ? "" : ";opacity:.75"}">
+  <div class="card ap-job-card" data-saved-card="${escape(j.id)}" style="display:flex;flex-direction:column;height:100%${viewable ? "" : ";opacity:.75"}">
     <div class="card__head">
       <div>
         <div class="card__title">${title}</div>
-        <div class="text-muted text-sm">${escape(j.company_name || j.employer_name || "Employer")} · 📍 ${escape(j.city)}</div>
+        <div class="text-muted text-sm">${escape(j.company_name || j.employer_name || "Employer")} · ${icons.pin} ${escape(j.city)}</div>
       </div>
       <span class="flex gap-2" style="flex-wrap:wrap;justify-content:flex-end">${expiredBadge(j)}${badge}</span>
     </div>
-    <div class="card__meta"><span>💰 ${escape(j.payLabel || j.pay || "Negotiable")}</span>${j.shift ? `<span>⏰ ${escape(j.shift)}</span>` : ""}</div>
+    <div class="card__meta"><span class="ap-meta-line">${icons.wallet} ${escape(j.payLabel || j.pay || "Negotiable")}</span>${j.shift ? `<span class="ap-meta-line">${icons.clock} ${escape(j.shift)}</span>` : ""}</div>
     ${j.saved_at ? `<div class="text-xs text-muted mt-2">Saved ${escape(formatDate(j.saved_at))}</div>` : ""}
     <div class="flex gap-2 mt-4" style="margin-top:auto;padding-top:1rem;flex-wrap:wrap">
       ${viewable ? `<a href="#/jobs/${escape(j.id)}" class="btn btn--soft btn--sm">View job</a>` : ""}
@@ -342,7 +354,7 @@ function applicationRowHTML(a) {
           ${escape(a.job_title || `Job #${a.job_id}`)}
         </a>${expiredBadge(a)}
         <div class="text-xs text-muted" style="margin-top:.15rem">
-          ${escape(a.company_name || a.employer_name || "—")}${a.job_city ? ` · 📍 ${escape(a.job_city)}` : ""}${a.job_pay ? ` · 💰 ${escape(a.job_pay)}` : ""}
+          ${escape(a.company_name || a.employer_name || "—")}${a.job_city ? ` · ${escape(a.job_city)}` : ""}${a.job_pay ? ` · ${escape(a.job_pay)}` : ""}
         </div>
       </td>
       <td><span class="badge badge--brand">${escape(matchScoreLabel(a.match_score))}</span></td>
@@ -352,9 +364,9 @@ function applicationRowHTML(a) {
         ${Array.isArray(a.timeline) && a.timeline.length ? `<button class="btn btn--ghost btn--sm" data-timeline-toggle="${escape(a.id)}" aria-expanded="false">Timeline</button>` : ""}
         ${a.status === "withdrawn" ? `<span class="text-xs text-muted">Withdrawn by you</span>` : `
         ${a.status !== "rejected" ? `<button class="btn btn--primary btn--sm" data-chat="${escape(a.id)}" data-name="${escape(a.company_name || a.employer_name)}" data-job="${escape(a.job_title)}">
-          💬 Message
+          ${icons.chat} Message
         </button>` : ""}
-        ${a.status === "pending" ? `<button class="btn btn--ghost btn--sm" data-cover-note="${escape(a.id)}" data-note="${escape(a.cover_note || "")}">✏️ Cover note</button>` : ""}
+        ${a.status === "pending" ? `<button class="btn btn--ghost btn--sm" data-cover-note="${escape(a.id)}" data-note="${escape(a.cover_note || "")}">Cover note</button>` : ""}
         ${a.status !== "rejected" && a.status !== "hired" ? `<button class="btn btn--ghost btn--sm" data-withdraw="${escape(a.id)}" data-job="${escape(a.job_title || "")}">Cancel application</button>` : ""}`}
       </td>
     </tr>${interviewRowHTML(a)}${timelineRowHTML(a)}`;
@@ -378,10 +390,10 @@ async function loadDashboardData(ctx, seq = dashboardSeq) {
     
     if (appContainer) {
       if (!apps.length) {
-        appContainer.innerHTML = `<div class="empty mt-2"><div class="empty__icon">📄</div><p>You haven't applied to any jobs yet.</p></div>`;
+        appContainer.innerHTML = `<div class="empty mt-2"><div class="empty__icon">${icons.doc}</div><p>You haven't applied to any jobs yet.</p></div>`;
       } else {
         appContainer.innerHTML = `
-          <div class="table-wrap mt-2">
+          <div class="table-wrap mt-2 ap-table">
             <table>
               <thead><tr><th>Job</th><th>Match</th><th>Status</th><th>Applied</th>
               <th style="text-align:right">Actions</th></tr></thead>
@@ -430,15 +442,15 @@ async function loadDashboardData(ctx, seq = dashboardSeq) {
       if (!recs.length) {
         recContainer.innerHTML = `
           <div class="empty" style="padding: 3rem 1rem; grid-column: 1 / -1;">
-            <div class="empty__icon">🎯</div>
+            <div class="empty__icon">${icons.search}</div>
             <h3>No strong matches found</h3>
-            <p style="max-width: 400px; margin: 0 auto;">We only show jobs where your match score is 50% or higher. Try adding more skills, your latest education, or your city in your profile to get better recommendations!</p>
+            <p style="max-width: 400px; margin: 0 auto;">We only show jobs where your match score is 50% or higher. Add more skills, your latest education, or your city in your profile to get better recommendations.</p>
             <button class="btn btn--primary mt-4" data-profile>Update Profile</button>
           </div>`;
         bindProfileAction();
       } else {
         recContainer.innerHTML = recs.slice(0, 6).map(r => `
-            <div class="card card--hover" style="display:flex;flex-direction:column;height:100%">
+            <div class="card card--hover ap-job-card" style="display:flex;flex-direction:column;height:100%">
               <div class="card__head">
                 <div>
                   <div class="card__title"><a href="#/jobs/${escape(r.job.id)}" style="color:inherit;text-decoration:none">${escape(r.job.title)}</a></div>
@@ -449,12 +461,12 @@ async function loadDashboardData(ctx, seq = dashboardSeq) {
               
               ${r.job.match_reason ? `
                 <div style="background:var(--c-bg-soft);padding:.6rem;border-radius:var(--radius-sm);font-size:.75rem;color:var(--c-text-soft);margin-top:.5rem;flex:1;">
-                  <span style="color:var(--c-brand-text);font-weight:700">✨ AI Insight:</span> ${escape(r.job.match_reason)}
+                  <span class="ap-insight-label">Why this matches:</span> ${escape(r.job.match_reason)}
                 </div>
               ` : ""}
               
               <div class="mt-2">${verificationBadge(r.job.employer_verification_status)}</div>
-              <div class="card__meta mt-2"><span>💰 ${escape(r.job.payLabel)}</span></div>
+              <div class="card__meta mt-2"><span class="ap-meta-line">${icons.wallet} ${escape(r.job.payLabel)}</span></div>
               <div class="mt-1">${deadlineHtml(r.job)}</div>
               <div class="flex gap-2 mt-4" style="margin-top:auto;padding-top:1rem;flex-wrap:wrap">
                 <a href="#/jobs/${escape(r.job.id)}" class="btn btn--soft btn--sm">View job</a>
@@ -629,16 +641,16 @@ function openProfile(preserved = {}) {
   const u = session.user;
   const root = document.getElementById("modal-root");
   root.innerHTML = `
-    <div class="modal-backdrop" data-close>
-      <div class="modal" data-modal>
+    <div class="modal-backdrop ap-backdrop" data-close>
+      <div class="modal ap-modal" data-modal>
         <div class="modal__head">
           <h3 style="margin:0">Edit profile</h3>
-          <button class="btn btn--icon btn--ghost" data-close>✕</button>
+          <button class="btn btn--icon btn--ghost ap-close" data-close aria-label="Close">${icons.x}</button>
         </div>
         
-        <div style="background:rgba(99, 102, 241, 0.1);border:1px solid rgba(99, 102, 241, 0.2);color:var(--c-brand-text);padding:.75rem;border-radius:var(--radius-sm);font-size:.85rem;margin-bottom:1.25rem;display:flex;gap:.5rem;align-items:center;">
-          <span style="font-size:1.2rem">💡</span>
-          <span><b>Tip:</b> Upload your CV below to automatically extract and fill your profile details!</span>
+        <div style="background:var(--brand-50);border:1px solid var(--brand-200);color:var(--c-brand-text);padding:.75rem;border-radius:var(--radius-sm);font-size:.85rem;margin-bottom:1.25rem;display:flex;gap:.5rem;align-items:center;">
+          <span class="ap-tip-icon" aria-hidden="true">${icons.doc}</span>
+          <span><b>Tip:</b> Upload your CV below and we will fill in your profile details from it.</span>
         </div>
 
         ${avatarSectionHTML()}
@@ -655,7 +667,7 @@ function openProfile(preserved = {}) {
             <label>Resume / CV</label>
             <input class="input" type="file" name="resume" accept=".pdf,.docx" />
             <div class="text-xs text-muted mt-1" id="cv-status-text">
-              ${u.has_resume ? `Current resume uploaded. <button type="button" class="btn btn--ghost btn--sm" data-view-resume>📄 View resume</button> <button type="button" class="btn btn--ghost btn--sm" data-download-resume>⬇ Download CV</button> <button type="button" class="btn btn--ghost btn--sm" data-delete-resume>🗑 Delete resume</button>` : "Select a PDF or Word file to auto-fill your profile."}
+              ${u.has_resume ? `Current resume uploaded. <button type="button" class="btn btn--ghost btn--sm" data-view-resume>${icons.doc} View resume</button> <button type="button" class="btn btn--ghost btn--sm" data-download-resume>Download CV</button> <button type="button" class="btn btn--ghost btn--sm" data-delete-resume>Delete resume</button>` : "Select a PDF or Word file to auto-fill your profile."}
             </div>
           </div>
           
@@ -825,7 +837,7 @@ function openProfile(preserved = {}) {
 
     saveBtn.disabled = true;
     saveBtn.textContent = "Processing CV...";
-    statusText.innerHTML = `<span style="color:var(--c-brand-text);font-weight:600">⏳ AI is reading your resume...</span>`;
+    statusText.innerHTML = `<span style="color:var(--c-brand-text);font-weight:600">Reading your resume…</span>`;
 
     const cap = captureSession();
     try {

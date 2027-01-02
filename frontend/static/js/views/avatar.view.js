@@ -55,7 +55,7 @@ export function avatarHtml(user, { size = 40, version } = {}) {
     : "";
   return `<span class="avatar" data-avatar-user="${escape(id ?? "")}" role="img" aria-label="${escape(name || "Avatar")}"
     title="${escape(name)}"
-    style="position:relative;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;width:${px}px;height:${px}px;border-radius:50%;background:var(--grad-brand);color:#fff;font-family:var(--font-display);font-weight:700;font-size:${fontSize}px;overflow:hidden;vertical-align:middle">${escape(initialsOf(name))}${img}</span>`;
+    style="position:relative;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;width:${px}px;height:${px}px;border-radius:50%;background:var(--brand-700);color:var(--c-text-invert);font-family:var(--font-body);font-weight:700;font-size:${fontSize}px;overflow:hidden;vertical-align:middle">${escape(initialsOf(name))}${img}</span>`;
 }
 
 const AVATAR_TARGET_BYTES = 100 * 1024;

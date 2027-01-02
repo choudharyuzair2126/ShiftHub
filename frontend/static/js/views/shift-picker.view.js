@@ -243,7 +243,7 @@ export function shiftPickerHTML(initialValue = "") {
   const label = (o) => o === "" ? "No shift" : o === "Custom" ? "Custom (existing)" : o;
   const timesDisabled = period === "Flexible" || period === "Custom";
   return `
-  <div class="field" style="grid-column:1/-1" data-shift-picker>
+  <div class="field ap-shift-picker" style="grid-column:1/-1" data-shift-picker>
     <label>Shift</label>
     <input type="hidden" name="shift" value="${escapeHtml(composeShift({ ...s, period }))}" />
     <div style="display:flex;flex-wrap:wrap;gap:.5rem;align-items:center">
@@ -270,7 +270,7 @@ export function shiftPickerHTML(initialValue = "") {
              value="${escapeHtml(s.custom)}" />
       <div class="text-xs text-muted mt-1">This job's existing shift doesn't fit the picker, so it is kept as-is. Choose a shift type above to replace it with picked times.</div>
     </div>
-    <div class="text-xs text-muted mt-1" data-shift-preview aria-live="polite"></div>
+    <div class="text-xs text-muted mt-1 ap-shift-preview" data-shift-preview aria-live="polite"></div>
   </div>`;
 }
 
@@ -316,7 +316,7 @@ export function bindShiftPicker(container) {
       note = end < start ? ` · overnight, ends next day (${hrs})` : ` · ${hrs}`;
     }
     previewEl.textContent = hidden.value
-      ? `Students will see: ⏰ ${hidden.value}${note}`
+      ? `Students will see: ${hidden.value}${note}`
       : "Optional — pick a shift type and times, e.g. Evening 5–9 PM.";
   }
 

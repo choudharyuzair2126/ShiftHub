@@ -1,4 +1,5 @@
 import { api } from "../core/api.js";
+import { icons } from "../core/icons.js";
 
 export const verificationVM = {
   async status() {
@@ -19,8 +20,8 @@ export const verificationVM = {
 
 export function verificationBadge(status, role = "employer") {
   const label = role === "student" ? "Student" : "Employer";
-  if (status === "verified") return `<span class="badge badge--mint">✓ Verified ${label}</span>`;
+  if (status === "verified") return `<span class="badge badge--mint">${icons.check} Verified ${label}</span>`;
   // Pending is still unverified in public: students must see the warning.
-  if (status === "pending") return `<span class="badge badge--amber">⚠ Not Verified — verification pending</span>`;
-  return `<span class="badge badge--amber">⚠ Not Verified ${label}</span>`;
+  if (status === "pending") return `<span class="badge badge--amber">${icons.alert} Not Verified — verification pending</span>`;
+  return `<span class="badge badge--amber">${icons.alert} Not Verified ${label}</span>`;
 }

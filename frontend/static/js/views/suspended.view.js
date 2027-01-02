@@ -20,22 +20,22 @@ export function suspendedView() {
   const when = u.suspended_at ? formatDateTime(u.suspended_at) : "";
   const whenLabel = when && when !== "—" ? when : "";
   return `
-  <section class="section"><div class="container" style="max-width:760px">
+  <section class="section ap-page ap-suspended"><div class="container" style="max-width:760px">
     <div class="badge badge--rose">Account suspended</div>
-    <h1 class="mt-2">Your account has limited access</h1>
+    <h1 class="mt-2 ap-dash-title">Your account has limited access</h1>
     <p class="text-muted">Hi ${escape(u.full_name || "")}, your ShiftHub account
       was suspended by an admin${whenLabel ? ` on <b>${escape(whenLabel)}</b>` : ""}.
       Jobs, applications, messages and other features are unavailable until
       an admin reactivates your account — but you can appeal below and
       resubmit your verification.</p>
 
-    <div class="card mt-4">
+    <div class="card mt-4 ap-suspended-reason">
       <div class="card__title">Reason for suspension</div>
       <p class="text-danger" style="white-space:pre-wrap;word-break:break-word">${u.suspension_reason ? escape(u.suspension_reason) : "No reason was recorded. Please send an appeal below."}</p>
     </div>
 
     ${u.is_verified ? "" : `
-    <div class="card mt-4">
+    <div class="card mt-4 ap-account-card">
       <div class="card__title">Verify your email first</div>
       <p class="text-muted text-sm">Your email is not verified yet — verification
         resubmission needs a verified email.</p>
@@ -47,7 +47,7 @@ export function suspendedView() {
       <b>not</b> automatically reactivate your account. An admin reactivates
       it separately — use the appeal form to ask for reactivation.</p>
 
-    <div class="card mt-4">
+    <div class="card mt-4 ap-account-card">
       <div class="card__title">Appeal to the admin</div>
       <p class="text-muted text-sm">Explain your side. The admin reads appeals
         in the admin panel. You can send up to 3 appeals per day.</p>
@@ -62,8 +62,8 @@ export function suspendedView() {
       </form>
     </div>
 
-    <div class="card mt-4">${securitySectionHTML()}</div>
-    <div class="card mt-4">
+    <div class="card mt-4 ap-account-card">${securitySectionHTML()}</div>
+    <div class="card mt-4 ap-account-card">
       <div class="card__title">Delete my account</div>
       <p class="text-muted text-sm">You may delete your account even while it is
         suspended. This is permanent — appeal above instead if you want the

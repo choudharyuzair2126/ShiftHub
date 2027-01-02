@@ -1,4 +1,5 @@
 import { cityDatalist } from "../core/cities.js";
+import { icons } from "../core/icons.js";
 import { session } from "../core/store.js";
 
 export function loginView() {
@@ -6,11 +7,11 @@ export function loginView() {
     <form data-form="login">
       <div class="field">
         <label>Email</label>
-        <input class="input" type="email" name="email" required placeholder="you@example.com" />
+        <input class="input" type="email" name="email" required autocomplete="email" placeholder="you@example.com" />
       </div>
       <div class="field">
         <label>Password</label>
-        <input class="input" type="password" name="password" required placeholder="••••••••" />
+        <input class="input" type="password" name="password" required autocomplete="current-password" placeholder="Your password" />
       </div>
       <button class="btn btn--primary w-full mt-2" type="submit">Sign in</button>
     </form>
@@ -22,29 +23,29 @@ export function loginView() {
 }
 
 export function registerView() {
-  return authShell("Create your account", "Join ShiftHub in under a minute", `
+  return authShell("Create your account", "For students looking for shift work, and employers posting it", `
     <form data-form="register">
       
-      <div class="field">
-        <label>I am a…</label>
+      <div class="field ap-role-field">
+        <label for="auth-role">I am a</label>
         <!-- Toggles the company name field based on selection -->
-        <select class="select" name="role" onchange="document.getElementById('company-name-field').style.display = this.value === 'employer' ? 'grid' : 'none';">
+        <select class="select ap-role-select" id="auth-role" name="role" onchange="document.getElementById('company-name-field').style.display = this.value === 'employer' ? 'grid' : 'none';">
           <option value="student">Student looking for work</option>
           <option value="employer">Employer posting jobs</option>
         </select>
       </div>
 
-      <div class="field"><label>Full name</label><input class="input" name="full_name" required maxlength="120" placeholder="Jane Doe" /></div>
+      <div class="field"><label>Full name</label><input class="input" name="full_name" required maxlength="120" autocomplete="name" placeholder="Your full name" /></div>
       
       <!-- Hidden by default, shows if user selects Employer -->
       <div class="field" id="company-name-field" style="display: none;">
         <label>Company Name</label>
-        <input class="input" name="company_name" maxlength="120" placeholder="e.g. Tech Corp" />
+        <input class="input" name="company_name" maxlength="120" autocomplete="organization" placeholder="e.g. Chai Point Cafe" />
       </div>
 
-      <div class="field"><label>Email</label><input class="input" type="email" name="email" required placeholder="you@example.com" /></div>
+      <div class="field"><label>Email</label><input class="input" type="email" name="email" required autocomplete="email" placeholder="you@example.com" /></div>
       <div class="field"><label>City</label><input class="input" name="city" required maxlength="80" placeholder="Sahiwal" list="city-suggestions" />${cityDatalist()}<div class="text-xs text-muted mt-1">Enter a real city name — cities not in the list are AI-verified and may take a few seconds</div></div>
-      <div class="field"><label>Password</label><input class="input" type="password" name="password" minlength="8" required placeholder="At least 8 characters" /></div>
+      <div class="field"><label>Password</label><input class="input" type="password" name="password" minlength="8" required autocomplete="new-password" placeholder="At least 8 characters" /></div>
       <button class="btn btn--primary w-full mt-2" type="submit">Create account</button>
     </form>
     <div class="text-sm mt-4 text-center">Already have an account? <a href="#/login">Sign in</a></div>
@@ -57,14 +58,14 @@ export function forgotView() {
       <div class="field"><label>Email</label><input class="input" type="email" name="email" required /></div>
       <button class="btn btn--primary w-full mt-2" type="submit">Send reset link</button>
     </form>
-    <div class="text-sm mt-4 text-center"><a href="#/login">← Back to sign in</a></div>
+    <div class="text-sm mt-4 text-center"><a href="#/login">Back to sign in</a></div>
   `);
 }
 
 export function resetView() {
   return authShell("Reset password", "Choose a new password for your account", `
     <form data-form="reset">
-      <div class="field"><label>New password</label><input class="input" type="password" name="new_password" minlength="8" required placeholder="At least 8 characters" /></div>
+      <div class="field"><label>New password</label><input class="input" type="password" name="new_password" minlength="8" required autocomplete="new-password" placeholder="At least 8 characters" /></div>
       <button class="btn btn--primary w-full mt-2" type="submit">Update password</button>
     </form>
   `);
@@ -74,10 +75,10 @@ export function verifyPendingView() {
   const u = session.user;
   if (!u) { // guest guard: no resend/sign-out for a session that doesn't exist
     return `
-  <div class="auth-wrap">
-    <div class="auth-card" style="max-width:520px">
+  <div class="auth-wrap ap-auth">
+    <div class="auth-card ap-auth-card ap-auth-card--notice">
       <div class="text-center mb-4">
-        <div style="font-size:3.25rem;line-height:1;margin-bottom:.5rem">📬</div>
+        <div class="ap-auth-icon" aria-hidden="true">${icons.doc}</div>
         <h2>Verify your email</h2>
         <p class="text-muted text-sm" style="margin-top:.5rem">Sign in first, then we can resend your verification email.</p>
       </div>
@@ -92,10 +93,10 @@ export function verifyPendingView() {
     const target = u.role === "admin" ? "#/admin" : "#/dashboard";
     const label = u.role === "admin" ? "Open Admin Panel" : "Go to Dashboard";
     return `
-  <div class="auth-wrap">
-    <div class="auth-card" style="max-width:520px">
+  <div class="auth-wrap ap-auth">
+    <div class="auth-card ap-auth-card ap-auth-card--notice">
       <div class="text-center mb-4">
-        <div style="font-size:3.25rem;line-height:1;margin-bottom:.5rem">✅</div>
+        <div class="ap-auth-icon" aria-hidden="true">${icons.check}</div>
         <h2>Email already verified</h2>
         <p class="text-muted text-sm" style="margin-top:.5rem">Your account is active.</p>
       </div>
@@ -107,10 +108,10 @@ export function verifyPendingView() {
   const firstName = (u?.full_name || "there").split(" ")[0];
 
   return `
-  <div class="auth-wrap">
-    <div class="auth-card" style="max-width:520px">
+  <div class="auth-wrap ap-auth">
+    <div class="auth-card ap-auth-card ap-auth-card--notice">
       <div class="text-center mb-4">
-        <div style="font-size:3.25rem;line-height:1;margin-bottom:.5rem">📬</div>
+        <div class="ap-auth-icon" aria-hidden="true">${icons.doc}</div>
         <h2>Verify your email</h2>
         <p class="text-muted text-sm" style="margin-top:.5rem">
           Hi ${escape(firstName)}, we've sent a verification link to
@@ -119,7 +120,7 @@ export function verifyPendingView() {
         </p>
       </div>
 
-      <div class="card" style="background:var(--c-bg-soft);padding:1rem;border:1px solid var(--c-border)">
+      <div class="card ap-notice-box">
         <p style="margin:0;font-size:.88rem;line-height:1.55">
           Click the link in the email to activate your account.
           <br><br>
@@ -141,14 +142,24 @@ export function verifyPendingView() {
 
 function authShell(title, subtitle, body) {
   return `
-  <div class="auth-wrap">
-    <div class="auth-card">
-      <div class="text-center mb-4">
-        <div class="brand__mark" style="margin:auto">S</div>
-        <h2 class="mt-4">${title}</h2>
-        <p class="text-muted text-sm">${subtitle}</p>
+  <div class="auth-wrap ap-auth">
+    <div class="ap-auth-split">
+      <aside class="ap-auth-side" aria-hidden="true">
+        <div class="brand__mark ap-auth-mark">S</div>
+        <p class="ap-auth-side__title">Shift work for students, posted by local employers.</p>
+        <ul class="ap-auth-side__list">
+          <li>${icons.briefcase}<span>Part-time and shift jobs near your city</span></li>
+          <li>${icons.shield}<span>Verified students and employers</span></li>
+          <li>${icons.chat}<span>Message about a job before you start</span></li>
+        </ul>
+      </aside>
+      <div class="auth-card ap-auth-card">
+        <div class="ap-auth-head">
+          <h2>${title}</h2>
+          <p class="text-muted text-sm">${subtitle}</p>
+        </div>
+        ${body}
       </div>
-      ${body}
     </div>
   </div>`;
 }

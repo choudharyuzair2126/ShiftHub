@@ -1,4 +1,5 @@
 import { session, captureSession, isSessionCurrent } from "../core/store.js";
+import { icons } from "../core/icons.js";
 import { api } from "../core/api.js";
 import { toast } from "../core/toast.js";
 import { normalizePage, formatDateTime } from "../core/format.js";
@@ -7,8 +8,8 @@ export function renderNotificationBell(unreadCount) {
   if (!session.user) return "";
   return `
     <div style="position:relative;display:inline-block;margin-right:.5rem">
-      <button class="btn btn--icon btn--ghost" id="notif-bell" style="position:relative">
-        🔔
+      <button class="btn btn--icon btn--ghost ap-notif-bell" id="notif-bell" aria-label="Notifications" style="position:relative">
+        ${icons.bell}
         ${unreadCount > 0 ? `
           <span data-notif-badge style="position:absolute;top:-2px;right:-2px;background:var(--c-danger);color:#fff;font-size:10px;font-weight:bold;padding:2px 5px;border-radius:10px;line-height:1;">
             ${unreadCount > 9 ? '9+' : unreadCount}
@@ -16,7 +17,7 @@ export function renderNotificationBell(unreadCount) {
         ` : ""}
       </button>
       
-      <div id="notif-panel" class="hidden" style="position:absolute;top:100%;right:0;width:min(320px, calc(100vw - 2rem));max-width:calc(100vw - 2rem);background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);z-index:1000;margin-top:.5rem;overflow:hidden">
+      <div id="notif-panel" class="hidden ap-notif-panel" style="position:absolute;top:100%;right:0;width:min(320px, calc(100vw - 2rem));max-width:calc(100vw - 2rem);background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);z-index:1000;margin-top:.5rem;overflow:hidden">
         <div style="padding:.75rem 1rem;border-bottom:1px solid var(--c-border);display:flex;justify-content:space-between;align-items:center;background:var(--c-bg-soft)">
           <b style="font-size:.9rem;color:var(--c-text)">Notifications</b>
           <span class="flex gap-2">
@@ -73,11 +74,11 @@ export function clearNotificationState() {
 
 function notifItemHTML(n) {
   return `
-    <div data-notif-id="${escape(n.id)}" data-app-id="${escape(n.application_id || '')}" data-type="${escape(n.type || 'info')}" data-is-read="${escape(!!n.is_read)}"
-         style="padding:.75rem;border-bottom:1px solid var(--c-border);font-size:.85rem;background:${n.is_read ? 'transparent' : 'rgba(99, 102, 241, 0.15)'}; border-radius:6px; margin-bottom:4px; cursor:pointer;">
+    <div class="ap-notif-item" data-notif-id="${escape(n.id)}" data-app-id="${escape(n.application_id || '')}" data-type="${escape(n.type || 'info')}" data-is-read="${escape(!!n.is_read)}"
+         style="padding:.75rem;border-bottom:1px solid var(--c-border);font-size:.85rem;background:${n.is_read ? 'transparent' : 'var(--brand-50)'}; border-radius:6px; margin-bottom:4px; cursor:pointer;">
       <div style="display:flex;justify-content:space-between;gap:.5rem">
         <div style="font-weight:600;color:var(--c-text)">${escape(n.title)}</div>
-        <button data-notif-delete="${escape(n.id)}" title="Delete notification" style="background:none;border:none;cursor:pointer;color:var(--c-text-muted);font-size:.85rem;line-height:1">✕</button>
+        <button data-notif-delete="${escape(n.id)}" title="Delete notification" class="ap-notif-delete" aria-label="Delete notification">${icons.x}</button>
       </div>
       <div style="color:var(--c-text-soft);margin-top:.2rem">${escape(n.content)}</div>
       <div style="font-size:.7rem;color:var(--c-text-muted);margin-top:.35rem">${escape(formatDateTime(n.created_at))}</div>

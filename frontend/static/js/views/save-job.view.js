@@ -1,6 +1,7 @@
 import { session, captureSession, isSessionCurrent } from "../core/store.js";
 import { toast } from "../core/toast.js";
 import { jobsVM } from "../viewmodels/jobs.vm.js";
+import { icons } from "../core/icons.js";
 
 // Shared bookmark/save toggle for job cards (jobs page, home latest,
 // recommendations, saved-jobs section) and the job detail page.
@@ -34,7 +35,7 @@ export function saveJobButtonHTML(job, { size = "sm" } = {}) {
   return `<button type="button" class="btn ${saved ? "btn--soft" : "btn--ghost"} btn--${size}"
     data-save-job="${escape(job.id)}" data-saved="${saved ? "1" : "0"}"
     aria-pressed="${saved}" title="${saved ? "Remove from saved jobs" : "Save this job"}"
-    >${saved ? "🔖 Saved" : "🔖 Save"}</button>`;
+    >${icons.bookmark} ${saved ? "Saved" : "Save"}</button>`;
 }
 
 function paintButtons(jobId, saved) {
@@ -42,7 +43,7 @@ function paintButtons(jobId, saved) {
     b.dataset.saved = saved ? "1" : "0";
     b.setAttribute("aria-pressed", String(saved));
     b.title = saved ? "Remove from saved jobs" : "Save this job";
-    b.textContent = saved ? "🔖 Saved" : "🔖 Save";
+    b.innerHTML = `${icons.bookmark} ${saved ? "Saved" : "Save"}`;
     b.classList.toggle("btn--soft", saved);
     b.classList.toggle("btn--ghost", !saved);
   });

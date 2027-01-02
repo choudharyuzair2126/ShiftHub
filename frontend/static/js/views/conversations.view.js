@@ -1,4 +1,5 @@
 import { api } from "../core/api.js";
+import { icons } from "../core/icons.js";
 import { session, captureSession, isSessionCurrent } from "../core/store.js";
 import { toast } from "../core/toast.js";
 import { normalizePage, formatDateTime } from "../core/format.js";
@@ -115,9 +116,9 @@ export function conversationsView() {
   state = { rows: [], offset: 0, hasMore: false, loadingMore: false, fallback: false };
   setTimeout(() => { load(mySeq, cap); loadBlockedUsers(mySeq, cap); }, 0);
   return `
-  <section class="section"><div class="container" style="max-width:820px">
+  <section class="section ap-page ap-inbox"><div class="container" style="max-width:820px">
     <div class="badge badge--brand">Inbox</div>
-    <h1 class="mt-2">Messages</h1>
+    <h1 class="mt-2 ap-dash-title">Messages</h1>
     <p class="text-muted">Your conversations with ${session.user?.role === "employer" ? "applicants" : "employers"}.</p>
     <div id="conversations-list" class="mt-4">
       <div class="empty"><div class="text-muted">Loading conversations…</div></div>
@@ -153,7 +154,7 @@ async function load(mySeq, cap) {
 
 function rowHTML(c) {
   return `
-  <button type="button" class="card" data-conversation="${escape(c.appId)}"
+  <button type="button" class="card ap-conv-row" data-conversation="${escape(c.appId)}"
     data-name="${escape(c.name)}" data-job="${escape(c.jobTitle)}" data-other-id="${escape(c.otherUserId || "")}"
     data-blocked-by-me="${c.blockedByMe ? "1" : ""}" data-blocked-by-them="${c.blockedByThem ? "1" : ""}"
     data-blocked-unknown="${c.blockedUnknown ? "1" : ""}" data-direction-known="${c.directionKnown ? "1" : ""}"
@@ -172,7 +173,7 @@ function rowHTML(c) {
 
 function paint(list, mySeq, cap) {
   if (!state.rows.length) {
-    list.innerHTML = `<div class="empty"><div class="empty__icon">💬</div>
+    list.innerHTML = `<div class="empty"><div class="empty__icon">${icons.chat}</div>
       <p>No conversations yet. ${session.user?.role === "employer"
         ? "When students apply, message them from View applicants."
         : "Apply to a job, then message the employer from your dashboard."}</p></div>`;
@@ -240,10 +241,10 @@ async function loadBlockedUsers(mySeq, cap) {
       : Array.isArray(data) ? data : [];
     if (!rows.length) { mount.innerHTML = ""; return; }
     mount.innerHTML = `
-      <h2 style="font-size:1.15rem">Blocked users</h2>
+      <h2 class="ap-section-title">Blocked users</h2>
       <p class="text-muted text-sm">People you have blocked. They can't message you. Unblock to allow messages again.</p>
       ${rows.map(u => `
-        <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:.75rem;flex-wrap:wrap;margin-bottom:.75rem" data-blocked-user="${escape(u.user_id)}">
+        <div class="card ap-blocked-row" data-blocked-user="${escape(u.user_id)}">
           <span><b>${escape(u.full_name || `User #${u.user_id}`)}</b>
             <span class="text-xs text-muted">${escape(u.role || "")}${u.blocked_at ? ` · blocked ${escape(formatDateTime(u.blocked_at))}` : ""}</span></span>
           <button type="button" class="btn btn--ghost btn--sm" data-unblock="${escape(u.user_id)}">Unblock</button>
