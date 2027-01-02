@@ -34,9 +34,9 @@ function applyBlockedFields(src) {
 }
 
 // v32 presentation helpers: initials disc + tone class from a name.
-const vaInitials = (name) => String(name || "?").trim().split(/\s+/).filter(Boolean)
+const shInitials = (name) => String(name || "?").trim().split(/\s+/).filter(Boolean)
   .slice(0, 2).map(w => w[0].toUpperCase()).join("") || "?";
-const vaTone = (seed) => `va-tone-${[...String(seed ?? "")].reduce((a, c) => a + c.charCodeAt(0), 0) % 6}`;
+const shTone = (seed) => `sh-tone-${[...String(seed ?? "")].reduce((a, c) => a + c.charCodeAt(0), 0) % 6}`;
 function stopPolling() {
   if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
 }
@@ -61,9 +61,9 @@ export async function openChatModal(appId, otherPersonName = null, jobTitle = nu
   };
   const root = document.getElementById("modal-root");
   root.innerHTML = `
-    <div class="modal-backdrop ap-backdrop" data-close>
-      <div class="modal ap-modal ap-chat-modal ap-chat-modal--loading" data-modal>
-        <div class="va-chat-loading"><span class="va-chat-loading__disc" aria-hidden="true">${icons.chat}</span>Loading chat…</div>
+    <div class="modal-backdrop sh-backdrop" data-close>
+      <div class="modal sh-modal sh-chat-modal sh-chat-modal--loading" data-modal role="dialog" aria-modal="true" aria-label="Chat">
+        <div class="sh-chat-loading"><span class="sh-chat-loading-disc" aria-hidden="true">${icons.chat}</span>Loading chat…</div>
       </div>
     </div>`;
   const loadingEl = currentModalEl();
@@ -89,27 +89,27 @@ export async function openChatModal(appId, otherPersonName = null, jobTitle = nu
   }
 
   root.innerHTML = `
-    <div class="modal-backdrop ap-backdrop" data-close>
-      <div class="modal ap-modal ap-chat-modal" data-modal data-chat-app-id="${escape(appId)}">
-        <div class="ap-chat-head">
-          <div class="va-chat-head-main">
-            <span class="va-avatar ${vaTone(otherPersonName || "Chat")}" aria-hidden="true">${escape(vaInitials(otherPersonName || "Chat"))}</span>
-            <div style="min-width:0">
-            <h3 class="ap-chat-title">${escape(otherPersonName || "Chat")}</h3>
-            <div class="va-chat-job">${icons.briefcase}<span>Re: ${escape(jobTitle || "Job")}</span></div>
-            <div class="flex gap-2 mt-1" style="flex-wrap:wrap">
+    <div class="modal-backdrop sh-backdrop" data-close>
+      <div class="modal sh-modal sh-chat-modal" data-modal role="dialog" aria-modal="true" aria-label="Chat with ${escape(otherPersonName || "Chat")}" data-chat-app-id="${escape(appId)}">
+        <div class="sh-chat-head">
+          <div class="sh-chat-head-main">
+            <span class="sh-avatar-disc ${shTone(otherPersonName || "Chat")}" aria-hidden="true">${escape(shInitials(otherPersonName || "Chat"))}</span>
+            <div class="sh-chat-head-text">
+            <h3 class="sh-chat-title">${escape(otherPersonName || "Chat")}</h3>
+            <div class="sh-chat-job">${icons.briefcase}<span>Re: ${escape(jobTitle || "Job")}</span></div>
+            <div class="sh-chat-head-actions">
               <button class="btn btn--ghost btn--sm" data-chat-block ${state.otherUserId ? "" : "disabled"}>${blockButtonLabel()}</button>
               <button class="btn btn--ghost btn--sm" data-chat-report ${state.otherUserId ? "" : "disabled"}>${icons.flag} Report</button>
             </div>
             </div>
           </div>
-          <button class="btn btn--icon btn--ghost ap-close" data-close aria-label="Close">${icons.x}</button>
+          <button class="btn btn--icon btn--ghost sh-close" data-close aria-label="Close">${icons.x}</button>
         </div>
         <div data-chat-blocked-banner>${isBlocked() ? blockedBannerHTML() : ""}</div>
-        <div id="chat-messages" class="ap-chat-messages">
-          <div class="text-center text-muted text-sm mt-4">Loading…</div>
+        <div id="chat-messages" class="sh-chat-messages">
+          <div class="sh-chat-loading-note">Loading…</div>
         </div>
-        <form id="chat-form" class="ap-chat-form">
+        <form id="chat-form" class="sh-chat-form">
           <input class="input" id="chat-input" placeholder="Type a message…" autocomplete="off" maxlength="2000" required ${isBlocked() ? "disabled" : ""} />
           <button class="btn btn--primary" type="submit" id="chat-send-btn" ${isBlocked() ? "disabled" : ""}>Send ${icons.arrowRight}</button>
         </form>
@@ -177,8 +177,8 @@ function blockedBannerHTML() {
   if (state.blockedByMe) lines.push("You blocked this user. Messages can't be sent — unblock to resume.");
   if (state.blockedByThem) lines.push("You are blocked by this user. Messages can't be sent.");
   if (!lines.length) lines.push("This conversation is blocked. Messages can't be sent.");
-  return `<div class="text-sm ap-blocked-banner">
-    <span class="va-blocked-disc" aria-hidden="true">${icons.ban}</span><span>${lines.join("<br>")}</span></div>`;
+  return `<div class="text-sm sh-blocked-banner">
+    <span class="sh-blocked-disc" aria-hidden="true">${icons.ban}</span><span>${lines.join("<br>")}</span></div>`;
 }
 // Repaint banner/input/button from state. The block button only
 // exists when there is something THIS user can do: Block (nobody
@@ -319,7 +319,7 @@ async function fetchMessages(appId, isInitial = false, gen = chatGeneration, for
   } catch (err) {
     if (isInitial && seq === fetchSeq && isChatActive(gen, appId)) {
       const container = document.getElementById("chat-messages");
-      if (container) container.innerHTML = `<div class="text-center text-danger text-sm" style="margin-top:2rem">Could not load messages. Retrying…</div>`;
+      if (container) container.innerHTML = `<div class="sh-chat-error">Could not load messages. Retrying…</div>`;
     }
   }
 }
@@ -379,14 +379,14 @@ function renderMessages(gen, { isInitial = false, forceScroll = false, prepended
   state.lastSig = sig;
 
   if (!msgs.length) {
-    container.innerHTML = `<div class="va-chat-empty"><span class="va-chat-empty__disc" aria-hidden="true">${icons.chat}</span><span>No messages yet. Write the first message below.</span></div>`;
+    container.innerHTML = `<div class="sh-chat-empty"><span class="sh-chat-empty-disc" aria-hidden="true">${icons.chat}</span><span>No messages yet. Write the first message below.</span></div>`;
     return;
   }
   container.innerHTML = `
-    ${state.hasMoreOlder ? `<div class="text-center"><button type="button" class="btn btn--ghost btn--sm" data-chat-load-older>Load older messages</button></div>` : ""}
+    ${state.hasMoreOlder ? `<div class="sh-chat-older-wrap"><button type="button" class="btn btn--ghost btn--sm" data-chat-load-older>Load older messages</button></div>` : ""}
     ${msgs.map(m => messageHTML(m)).join("")}
     ${added > 0 && !isInitial && !isAtBottom && !forceScroll
-      ? `<div style="position:sticky;bottom:0;text-align:center"><button type="button" class="btn btn--primary btn--sm" data-chat-jump>New messages</button></div>` : ""}`;
+      ? `<div class="sh-chat-jump-wrap"><button type="button" class="btn btn--primary btn--sm" data-chat-jump>New messages</button></div>` : ""}`;
   container.querySelector("[data-chat-load-older]")
     ?.addEventListener("click", () => loadOlder(gen));
   container.querySelector("[data-chat-jump]")
@@ -408,15 +408,15 @@ function messageHTML(m) {
   const deleted = m.is_deleted || m.deleted;
   const time = formatTime(m.created_at);
   return `
-    <div class="ap-msg ${isMe ? "ap-msg--mine" : "ap-msg--theirs"}">
-      <div class="ap-msg__meta">
+    <div class="sh-msg ${isMe ? "sh-msg--mine" : "sh-msg--theirs"}">
+      <div class="sh-msg-meta">
         ${isMe ? "You" : escape(m.sender_name || "Them")}${time ? ` · ${escape(time)}` : ""}
-        ${isMe && !deleted ? `<button type="button" class="ap-msg__delete" data-delete-message="${escape(m.id)}" title="Delete message">Delete</button>` : ""}
+        ${isMe && !deleted ? `<button type="button" class="sh-msg-delete" data-delete-message="${escape(m.id)}" title="Delete message">Delete</button>` : ""}
       </div>
-      <div class="va-msg-row">
-        ${isMe ? "" : `<span class="va-avatar va-msg-avatar ${vaTone(m.sender_name || "Them")}" aria-hidden="true">${escape(vaInitials(m.sender_name || "Them"))}</span>`}
-        <div class="ap-msg__bubble">
-          <div class="ap-msg__text${deleted ? " ap-msg__text--deleted" : ""}">${deleted ? "Message deleted" : escape(m.content)}</div>
+      <div class="sh-msg-row">
+        ${isMe ? "" : `<span class="sh-avatar-disc sh-msg-avatar ${shTone(m.sender_name || "Them")}" aria-hidden="true">${escape(shInitials(m.sender_name || "Them"))}</span>`}
+        <div class="sh-msg-bubble">
+          <div class="sh-msg-text${deleted ? " sh-msg-text--deleted" : ""}">${deleted ? "Message deleted" : escape(m.content)}</div>
         </div>
       </div>
     </div>`;

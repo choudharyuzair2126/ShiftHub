@@ -8,7 +8,7 @@ import { currentModalEl, isModalCurrent } from "../core/modal.js";
 // Card shown on student/employer dashboards. Render the placeholder, then
 // call bindVerificationCard() after the dashboard HTML is in the DOM.
 export function verificationCardHTML() {
-  return `<div id="verification-card" class="card mb-6 ap-verify-card"><p class="text-muted">Loading verification status…</p></div>`;
+  return `<div id="verification-card" class="sh-card sh-verify-card"><p class="text-muted">Loading verification status…</p></div>`;
 }
 
 const IDENTITY_LABELS = { verified: "Verified", pending: "Pending", rejected: "Rejected" };
@@ -82,11 +82,13 @@ function cardHTML(data) {
   }
 
   return `
-    <div class="card__head">
-      <div class="card__title ap-verify-title">${icons.shield} ${isEmployer ? "Business verification" : "Student verification"}</div>
-      ${verificationBadge(status, u.role)}
-    </div>
-    ${body}`;
+    <div class="sh-verify-inner sh-verify--${escape(status || "unverified")}">
+      <div class="sh-card-head">
+        <div class="sh-card-title sh-verify-title"><span class="sh-verify-disc" aria-hidden="true">${icons.shield}</span> ${isEmployer ? "Business verification" : "Student verification"}</div>
+        ${verificationBadge(status, u.role)}
+      </div>
+      <div class="sh-verify-body">${body}</div>
+    </div>`;
 }
 
 function openVerifyModal(data) {
@@ -94,19 +96,19 @@ function openVerifyModal(data) {
   const isEmployer = u.role === "employer";
   const root = document.getElementById("modal-root");
   root.innerHTML = `
-    <div class="modal-backdrop ap-backdrop" data-close>
-      <div class="modal ap-modal" data-modal style="width:min(100%,640px)">
+    <div class="modal-backdrop sh-backdrop" data-close>
+      <div class="modal sh-modal sh-modal--wide" data-modal role="dialog" aria-modal="true" aria-label="${isEmployer ? "Verify your business" : "Verify your student identity"}">
         <div class="modal__head">
-          <h3 style="margin:0">${isEmployer ? "Verify your business" : "Verify your student identity"}</h3>
-          <button class="btn btn--icon btn--ghost ap-close" data-close aria-label="Close">${icons.x}</button>
+          <h3 class="sh-modal-title">${isEmployer ? "Verify your business" : "Verify your student identity"}</h3>
+          <button class="btn btn--icon btn--ghost sh-close" data-close aria-label="Close">${icons.x}</button>
         </div>
-        <p class="text-muted text-sm ap-meta-line">${icons.shield} Your ${isEmployer ? "photos" : "document"} are private — only the ShiftHub admin can see them. No CNIC is required. Photos are compressed before upload to save space.</p>
-        <form data-verify-form>
+        <p class="text-muted text-sm sh-meta-line">${icons.shield} Your ${isEmployer ? "photos" : "document"} are private — only the ShiftHub admin can see them. No CNIC is required. Photos are compressed before upload to save space.</p>
+        <form data-verify-form class="sh-form-stack">
           ${isEmployer ? employerFields(u) : studentFields(u)}
           <div class="field"><label>Note for admin (optional)</label>
             <textarea class="textarea" name="note" placeholder="Anything the admin should know"></textarea></div>
           <div class="text-xs text-muted" data-compress-status></div>
-          <div class="flex gap-2" style="justify-content:flex-end;margin-top:1rem">
+          <div class="sh-modal-actions">
             <button type="button" class="btn btn--ghost" data-close>Cancel</button>
             <button type="submit" class="btn btn--primary" data-submit-btn>Submit for review</button>
           </div>
@@ -222,7 +224,7 @@ function employerFields(u) {
   return `
     <div class="field"><label>Business name *</label>
       <input class="input" name="organization" required value="${escape(u.company_name || "")}" placeholder="e.g. Chai Point Cafe" /></div>
-    <div class="grid grid--2" style="gap:.75rem">
+    <div class="sh-form-grid">
       <div class="field"><label>Business type *</label>
         <select class="select" name="business_type">
           ${["Cafe", "Restaurant", "Retail", "Tutoring", "Delivery", "Office", "Events", "Other"].map(c => `<option>${c}</option>`).join("")}
@@ -242,7 +244,7 @@ function studentFields(u) {
   return `
     <div class="field"><label>University / institute *</label>
       <input class="input" name="organization" required placeholder="e.g. Barani Institute of Sciences, Sahiwal" /></div>
-    <div class="grid grid--2" style="gap:.75rem">
+    <div class="sh-form-grid">
       <div class="field"><label>Document type *</label>
         <select class="select" name="document_type">
           <option value="student_id">Student ID Card</option>

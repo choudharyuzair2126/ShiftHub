@@ -23,22 +23,22 @@ function notFoundCTAs() {
 export async function jobDetailView(ctx) {
   const id = Number(ctx.params.id);
   if (!id || Number.isNaN(id)) {
-    return `<div class="container section detail-page"><div class="empty detail-empty"><div class="empty__icon">${icons.search}</div><h3>Invalid job</h3><p>The job you're looking for doesn't exist.</p><div class="flex gap-2" style="justify-content:center;flex-wrap:wrap">${notFoundCTAs()}</div></div></div>`;
+    return `<div class="container section sh-detail"><div class="empty sh-empty"><div class="empty__icon">${icons.search}</div><h3>Invalid job</h3><p>The job you're looking for doesn't exist.</p><div class="sh-empty__cta">${notFoundCTAs()}</div></div></div>`;
   }
 
   let job;
   try {
     job = await jobsVM.get(id);
   } catch (e) {
-    return `<div class="container section detail-page"><div class="empty detail-empty"><div class="empty__icon">${icons.search}</div><h3>Job not found</h3><p>${escape(e.message)}</p><div class="flex gap-2" style="justify-content:center;flex-wrap:wrap">${notFoundCTAs()}</div></div></div>`;
+    return `<div class="container section sh-detail"><div class="empty sh-empty"><div class="empty__icon">${icons.search}</div><h3>Job not found</h3><p>${escape(e.message)}</p><div class="sh-empty__cta">${notFoundCTAs()}</div></div></div>`;
   }
 
   const isOwner = !!(session.user && Number(job.employer_id) === Number(session.user.id));
   const isAdmin = !!(session.user && session.user.role === "admin");
   const moderationBanner = (isOwner || isAdmin) && job.moderation_status === "pending"
-    ? `<div class="pg-alert pg-alert--pending">${icons.clock}<p>This job is pending admin approval — students cannot see it yet.</p></div>`
+    ? `<div class="pg-alert sh-alert sh-alert--pending">${icons.clock}<p>This job is pending admin approval — students cannot see it yet.</p></div>`
     : (isOwner || isAdmin) && job.moderation_status === "rejected"
-      ? `<div class="pg-alert pg-alert--danger">${icons.alert}<p>This job was not approved${job.rejection_reason ? `: ${escape(job.rejection_reason)}` : ""}. Students cannot see it.</p></div>`
+      ? `<div class="pg-alert sh-alert sh-alert--danger">${icons.alert}<p>This job was not approved${job.rejection_reason ? `: ${escape(job.rejection_reason)}` : ""}. Students cannot see it.</p></div>`
       : "";
   const expired = isJobExpired(job);
   // Similar jobs load alongside applications/match; any failure just
@@ -74,87 +74,89 @@ export async function jobDetailView(ctx) {
   const employerName = job.company_name || job.employer_name || "Employer";
   const employerVerified = job.employer_verification_status === "verified";
   const categorySlug = String(job.category || "general").toLowerCase().replace(/[^a-z]/g, "") || "general";
+  const summaryItem = (icon, label, value, cls = "") =>
+    `<div class="sh-summary__item ${cls}"><dt>${icon}${label}</dt><dd>${escape(value)}</dd></div>`;
   return `
-  <section class="section detail-page">
-    <div class="container detail-wrap">
-      ${isAdmin ? `<a href="#/admin" class="text-sm pg-back">← Back to Admin Panel</a>` : `<a href="#/jobs" class="text-sm pg-back">← Back to jobs</a>`}
-      <div class="card detail-card">
-        <div class="detail-hero" data-category="${escape(categorySlug)}">
-          <div class="detail-head">
-            <div style="min-width:0">
-              <div class="detail-tags">
-                <span class="badge badge--brand">${escape(job.job_type)}</span>
-                ${job.category ? `<span class="badge badge--cat">${escape(job.category)}</span>` : ""}
-                ${verificationBadge(job.employer_verification_status)}
-              </div>
-              <h1>${escape(job.title)}</h1>
-              <div class="detail-employer">
-                <span class="detail-employer__avatar">${avatarHtml(job, { size: 52 })}</span>
-                <span>${employerLinkHTML(job)}</span>
-                <span class="detail-employer__city">${icons.pin} ${escape(job.city)}</span>
-              </div>
-              ${deadlineHtml(job) ? `<div>${deadlineHtml(job)}</div>` : ""}
-            </div>
-            ${score != null ? `<div class="detail-match"><div class="match" style="--p:${escape(score)};--sz:78px;font-size:1.05rem">${escape(score)}</div><span>Your match</span></div>` : ""}
+  <section class="section sh-detail">
+    <div class="container sh-detail__wrap">
+      ${isAdmin ? `<a href="#/admin" class="sh-back">${icons.arrowRight} Back to Admin Panel</a>` : `<a href="#/jobs" class="sh-back">${icons.arrowRight} Back to jobs</a>`}
+
+      <header class="sh-detail__head" data-category="${escape(categorySlug)}">
+        <div class="sh-detail__head-main">
+          <div class="sh-detail__tags">
+            <span class="badge badge--brand">${escape(job.job_type)}</span>
+            ${job.category ? `<span class="badge badge--cat">${escape(job.category)}</span>` : ""}
+            ${verificationBadge(job.employer_verification_status)}
           </div>
+          <h1>${escape(job.title)}</h1>
+          <p class="sh-detail__employer">
+            <span class="sh-detail__avatar">${avatarHtml(job, { size: 44 })}</span>
+            <span>${employerLinkHTML(job)}</span>
+            <span class="sh-detail__city">${icons.pin} ${escape(job.city)}</span>
+          </p>
+          ${deadlineHtml(job) ? `<div class="sh-detail__deadline">${deadlineHtml(job)}</div>` : ""}
         </div>
+        ${score != null ? `<div class="sh-match"><div class="sh-match__ring"><svg viewBox="0 0 84 84" aria-hidden="true"><circle class="sh-match__track" cx="42" cy="42" r="36"/><circle class="sh-match__arc" cx="42" cy="42" r="36" stroke-dasharray="${(score / 100 * 226.2).toFixed(1)} 226.2"/></svg><span>${escape(score)}</span></div><span class="sh-match__label">Your match</span></div>` : ""}
+      </header>
 
-        <div class="job-summary">
-          <div class="job-summary__item job-summary__item--pay"><div class="job-summary__label">${icons.wallet} Pay</div><div class="job-summary__value">${escape(job.payLabel)}</div></div>
-          <div class="job-summary__item job-summary__item--shift"><div class="job-summary__label">${icons.clock} Shift</div><div class="job-summary__value">${escape(job.shift || "Flexible")}</div></div>
-          <div class="job-summary__item job-summary__item--city"><div class="job-summary__label">${icons.pin} City</div><div class="job-summary__value">${escape(job.city)}</div></div>
-          <div class="job-summary__item job-summary__item--cat"><div class="job-summary__label">${icons.briefcase} Category</div><div class="job-summary__value">${escape(job.category)}</div></div>
-          ${formatDeadline(job) ? `<div class="job-summary__item job-summary__item--deadline"><div class="job-summary__label">${icons.calendar} Apply by</div><div class="job-summary__value">${escape(formatDeadline(job))}</div></div>` : ""}
-        </div>
+      <dl class="sh-summary">
+        ${summaryItem(icons.wallet, "Pay", job.payLabel, "sh-summary__item--pay")}
+        ${summaryItem(icons.clock, "Shift", job.shift || "Flexible")}
+        ${summaryItem(icons.pin, "City", job.city)}
+        ${summaryItem(icons.briefcase, "Category", job.category)}
+        ${formatDeadline(job) ? summaryItem(icons.calendar, "Apply by", formatDeadline(job)) : ""}
+      </dl>
 
-        ${(moderationBanner || !employerVerified) ? `<div class="detail-alerts">
-          ${moderationBanner}
-          ${!employerVerified ? `<div class="pg-alert">${icons.alert}<p><b>This employer is not verified by ShiftHub yet.</b> That does not mean the job is fake, but take care: meet at the business address, tell someone where you are going, and do not pay any fee to anyone.</p></div>` : ""}
-        </div>` : ""}
+      ${(moderationBanner || !employerVerified) ? `<div class="sh-detail__alerts">
+        ${moderationBanner}
+        ${!employerVerified ? `<div class="pg-alert sh-alert">${icons.alert}<p><b>This employer is not verified by ShiftHub yet.</b> That does not mean the job is fake, but take care: meet at the business address, tell someone where you are going, and do not pay any fee to anyone.</p></div>` : ""}
+      </div>` : ""}
 
-        <div class="detail-body">
-          <div class="detail-panel detail-panel--about">
-            <h2>${icons.doc} About this job</h2>
-            <p>${escape(job.description)}</p>
+      <div class="sh-detail__body">
+        <section class="sh-detail__section">
+          <h2><span class="sh-detail__num">01</span> About this job</h2>
+          <p class="sh-detail__prose">${escape(job.description)}</p>
+          ${job.address ? `<p class="sh-detail__location">${icons.pin}<span><b>Location</b> — ${escape(job.address)}, ${escape(job.city)}</span></p>` : ""}
+        </section>
+
+        ${job.skillsList.length ? `
+          <section class="sh-detail__section">
+            <h2><span class="sh-detail__num">02</span> Skills they are looking for</h2>
+            <div class="chip-list">${job.skillsList.map(s => `<span class="chip">${escape(s)}</span>`).join("")}</div>
+          </section>
+        ` : ""}
+
+        <section class="sh-employer-card${employerVerified ? " sh-employer-card--verified" : " sh-employer-card--unverified"}">
+          <h2>${employerVerified ? icons.shield : icons.alert} About the employer</h2>
+          <div class="sh-employer-card__who">
+            <span class="sh-employer-card__avatar">${avatarHtml(job, { size: 52 })}</span>
+            <span>${employerLinkHTML(job)}</span>
+            ${verificationBadge(job.employer_verification_status)}
           </div>
+          ${employerVerified
+            ? `<p>${escape(employerName)} verified this business with ShiftHub: photos of the premises were sent in and reviewed by an admin. That confirms the business is real — still read the job details carefully and agree the hours and pay before you start.</p>`
+            : `<p>${escape(employerName)} has not verified this business with ShiftHub yet, so we have not reviewed photos of the premises. The job itself was still checked by an admin before it was published. If anything feels wrong — especially being asked to pay a fee — report it below instead of going ahead.</p>`}
+        </section>
+      </div>
 
-          ${job.address ? `<div class="detail-panel detail-panel--location"><h3>${icons.pin} Location</h3><p>${escape(job.address)}, ${escape(job.city)}</p></div>` : ""}
-
-          ${job.skillsList.length ? `
-            <div class="detail-panel detail-panel--skills">
-              <h3>${icons.star} Skills they are looking for</h3>
-              <div class="chip-list">${job.skillsList.map(s => `<span class="chip">${escape(s)}</span>`).join("")}</div>
-            </div>
-          ` : ""}
+      <div class="sh-apply-bar">
+        <div class="sh-apply-bar__main" id="apply-zone">
+          ${renderApplyZone({ loggedIn, verified, canApply, alreadyApplied, expired })}
         </div>
-
-        <div class="job-apply-bar">
-          <div id="apply-zone">
-            ${renderApplyZone({ loggedIn, verified, canApply, alreadyApplied, expired })}
-          </div>
+        <div class="sh-apply-bar__side">
           ${saveJobButtonHTML(job, { size: "lg" })}
           ${shareJobButtonHTML(job, { size: "lg" })}
         </div>
-        ${!isOwner && !isAdmin ? `<div class="detail-report"><button class="btn btn--ghost btn--sm" data-report-job>${icons.flag} Report this job / employer</button></div>` : ""}
-      </div>
-
-      <div class="card employer-card${employerVerified ? " employer-card--verified" : " employer-card--unverified"}">
-        <h2>${employerVerified ? icons.shield : icons.alert} About the employer</h2>
-        <div class="employer-card__who">
-          <span class="employer-card__avatar">${avatarHtml(job, { size: 56 })}</span>
-          <span>${employerLinkHTML(job)}</span>
-          ${verificationBadge(job.employer_verification_status)}
-        </div>
-        ${employerVerified
-          ? `<p>${escape(employerName)} verified this business with ShiftHub: photos of the premises were sent in and reviewed by an admin. That confirms the business is real — still read the job details carefully and agree the hours and pay before you start.</p>`
-          : `<p>${escape(employerName)} has not verified this business with ShiftHub yet, so we have not reviewed photos of the premises. The job itself was still checked by an admin before it was published. If anything feels wrong — especially being asked to pay a fee — report it below instead of going ahead.</p>`}
+        ${!isOwner && !isAdmin ? `<div class="sh-apply-bar__report"><button class="btn btn--ghost btn--sm" data-report-job>${icons.flag} Report this job / employer</button></div>` : ""}
       </div>
 
       ${similar.length ? `
-        <h2 class="similar-head">Similar jobs <span class="similar-head__count">${similar.length} more to explore</span></h2>
-        <div class="job-grid">
-          ${similar.map(jobCardHTML).join("")}
-        </div>` : ""}
+        <section class="sh-similar">
+          <h2 class="sh-similar__head">Similar jobs <span>${similar.length} more to explore</span></h2>
+          <div class="sh-job-list">
+            ${similar.map(jobCardHTML).join("")}
+          </div>
+        </section>` : ""}
     </div>
   </section>`;
 }
@@ -165,7 +167,7 @@ function renderApplyZone({ loggedIn, verified, canApply, alreadyApplied, expired
       <button class="btn btn--lg btn--closed" disabled>
         Applications closed
       </button>
-      <div class="text-sm text-muted mt-2">This job's application deadline has passed.</div>
+      <div class="sh-apply-note">This job's application deadline has passed.</div>
     `;
   }
 
@@ -173,7 +175,7 @@ function renderApplyZone({ loggedIn, verified, canApply, alreadyApplied, expired
   if (loggedIn && !verified) {
     return `
       <a href="#/verify-pending" class="btn btn--primary btn--lg">Verify email to apply</a>
-      <div class="text-sm text-muted mt-2">Please verify your email before applying to jobs.</div>
+      <div class="sh-apply-note">Please verify your email before applying to jobs.</div>
     `;
   }
 
@@ -190,7 +192,7 @@ function renderApplyZone({ loggedIn, verified, canApply, alreadyApplied, expired
       <button class="btn btn--lg btn--applied" disabled>
         ${icons.check} Already applied
       </button>
-      <div class="text-sm text-muted mt-2">You've already submitted an application for this job.</div>
+      <div class="sh-apply-note">You've already submitted an application for this job.</div>
     `;
   }
 
@@ -222,10 +224,10 @@ function openApplyModal(job) {
   const root = document.getElementById("modal-root");
   root.innerHTML = `
     <div class="modal-backdrop" data-close>
-      <div class="modal apply-modal" data-modal>
+      <div class="modal sh-apply-modal" data-modal>
         <div class="modal__head">
           <div>
-            <h3 style="margin:0">Apply to ${escape(job.title)}</h3>
+            <h3 class="sh-apply-modal__title">Apply to ${escape(job.title)}</h3>
             <div class="text-muted text-sm">at ${escape(job.company_name || job.employer_name || "Employer")} — the employer will see your profile and resume with this application.</div>
           </div>
           <button class="btn btn--icon btn--ghost" data-close aria-label="Close">${icons.x}</button>
@@ -235,7 +237,7 @@ function openApplyModal(job) {
             <label>Cover note (optional)</label>
             <textarea class="textarea" name="cover_note" maxlength="2000" placeholder="A few lines is enough — your availability, any similar work, and when you can start."></textarea>
           </div>
-          <div class="flex gap-2" style="justify-content:flex-end">
+          <div class="sh-apply-modal__actions">
             <button type="button" class="btn btn--ghost" data-close>Cancel</button>
             <button type="submit" class="btn btn--primary">Send application</button>
           </div>
@@ -281,7 +283,7 @@ function openApplyModal(job) {
           <button class="btn btn--lg btn--applied" disabled>
             ${icons.check} Already applied
           </button>
-          <div class="text-sm text-muted mt-2">You've already submitted an application for this job.</div>
+          <div class="sh-apply-note">You've already submitted an application for this job.</div>
         `;
       }
       isSubmitting = false;

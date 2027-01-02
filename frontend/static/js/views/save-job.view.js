@@ -32,7 +32,7 @@ export function saveJobButtonHTML(job, { size = "sm" } = {}) {
   const u = session.user;
   if (u && (u.role !== "student" || u.is_suspended)) return "";
   const saved = !!job.is_saved;
-  return `<button type="button" class="btn ${saved ? "btn--soft" : "btn--ghost"} btn--${size} job-action-btn job-action-btn--save${saved ? " is-saved" : ""}"
+  return `<button type="button" class="btn ${saved ? "btn--soft" : "btn--ghost"} btn--${size} job-action-btn job-action-btn--save sh-action-btn sh-save-btn${saved ? " is-saved" : ""}"
     data-save-job="${escape(job.id)}" data-saved="${saved ? "1" : "0"}"
     aria-pressed="${saved}" aria-label="${saved ? "Remove from saved jobs" : "Save this job"}"
     title="${saved ? "Remove from saved jobs" : "Save this job"}"

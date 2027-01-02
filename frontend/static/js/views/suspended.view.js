@@ -21,10 +21,10 @@ export function suspendedView() {
   const when = u.suspended_at ? formatDateTime(u.suspended_at) : "";
   const whenLabel = when && when !== "—" ? when : "";
   return `
-  <section class="section ap-page ap-suspended"><div class="container" style="max-width:760px">
-    <header class="va-suspended-head">
-      <div class="badge badge--rose">${icons.ban} Account suspended</div>
-      <h1 class="mt-2 ap-dash-title">Your account has limited access</h1>
+  <section class="section sh-page sh-suspended"><div class="container sh-narrow sh-narrow--wide">
+    <header class="sh-suspended-head">
+      <p class="sh-eyebrow sh-eyebrow--rose">${icons.ban} Account suspended</p>
+      <h1 class="sh-page-title">Your account has limited access</h1>
       <p class="text-muted">Hi ${escape(u.full_name || "")}, your ShiftHub account
         was suspended by an admin${whenLabel ? ` on <b>${escape(whenLabel)}</b>` : ""}.
         Jobs, applications, messages and other features are unavailable until
@@ -32,29 +32,29 @@ export function suspendedView() {
         resubmit your verification.</p>
     </header>
 
-    <div class="card mt-4 ap-suspended-reason">
-      <div class="card__title"><span class="va-suspended-disc va-tone-5" aria-hidden="true">${icons.alert}</span>Reason for suspension</div>
-      <p class="text-danger" style="white-space:pre-wrap;word-break:break-word">${u.suspension_reason ? escape(u.suspension_reason) : "No reason was recorded. Please send an appeal below."}</p>
+    <div class="sh-card sh-panel sh-suspended-reason">
+      <div class="sh-card-title"><span class="sh-suspended-disc sh-tone-5" aria-hidden="true">${icons.alert}</span>Reason for suspension</div>
+      <p class="text-danger sh-prewrap">${u.suspension_reason ? escape(u.suspension_reason) : "No reason was recorded. Please send an appeal below."}</p>
     </div>
 
     ${u.is_verified ? "" : `
-    <div class="card mt-4 ap-account-card">
-      <div class="card__title"><span class="va-suspended-disc va-tone-2" aria-hidden="true">${icons.doc}</span>Verify your email first</div>
+    <div class="sh-card sh-panel">
+      <div class="sh-card-title"><span class="sh-suspended-disc sh-tone-2" aria-hidden="true">${icons.doc}</span>Verify your email first</div>
       <p class="text-muted text-sm">Your email is not verified yet — verification
         resubmission needs a verified email.</p>
       <button class="btn btn--primary btn--sm" data-resend-verify>Resend verification email</button>
     </div>`}
 
-    <div class="mt-4">${verificationCardHTML()}</div>
-    <p class="text-sm text-muted">Note: verification approval does
+    <div class="sh-suspended-verify">${verificationCardHTML()}</div>
+    <p class="text-sm text-muted sh-suspended-note">Note: verification approval does
       <b>not</b> automatically reactivate your account. An admin reactivates
       it separately — use the appeal form to ask for reactivation.</p>
 
-    <div class="card mt-4 ap-account-card">
-      <div class="card__title"><span class="va-suspended-disc va-tone-0" aria-hidden="true">${icons.chat}</span>Appeal to the admin</div>
+    <div class="sh-card sh-panel">
+      <div class="sh-card-title"><span class="sh-suspended-disc sh-tone-0" aria-hidden="true">${icons.chat}</span>Appeal to the admin</div>
       <p class="text-muted text-sm">Explain your side. The admin reads appeals
         in the admin panel. You can send up to 3 appeals per day.</p>
-      <form data-appeal-form>
+      <form data-appeal-form class="sh-form-stack">
         <div class="field">
           <label>Your appeal</label>
           <textarea class="textarea" name="message" rows="5" maxlength="2000"
@@ -65,9 +65,9 @@ export function suspendedView() {
       </form>
     </div>
 
-    <div class="card mt-4 ap-account-card">${securitySectionHTML()}</div>
-    <div class="card mt-4 ap-account-card">
-      <div class="card__title"><span class="va-suspended-disc va-tone-5" aria-hidden="true">${icons.x}</span>Delete my account</div>
+    <div class="sh-card sh-panel">${securitySectionHTML()}</div>
+    <div class="sh-card sh-panel">
+      <div class="sh-card-title"><span class="sh-suspended-disc sh-tone-5" aria-hidden="true">${icons.x}</span>Delete my account</div>
       <p class="text-muted text-sm">You may delete your account even while it is
         suspended. This is permanent — appeal above instead if you want the
         account back.</p>

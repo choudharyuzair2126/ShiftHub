@@ -8,7 +8,7 @@ import { session } from "../core/store.js";
 import { icons } from "../core/icons.js";
 import { todayPKT } from "../core/format.js";
 
-// Shared job-card helpers (also used by home, job detail similar-jobs,
+// Shared job-row helpers (also used by home, job detail similar-jobs,
 // employer profile, and importable by the student dashboard's
 // recommended cards): jobCardHTML, deadlineHtml, isJobExpired,
 // shareJobButtonHTML, bindShareJobButtons, employerLinkHTML.
@@ -131,7 +131,7 @@ function paintResults() {
 function resultsHTML() {
   if (state.loading) return renderSkeletons();
   if (state.error) {
-    return `<div class="empty jobs-empty">${emptyArt("error")}<h3>Could not load jobs</h3><p>${escape(state.error)}</p><p>Check your connection and try searching again.</p><div class="jobs-empty__cta"><button type="button" class="btn btn--primary" data-jobs-retry>${icons.search} Try again</button></div></div>`;
+    return `<div class="empty sh-empty">${emptyArt("error")}<h3>Could not load jobs</h3><p>${escape(state.error)}</p><p>Check your connection and try searching again.</p><div class="sh-empty__cta"><button type="button" class="btn btn--primary" data-jobs-retry>${icons.search} Try again</button></div></div>`;
   }
   return renderList(state.jobs);
 }
@@ -171,77 +171,73 @@ function optionsHTML(values, current, allLabel) {
 }
 
 function layout() {
-  const jobs = state.jobs;
   const f = state.filters;
   const hasActiveFilters = Object.entries(f).some(([k, v]) => v && v !== DEFAULT_FILTERS[k]);
   return `
-    <section class="jobs-head">
+    <section class="sh-jobs">
       <div class="container">
-        <div class="jobs-hero">
-          <span class="jobs-hero__orb jobs-hero__orb--a" aria-hidden="true"></span>
-          <span class="jobs-hero__orb jobs-hero__orb--b" aria-hidden="true"></span>
-          <div class="pg-eyebrow">Browse jobs</div>
-          <h1>Part-time jobs <span class="jobs-hero__hl">near you</span></h1>
-          <p class="jobs-hero__lead">Every listing here has been checked by an admin before going live. Filter by city, shift and pay to find work that fits around your classes. A Verified Employer badge means the business identity was reviewed; Not Verified means it has not been yet.</p>
-          <div class="jobs-hero__trust">
-            <span>${icons.shield} Admin-checked listings</span>
-            <span>${icons.check} Verified Employer badges</span>
-            <span>${icons.clock} Shifts that fit your classes</span>
+        <header class="sh-jobs__head">
+          <div class="sh-jobs__head-main">
+            <p class="sh-eyebrow">Browse jobs</p>
+            <h1>Part-time jobs near you</h1>
+            <p class="sh-jobs__lead">Every listing is checked by an admin before it goes live. Filter by city, shift and pay to find work that fits around your classes.</p>
           </div>
-        </div>
-        <div class="card jobs-filter-card${hasActiveFilters ? "" : " is-collapsed"}">
-          <div class="jobs-filter__head">
-            <span class="jobs-filter__head-icon">${icons.search}</span>
-            <div>
-              <h2>Find your shift</h2>
-              <p>Search by keyword, then narrow by city, category, shift and pay.</p>
-            </div>
-            <div class="jobs-active-chips" data-active-chips>${activeChipsHTML()}</div>
-          </div>
-          <button type="button" class="jobs-filter-toggle" data-filter-toggle aria-expanded="${hasActiveFilters ? "true" : "false"}">
-            <span>Filters${hasActiveFilters ? " (on)" : ""}</span><span data-filter-toggle-label>${hasActiveFilters ? "Hide" : "Show"}</span>
-          </button>
-          <form data-filter-form onsubmit="return false" class="jobs-filter">
-            <div class="field jobs-filter__search jobs-field--search">
-              <label for="jobs-q">Search by keyword</label>
-              <div class="jobs-search-wrap">${icons.search}<input class="input" id="jobs-q" name="q" placeholder="Job title, shop, skill…" value="${escape(f.q)}" /></div>
-            </div>
-            <div class="field jobs-field--city">
-              <label for="jobs-city">City</label>
-              <input class="input" id="jobs-city" name="city" placeholder="Your city" value="${escape(f.city)}" list="city-suggestions" />${cityDatalist()}
-            </div>
-            <div class="field jobs-field--category">
-              <label for="jobs-category">Category</label>
-              <select class="select" id="jobs-category" name="category">${optionsHTML(CATEGORIES, f.category, "All categories")}</select>
-            </div>
-            <div class="field jobs-field--type">
-              <label for="jobs-type">Job type</label>
-              <select class="select" id="jobs-type" name="job_type">${optionsHTML(["", ...JOB_TYPES], f.job_type, "All types")}</select>
-            </div>
-            <div class="field jobs-field--shift">
-              <label for="jobs-shift">Shift</label>
-              <select class="select" id="jobs-shift" name="shift">${optionsHTML(["", ...SHIFTS], f.shift, "Any shift")}</select>
-            </div>
-            <div class="field jobs-field--pay">
-              <label for="jobs-min-pay">Minimum pay (Rs)</label>
-              <input class="input" id="jobs-min-pay" name="min_pay" type="number" min="0" step="any" inputmode="decimal" placeholder="e.g. 300" value="${escape(f.min_pay)}" />
-            </div>
-            <div class="field jobs-field--sort">
-              <label for="jobs-sort">Sort by</label>
-              <select class="select" id="jobs-sort" name="sort">${optionsHTML(SORTS, f.sort)}</select>
-            </div>
-            <div class="jobs-filter__actions">
-              <button class="btn btn--primary" type="submit">${icons.search} Search</button>
-              <button class="btn btn--ghost" type="button" data-clear-filters ${hasActiveFilters ? "" : "disabled"}>Clear filters</button>
-            </div>
-          </form>
-        </div>
-      </div>
-    </section>
+          <ul class="sh-jobs__trust">
+            <li>${icons.shield}<span><b>Admin-checked</b> listings only</span></li>
+            <li>${icons.check}<span><b>Verified Employer</b> badge = business identity reviewed</span></li>
+            <li>${icons.alert}<span><b>Not Verified</b> = identity not reviewed yet — take care</span></li>
+          </ul>
+        </header>
 
-    <section class="jobs-results-section">
-      <div class="container" id="jobs-results">
-        ${resultsHTML()}
+        <div class="sh-jobs__layout">
+          <aside class="sh-rail${hasActiveFilters ? "" : " is-collapsed"}" aria-label="Job filters">
+            <div class="sh-rail__head">
+              <h2>Filters</h2>
+              <button type="button" class="sh-rail__toggle" data-filter-toggle aria-expanded="${hasActiveFilters ? "true" : "false"}">
+                <span>Filters${hasActiveFilters ? " (on)" : ""}</span><span data-filter-toggle-label>${hasActiveFilters ? "Hide" : "Show"}</span>
+              </button>
+            </div>
+            <div class="sh-rail__chips" data-active-chips>${activeChipsHTML()}</div>
+            <form data-filter-form onsubmit="return false" class="sh-rail__form">
+              <div class="field">
+                <label for="jobs-q">Search by keyword</label>
+                <div class="sh-search">${icons.search}<input class="input" id="jobs-q" name="q" placeholder="Job title, shop, skill…" value="${escape(f.q)}" /></div>
+              </div>
+              <div class="field">
+                <label for="jobs-city">City</label>
+                <input class="input" id="jobs-city" name="city" placeholder="Your city" value="${escape(f.city)}" list="city-suggestions" />${cityDatalist()}
+              </div>
+              <div class="field">
+                <label for="jobs-category">Category</label>
+                <select class="select" id="jobs-category" name="category">${optionsHTML(CATEGORIES, f.category, "All categories")}</select>
+              </div>
+              <div class="field">
+                <label for="jobs-type">Job type</label>
+                <select class="select" id="jobs-type" name="job_type">${optionsHTML(["", ...JOB_TYPES], f.job_type, "All types")}</select>
+              </div>
+              <div class="field">
+                <label for="jobs-shift">Shift</label>
+                <select class="select" id="jobs-shift" name="shift">${optionsHTML(["", ...SHIFTS], f.shift, "Any shift")}</select>
+              </div>
+              <div class="field">
+                <label for="jobs-min-pay">Minimum pay (Rs)</label>
+                <input class="input" id="jobs-min-pay" name="min_pay" type="number" min="0" step="any" inputmode="decimal" placeholder="e.g. 300" value="${escape(f.min_pay)}" />
+              </div>
+              <div class="field">
+                <label for="jobs-sort">Sort by</label>
+                <select class="select" id="jobs-sort" name="sort">${optionsHTML(SORTS, f.sort)}</select>
+              </div>
+              <div class="sh-rail__actions">
+                <button class="btn btn--primary" type="submit">${icons.search} Search</button>
+                <button class="btn btn--ghost" type="button" data-clear-filters ${hasActiveFilters ? "" : "disabled"}>Clear filters</button>
+              </div>
+            </form>
+          </aside>
+
+          <div class="sh-jobs__main" id="jobs-results">
+            ${resultsHTML()}
+          </div>
+        </div>
       </div>
     </section>
   `;
@@ -253,7 +249,7 @@ function activeChipsHTML() {
   const f = state.filters;
   const chips = [];
   const add = (icon, label, value) => {
-    if (value) chips.push(`<span class="jobs-active-chip">${icon}<b>${escape(label)}</b> ${escape(value)}</span>`);
+    if (value) chips.push(`<span class="sh-chip-active">${icon}<b>${escape(label)}</b> ${escape(value)}</span>`);
   };
   add(icons.search, "Search", f.q);
   add(icons.pin, "City", f.city);
@@ -291,32 +287,10 @@ function bindEmptyCtas(root = document) {
   });
 }
 
-// Illustrated empty state (decorative SVG scene, no emoji).
+// Flat icon disc for empty/error states (no illustration, no emoji).
 function emptyArt(kind = "search") {
-  const accent = kind === "error" ? "#f97316" : "#7c3aed";
-  return `<svg class="jobs-empty__art" viewBox="0 0 260 150" fill="none" aria-hidden="true" focusable="false">
-    <defs>
-      <linearGradient id="vj-empty-brand" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0" stop-color="#4f46e5"/><stop offset=".55" stop-color="#7c3aed"/><stop offset="1" stop-color="#14b8a6"/>
-      </linearGradient>
-      <linearGradient id="vj-empty-warm" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0" stop-color="#f97316"/><stop offset="1" stop-color="#ec4899"/>
-      </linearGradient>
-    </defs>
-    <circle cx="216" cy="30" r="17" fill="url(#vj-empty-warm)" opacity=".9"/>
-    <circle cx="38" cy="118" r="10" fill="#06b6d4" opacity=".75"/>
-    <circle cx="232" cy="112" r="7" fill="#14b8a6" opacity=".8"/>
-    <rect x="52" y="26" width="156" height="102" rx="16" fill="url(#vj-empty-brand)"/>
-    <rect x="52" y="26" width="156" height="102" rx="16" fill="white" opacity=".08"/>
-    <rect x="70" y="46" width="74" height="11" rx="5.5" fill="white" opacity=".92"/>
-    <rect x="70" y="66" width="104" height="8" rx="4" fill="white" opacity=".55"/>
-    <rect x="70" y="82" width="88" height="8" rx="4" fill="white" opacity=".4"/>
-    <rect x="70" y="102" width="52" height="14" rx="7" fill="url(#vj-empty-warm)"/>
-    <circle cx="176" cy="98" r="27" fill="white" opacity=".16"/>
-    <circle cx="176" cy="98" r="21" stroke="white" stroke-width="6"/>
-    <path d="M191 113l18 18" stroke="${accent}" stroke-width="9" stroke-linecap="round"/>
-    <path d="M166 98h20M176 88v20" stroke="white" stroke-width="5" stroke-linecap="round" opacity=".9"/>
-  </svg>`;
+  const icon = kind === "error" ? icons.alert : kind === "briefcase" ? icons.briefcase : icons.search;
+  return `<div class="empty__icon sh-empty__icon${kind === "error" ? " sh-empty__icon--error" : ""}">${icon}</div>`;
 }
 
 async function runSearch(focusName) {
@@ -373,7 +347,7 @@ export function bindJobs() {
   if (toggle && toggle.dataset.bound !== "1") {
     toggle.dataset.bound = "1";
     toggle.addEventListener("click", () => {
-      const card = toggle.closest(".jobs-filter-card");
+      const card = toggle.closest(".sh-rail");
       const collapsed = card?.classList.toggle("is-collapsed");
       toggle.setAttribute("aria-expanded", String(!collapsed));
       const label = toggle.querySelector("[data-filter-toggle-label]");
@@ -416,15 +390,15 @@ function renderList(jobs) {
     const filtered = Object.entries(state.filters)
       .some(([k, v]) => v && v !== DEFAULT_FILTERS[k]);
     return filtered
-      ? `<div class="empty jobs-empty">${emptyArt("search")}<h3>No jobs match those filters</h3><p>Try a nearby city, a lower minimum pay, or clear the filters to see everything that is live right now.</p><div class="jobs-empty__cta"><button type="button" class="btn btn--primary" data-jobs-clear-empty>${icons.x} Clear filters</button></div></div>`
-      : `<div class="empty jobs-empty">${emptyArt("briefcase")}<h3>No jobs are live right now</h3><p>New jobs appear here after an admin has checked and published them. Check back soon, or post a job if you are hiring.</p><div class="jobs-empty__cta">${session.user ? `<a href="#/dashboard" class="btn btn--primary">${icons.briefcase} Open dashboard</a>` : `<a href="#/login" class="btn btn--primary">${icons.briefcase} Sign in</a>`}</div></div>`;
+      ? `<div class="empty sh-empty">${emptyArt("search")}<h3>No jobs match those filters</h3><p>Try a nearby city, a lower minimum pay, or clear the filters to see everything that is live right now.</p><div class="sh-empty__cta"><button type="button" class="btn btn--primary" data-jobs-clear-empty>${icons.x} Clear filters</button></div></div>`
+      : `<div class="empty sh-empty">${emptyArt("briefcase")}<h3>No jobs are live right now</h3><p>New jobs appear here after an admin has checked and published them. Check back soon, or post a job if you are hiring.</p><div class="sh-empty__cta">${session.user ? `<a href="#/dashboard" class="btn btn--primary">${icons.briefcase} Open dashboard</a>` : `<a href="#/login" class="btn btn--primary">${icons.briefcase} Sign in</a>`}</div></div>`;
   }
   const countLabel = state.total != null
     ? `Showing ${jobs.length} of ${state.total} job${state.total === 1 ? "" : "s"}`
     : `Showing ${jobs.length} job${jobs.length === 1 ? "" : "s"}${state.hasMore ? "+" : ""}`;
-  return `<div class="jobs-countbar"><span class="jobs-countbar__icon">${icons.briefcase}</span><p class="jobs-count">${countLabel}</p><span class="jobs-countbar__hint">${icons.shield} Admin-checked before going live</span></div>
-    <div class="job-grid">${jobs.map(jobCardHTML).join("")}</div>
-    ${state.hasMore ? `<div class="jobs-load-more-wrap"><button class="btn jobs-load-more" data-jobs-load-more>Load more jobs</button></div>` : ""}`;
+  return `<div class="sh-jobs__toolbar"><p class="sh-jobs__count">${countLabel}</p><span class="sh-jobs__checked">${icons.shield} Admin-checked before going live</span></div>
+    <div class="sh-job-list">${jobs.map(jobCardHTML).join("")}</div>
+    ${state.hasMore ? `<div class="sh-load-more"><button class="btn btn--ghost" data-jobs-load-more>Load more jobs</button></div>` : ""}`;
 }
 
 // --- Deadline -----------------------------------------------------------
@@ -467,7 +441,7 @@ export function formatDeadline(job) {
 export function deadlineHtml(job) {
   const label = formatDeadline(job);
   if (isJobExpired(job)) {
-    return `<span class="job-deadline job-deadline--expired">${icons.calendar}<span class="badge badge--rose">Expired</span>${label ? `<span>Apply by ${escape(label)}</span>` : ""}</span>`;
+    return `<span class="job-deadline sh-deadline sh-deadline--expired">${icons.calendar}<span class="badge badge--rose">Expired</span>${label ? `<span>Apply by ${escape(label)}</span>` : ""}</span>`;
   }
   if (!label) return "";
   const left = daysLeft(job);
@@ -475,12 +449,12 @@ export function deadlineHtml(job) {
     : left === 1 ? `<span class="badge badge--amber">1 day left</span>`
     : left !== null && left <= 3 ? `<span class="badge badge--amber">${left} days left</span>`
     : left !== null ? `<span class="badge badge--slate">${left} days left</span>` : "";
-  return `<span class="job-deadline">${icons.calendar}<span>Apply by ${escape(label)}</span>${chip}</span>`;
+  return `<span class="job-deadline sh-deadline">${icons.calendar}<span>Apply by ${escape(label)}</span>${chip}</span>`;
 }
 
 // --- Share --------------------------------------------------------------
 export function shareJobButtonHTML(job, { size = "sm" } = {}) {
-  return `<button type="button" class="btn btn--ghost btn--${size} job-action-btn job-action-btn--share"
+  return `<button type="button" class="btn btn--ghost btn--${size} job-action-btn job-action-btn--share sh-action-btn"
     data-share-job="${escape(job.id)}" data-share-title="${escape(job.title || "Job")}"
     aria-label="Share this job" title="Share this job">${icons.arrowRight} Share</button>`;
 }
@@ -547,7 +521,7 @@ export function employerLinkHTML(job) {
   const name = job.company_name || job.employer_name || "Employer";
   // Admins only use the Admin Panel: no employer-profile leak links.
   if (!job.employer_id || session.user?.role === "admin" || session.user?.is_suspended) return escape(name);
-  return `<a class="employer-link" href="#/employers/${escape(job.employer_id)}">${escape(name)}</a>`;
+  return `<a class="employer-link sh-employer-link" href="#/employers/${escape(job.employer_id)}">${escape(name)}</a>`;
 }
 
 function categorySlug(category) {
@@ -564,59 +538,57 @@ function postedLabel(job) {
 }
 
 export function jobCardHTML(j) {
-  // Not an <a> wrapper: the save/share toggles are <button>s, which must
-  // not nest inside a link. Title + View job carry the navigation.
+  // A list row, not a card and not an <a> wrapper: the save/share
+  // toggles are <button>s, which must not nest inside a link.
+  // Title + View job carry the navigation.
   const expired = isJobExpired(j);
   const deadline = deadlineHtml(j);
   const posted = postedLabel(j);
   const skills = j.skillsList || [];
   return `
-    <article class="card card--hover job-card${expired ? " job-card--expired" : ""}" data-category="${escape(categorySlug(j.category))}">
-      <div class="job-card__strip">
-        ${j.category ? `<span class="badge badge--cat">${escape(j.category)}</span>` : ""}
-        <span class="badge badge--brand">${escape(j.job_type || "Part-time")}</span>
-        ${posted ? `<span class="job-card__posted">${icons.calendar}${escape(posted)}</span>` : ""}
-      </div>
-      <div class="card__head">
-        <div class="job-card__who">
-          <span class="job-card__avatar">${avatarHtml(j, { size: 48 })}</span>
-          <div style="min-width:0">
-            <div class="card__title job-card__title">${session.user?.role === "admin" ? escape(j.title) : `<a href="#/jobs/${escape(j.id)}">${escape(j.title)}</a>`}</div>
-            <div class="job-card__company">${employerLinkHTML(j)}</div>
-            <div class="job-card__badge">${verificationBadge(j.employer_verification_status)}</div>
-          </div>
+    <article class="sh-job-row${expired ? " sh-job-row--expired" : ""}" data-category="${escape(categorySlug(j.category))}">
+      <span class="sh-job-row__avatar">${avatarHtml(j, { size: 48 })}</span>
+      <div class="sh-job-row__main">
+        <div class="sh-job-row__tags">
+          ${j.category ? `<span class="badge badge--cat">${escape(j.category)}</span>` : ""}
+          <span class="badge badge--brand">${escape(j.job_type || "Part-time")}</span>
+          ${posted ? `<span class="sh-job-row__posted">${escape(posted)}</span>` : ""}
         </div>
+        <h3 class="sh-job-row__title">${session.user?.role === "admin" ? escape(j.title) : `<a href="#/jobs/${escape(j.id)}">${escape(j.title)}</a>`}</h3>
+        <p class="sh-job-row__company">${employerLinkHTML(j)} ${verificationBadge(j.employer_verification_status)}</p>
+        <p class="sh-job-row__meta">
+          <span>${icons.pin}${escape(j.city)}${j.category ? ` · ${escape(j.category)}` : ""}</span>
+          ${j.shift ? `<span>${icons.clock}${escape(j.shift)}</span>` : ""}
+        </p>
+        ${j.description ? `<p class="sh-job-row__desc">${escape(truncate(j.description, 140))}</p>` : ""}
+        ${skills.length ? `<div class="chip-list sh-job-row__skills">${skills.slice(0,4).map(s => `<span class="chip">${escape(s)}</span>`).join("")}${skills.length > 4 ? `<span class="chip chip--more">+${skills.length - 4} more</span>` : ""}</div>` : ""}
       </div>
-      ${j.description ? `<p class="job-card__desc">${escape(truncate(j.description, 140))}</p>` : ""}
-      <ul class="job-card__facts">
-        <li class="job-card__pay">${icons.wallet}<span>${escape(j.payLabel || j.pay || "Negotiable")}</span></li>
-        <li class="job-card__fact--city">${icons.pin}<span>${escape(j.city)}${j.category ? ` · ${escape(j.category)}` : ""}</span></li>
-        ${j.shift ? `<li class="job-card__fact--shift">${icons.clock}<span>${escape(j.shift)}</span></li>` : ""}
-      </ul>
-      ${deadline ? `<div class="job-card__deadline">${deadline}</div>` : ""}
-      ${skills.length ? `<div class="chip-list">${skills.slice(0,4).map(s => `<span class="chip">${escape(s)}</span>`).join("")}${skills.length > 4 ? `<span class="chip chip--more">+${skills.length - 4} more</span>` : ""}</div>` : ""}
-      <div class="job-card__foot">
-        <a href="#/jobs/${escape(j.id)}" class="btn btn--primary btn--sm job-card__view">View job ${icons.arrowRight}</a>
-        ${saveJobButtonHTML(j)}
-        ${shareJobButtonHTML(j)}
+      <div class="sh-job-row__side">
+        <p class="sh-job-row__pay">${icons.wallet}<span>${escape(j.payLabel || j.pay || "Negotiable")}</span></p>
+        ${deadline ? `<div class="sh-job-row__deadline">${deadline}</div>` : ""}
+        <div class="sh-job-row__actions">
+          <a href="#/jobs/${escape(j.id)}" class="btn btn--primary btn--sm">View job ${icons.arrowRight}</a>
+          ${saveJobButtonHTML(j)}
+          ${shareJobButtonHTML(j)}
+        </div>
       </div>
     </article>`;
 }
 
 function renderSkeletons() {
-  return `<div class="job-grid">${Array.from({ length: 6 }).map(() => `
-    <div class="card job-card job-card--skeleton" aria-hidden="true">
-      <div class="job-card__strip"><div class="sk sk--line" style="width:38%;margin:0"></div></div>
-      <div class="job-card__who">
-        <div class="sk sk--avatar"></div>
-        <div style="flex:1;min-width:0">
-          <div class="sk sk--line" style="width:72%"></div>
-          <div class="sk sk--line short"></div>
-        </div>
+  return `<div class="sh-job-list" aria-hidden="true">${Array.from({ length: 6 }).map(() => `
+    <div class="sh-job-row sh-job-row--skeleton">
+      <div class="sk sk--avatar"></div>
+      <div class="sh-job-row__main">
+        <div class="sk sk--line" style="width:34%"></div>
+        <div class="sk sk--line" style="width:68%"></div>
+        <div class="sk sk--line short"></div>
+        <div class="sk sk--line" style="width:84%;margin-bottom:0"></div>
       </div>
-      <div class="sk sk--line" style="margin-top:1rem"></div>
-      <div class="sk sk--line" style="width:84%"></div>
-      <div class="sk sk--line" style="width:56%;margin-top:1rem"></div>
+      <div class="sh-job-row__side">
+        <div class="sk sk--line" style="width:90px"></div>
+        <div class="sk sk--line" style="width:120px;margin-bottom:0"></div>
+      </div>
     </div>`).join("")}</div>`;
 }
 

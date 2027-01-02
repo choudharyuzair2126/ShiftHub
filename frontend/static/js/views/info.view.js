@@ -1,6 +1,7 @@
 import { api } from "../core/api.js";
 import { session } from "../core/store.js";
 import { toast } from "../core/toast.js";
+import { icons } from "../core/icons.js";
 
 function escape(s) {
   return String(s ?? "").replace(/[&<>"']/g, c => ({
@@ -8,21 +9,28 @@ function escape(s) {
   }[c]));
 }
 
-function pageShell(badge, title, intro, body) {
+// Readable editorial shell: ruled header, then a narrow prose column
+// of numbered sections (about/privacy) or a split form layout (contact).
+function pageShell(badge, title, intro, body, { wide = false } = {}) {
   return `
-  <section class="section"><div class="container info-page">
-    <div class="pg-eyebrow">${badge}</div>
-    <h1>${title}</h1>
-    <p class="info-lead">${intro}</p>
+  <section class="section sh-info"><div class="container sh-info__wrap${wide ? " sh-info__wrap--wide" : ""}">
+    <header class="sh-info__head">
+      <p class="sh-eyebrow">${badge}</p>
+      <h1>${title}</h1>
+      <p class="sh-info__lead">${intro}</p>
+    </header>
     ${body}
   </div></section>`;
 }
 
+let sectionNo = 0;
 function card(title, inner) {
-  return `<section class="info-section"><h2>${title}</h2>${inner}</section>`;
+  sectionNo += 1;
+  return `<section class="sh-info__section"><h2><span class="sh-info__num">${String(sectionNo).padStart(2, "0")}</span>${title}</h2><div class="sh-info__prose">${inner}</div></section>`;
 }
 
 export function aboutView() {
+  sectionNo = 0;
   return pageShell("About ShiftHub", "Part-time work, in your own city",
     "ShiftHub is for two groups of people: students who need part-time work that fits around classes, and local businesses — cafes, shops, tuition centres, offices — that need someone for a few hours a day. Jobs are listed by city, with the shift and pay stated before you apply.",
     `
@@ -42,7 +50,7 @@ export function aboutView() {
         <li>Keep chat inside ShiftHub so there is a record if something goes wrong.</li>
         <li>See something suspicious? <a href="#/contact">Report it through the Contact page</a>.</li>
       </ul>`)}
-    <div class="info-actions">
+    <div class="sh-info__actions">
       ${session.user?.is_suspended
         ? `<a href="#/suspended" class="btn btn--primary">Go to account status</a>`
         : session.user?.role === "admin"
@@ -56,6 +64,7 @@ export function aboutView() {
 }
 
 export function privacyView() {
+  sectionNo = 0;
   return pageShell("Privacy Policy", "Your data, handled carefully",
     "What ShiftHub collects, who can see it, and which outside services are involved. This page describes how the system actually works, not a template.",
     `
@@ -92,36 +101,48 @@ export function contactView() {
     sessionStorage.removeItem("sh_contact_prefill");
   } catch {}
   return pageShell("Contact", "Talk to the ShiftHub team",
-    "A question, a problem with a job, help with verification, or a report about an employer — send a message here and we will reply to your email. If you are reporting a job, include the job title and the business name so we can find it quickly.",
+    "A question, a problem with a job, help with verification, or a report about an employer — send a message here and we will reply to your email.",
     `
-    <div class="card contact-card">
-      <form id="contact-form" novalidate>
-        <div class="field">
-          <label for="contact-name">Your name</label>
-          <input class="input" id="contact-name" name="name" autocomplete="name" required maxlength="120" placeholder="Your full name"
-                 value="${escape(u?.full_name || "")}" />
-        </div>
-        <div class="field">
-          <label for="contact-email">Email</label>
-          <input class="input" id="contact-email" type="email" name="email" autocomplete="email" required maxlength="255" placeholder="you@example.com"
-                 value="${escape(u?.email || "")}" />
-        </div>
-        <div class="field">
-          <label for="contact-subject">Subject</label>
-          <select class="select" id="contact-subject" name="subject" required>
-            ${CONTACT_SUBJECTS.map(s => `<option ${s === prefill.subject ? "selected" : ""}>${escape(s)}</option>`).join("")}
-          </select>
-        </div>
-        <div class="field">
-          <label for="contact-message">Message</label>
-          <textarea class="textarea" id="contact-message" name="message" required minlength="10" maxlength="2000"
-                    placeholder="Write your message here (at least 10 characters). For a report, say what happened and when.">${escape(prefill.message || "")}</textarea>
-          <div class="text-xs text-muted mt-1"><span id="contact-count">${escape((prefill.message || "").length)}</span> / 2000 characters</div>
-        </div>
-        <button class="btn btn--primary w-full mt-2" type="submit" data-contact-submit>Send message</button>
-      </form>
-    </div>
-    <p class="contact-note">ShiftHub is based in Sahiwal, Pakistan. Messages sent here go to the admin team — they are not shown publicly.</p>`);
+    <div class="sh-contact">
+      <aside class="sh-contact__aside">
+        <h2>Before you write</h2>
+        <ul class="sh-contact__points">
+          <li>${icons.flag}<span><b>Reporting a job?</b> Include the job title and the business name so we can find it quickly.</span></li>
+          <li>${icons.shield}<span><b>Never pay a fee</b> to get a job. If someone asked, tell us here.</span></li>
+          <li>${icons.pin}<span>ShiftHub is based in <b>Sahiwal, Pakistan</b>, and works in all cities in Pakistan.</span></li>
+          <li>${icons.doc}<span>Messages go to the admin team — they are <b>not shown publicly</b>.</span></li>
+        </ul>
+      </aside>
+      <div class="sh-contact__card">
+        <form id="contact-form" novalidate>
+          <div class="sh-contact__row">
+            <div class="field">
+              <label for="contact-name">Your name</label>
+              <input class="input" id="contact-name" name="name" autocomplete="name" required maxlength="120" placeholder="Your full name"
+                     value="${escape(u?.full_name || "")}" />
+            </div>
+            <div class="field">
+              <label for="contact-email">Email</label>
+              <input class="input" id="contact-email" type="email" name="email" autocomplete="email" required maxlength="255" placeholder="you@example.com"
+                     value="${escape(u?.email || "")}" />
+            </div>
+          </div>
+          <div class="field">
+            <label for="contact-subject">Subject</label>
+            <select class="select" id="contact-subject" name="subject" required>
+              ${CONTACT_SUBJECTS.map(s => `<option ${s === prefill.subject ? "selected" : ""}>${escape(s)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="field">
+            <label for="contact-message">Message</label>
+            <textarea class="textarea" id="contact-message" name="message" required minlength="10" maxlength="2000"
+                      placeholder="Write your message here (at least 10 characters). For a report, say what happened and when.">${escape(prefill.message || "")}</textarea>
+            <div class="sh-contact__count"><span id="contact-count">${escape((prefill.message || "").length)}</span> / 2000 characters</div>
+          </div>
+          <button class="btn btn--primary w-full" type="submit" data-contact-submit>Send message</button>
+        </form>
+      </div>
+    </div>`, { wide: true });
 }
 
 // In-flight flag survives navigating away and back (module state alone

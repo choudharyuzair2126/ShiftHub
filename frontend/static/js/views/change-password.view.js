@@ -5,8 +5,8 @@ import { captureSession, isSessionCurrent, isSameUser } from "../core/store.js";
 // Shared "Change password" section for the student/employer profile modals.
 export function changePasswordHTML() {
   return `
-  <div class="ap-account-section">
-    <h4 class="ap-account-title">Change password</h4>
+  <div class="sh-acct-section sh-form-stack">
+    <h4 class="sh-acct-title">Change password</h4>
     <div class="field"><label>Current password</label>
       <input class="input" type="password" data-cp-current autocomplete="current-password" /></div>
     <div class="field"><label>New password (at least 8 characters)</label>

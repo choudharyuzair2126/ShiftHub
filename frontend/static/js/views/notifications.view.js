@@ -7,30 +7,25 @@ import { normalizePage, formatDateTime } from "../core/format.js";
 export function renderNotificationBell(unreadCount) {
   if (!session.user) return "";
   return `
-    <div style="position:relative;display:inline-block;margin-right:.5rem">
-      <button class="btn btn--icon btn--ghost ap-notif-bell" id="notif-bell" aria-label="Notifications" style="position:relative">
+    <div class="sh-notif-wrap">
+      <button class="btn btn--icon btn--ghost sh-notif-bell" id="notif-bell" aria-label="Notifications">
         ${icons.bell}
-        ${unreadCount > 0 ? `
-          <span data-notif-badge style="position:absolute;top:-2px;right:-2px;background:linear-gradient(120deg,#f43f5e,#f97316);color:#fff;font-size:10px;font-weight:bold;padding:2px 5px;border-radius:10px;line-height:1;">
-            ${unreadCount > 9 ? '9+' : unreadCount}
-          </span>
-        ` : ""}
+        ${unreadCount > 0 ? `<span class="sh-notif-badge" data-notif-badge>${unreadCount > 9 ? '9+' : unreadCount}</span>` : ""}
       </button>
-      
-      <div id="notif-panel" class="hidden ap-notif-panel" style="position:absolute;top:100%;right:0;width:min(340px, calc(100vw - 2rem));max-width:calc(100vw - 2rem);z-index:1000;margin-top:.5rem">
-        <div class="va-notif-head">
+      <div id="notif-panel" class="hidden sh-notif-panel" role="dialog" aria-label="Notifications">
+        <div class="sh-notif-head">
           <b>${icons.bell} Notifications</b>
           <span class="flex gap-2">
             <button class="text-xs" id="mark-read-btn">Mark all read</button>
             <button class="text-xs" id="clear-notifs-btn">Clear all</button>
           </span>
         </div>
-        <div class="va-notif-filters">
-          <button class="btn btn--soft btn--sm" data-notif-filter="all">All</button>
-          <button class="btn btn--ghost btn--sm" data-notif-filter="unread">Unread</button>
+        <div class="sh-notif-filters">
+          <button class="sh-filter-btn is-active" data-notif-filter="all">All</button>
+          <button class="sh-filter-btn" data-notif-filter="unread">Unread</button>
         </div>
-        <div id="notif-list" class="va-notif-list">
-          <div class="va-notif-empty"><span class="va-notif-empty__disc" aria-hidden="true">${icons.bell}</span><span>Loading…</span></div>
+        <div id="notif-list" class="sh-notif-list">
+          <div class="sh-notif-empty"><span class="sh-notif-empty-disc" aria-hidden="true">${icons.bell}</span><span>Loading…</span></div>
         </div>
       </div>
     </div>
@@ -52,7 +47,7 @@ export function updateNotificationBadge(unreadCount) {
     if (!badge) {
       badge = document.createElement("span");
       badge.setAttribute("data-notif-badge", "");
-      badge.style.cssText = "position:absolute;top:-2px;right:-2px;background:linear-gradient(120deg,#f43f5e,#f97316);color:#fff;font-size:10px;font-weight:bold;padding:2px 5px;border-radius:10px;line-height:1;";
+      badge.className = "sh-notif-badge";
       bell.appendChild(badge);
     }
     badge.textContent = unreadCount > 9 ? "9+" : String(unreadCount);
@@ -75,34 +70,34 @@ export function clearNotificationState() {
 // v32: colorful type disc per notification type (real types from the
 // backend; anything unknown falls back to the bell).
 const NOTIF_TYPE_ICONS = {
-  message: [icons.chat, "va-tone-1"],
-  application: [icons.doc, "va-tone-0"],
-  interview: [icons.calendar, "va-tone-3"],
-  job: [icons.briefcase, "va-tone-2"],
-  job_alert: [icons.briefcase, "va-tone-2"],
-  job_removed: [icons.ban, "va-tone-5"],
-  saved_deadline: [icons.clock, "va-tone-2"],
-  verification: [icons.shield, "va-tone-1"],
-  account: [icons.users, "va-tone-4"],
-  account_deleted: [icons.users, "va-tone-5"],
-  status: [icons.check, "va-tone-1"],
-  admin: [icons.bell, "va-tone-3"],
+  message: [icons.chat, "sh-tone-1"],
+  application: [icons.doc, "sh-tone-0"],
+  interview: [icons.calendar, "sh-tone-3"],
+  job: [icons.briefcase, "sh-tone-2"],
+  job_alert: [icons.briefcase, "sh-tone-2"],
+  job_removed: [icons.ban, "sh-tone-5"],
+  saved_deadline: [icons.clock, "sh-tone-2"],
+  verification: [icons.shield, "sh-tone-1"],
+  account: [icons.users, "sh-tone-4"],
+  account_deleted: [icons.users, "sh-tone-5"],
+  status: [icons.check, "sh-tone-1"],
+  admin: [icons.bell, "sh-tone-3"],
 };
 function notifItemHTML(n) {
-  const [icon, tone] = NOTIF_TYPE_ICONS[n.type] || [icons.bell, "va-tone-0"];
+  const [icon, tone] = NOTIF_TYPE_ICONS[n.type] || [icons.bell, "sh-tone-0"];
   return `
-    <div class="ap-notif-item${n.is_read ? "" : " va-notif--unread"}" data-notif-id="${escape(n.id)}" data-app-id="${escape(n.application_id || '')}" data-type="${escape(n.type || 'info')}" data-is-read="${escape(!!n.is_read)}">
-      <span class="va-notif-disc ${tone}" aria-hidden="true">${icon}</span>
-      <div class="va-notif-body">
-        <div class="va-notif-title">${escape(n.title)}</div>
-        <div class="va-notif-content">${escape(n.content)}</div>
-        <span class="va-notif-time">${escape(formatDateTime(n.created_at))}</span>
+    <div class="sh-notif-item${n.is_read ? "" : " sh-notif-item--unread"}" data-notif-id="${escape(n.id)}" data-app-id="${escape(n.application_id || '')}" data-type="${escape(n.type || 'info')}" data-is-read="${escape(!!n.is_read)}">
+      <span class="sh-notif-disc ${tone}" aria-hidden="true">${icon}</span>
+      <div class="sh-notif-body">
+        <div class="sh-notif-title">${escape(n.title)}</div>
+        <div class="sh-notif-content">${escape(n.content)}</div>
+        <span class="sh-notif-time">${escape(formatDateTime(n.created_at))}</span>
       </div>
-      <button data-notif-delete="${escape(n.id)}" title="Delete notification" class="ap-notif-delete" aria-label="Delete notification">${icons.x}</button>
+      <button data-notif-delete="${escape(n.id)}" title="Delete notification" class="sh-notif-delete" aria-label="Delete notification">${icons.x}</button>
     </div>`;
 }
 const notifEmptyHTML = (text) =>
-  `<div class="va-notif-empty"><span class="va-notif-empty__disc" aria-hidden="true">${icons.bell}</span><span>${escape(text)}</span></div>`;
+  `<div class="sh-notif-empty"><span class="sh-notif-empty-disc" aria-hidden="true">${icons.bell}</span><span>${escape(text)}</span></div>`;
 
 async function fetchNotifs(offset) {
   const filterParam = notifState.filter === "unread" ? "&filter=unread" : "";
@@ -129,14 +124,14 @@ export function bindNotificationEvents() {
   const paintFilterButtons = () => {
     panel.querySelectorAll("[data-notif-filter]").forEach(b => {
       const active = b.dataset.notifFilter === notifState.filter;
-      b.className = `btn ${active ? "btn--soft" : "btn--ghost"} btn--sm`;
+      b.className = `sh-filter-btn${active ? " is-active" : ""}`;
     });
   };
   const paintMoreButton = () => {
     list.querySelector("[data-notif-more-wrap]")?.remove();
     if (!notifState.hasMore) return;
     list.insertAdjacentHTML("beforeend",
-      `<div class="text-center" style="padding:.5rem" data-notif-more-wrap>
+      `<div class="sh-notif-more-wrap" data-notif-more-wrap>
          <button class="btn btn--ghost btn--sm" data-notif-more>Load more</button></div>`);
     list.querySelector("[data-notif-more]")?.addEventListener("click", loadMore);
   };

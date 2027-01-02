@@ -31,7 +31,9 @@ function escape(s) {
   }[c]));
 }
 
-const AVATAR_COLORS=["#1f4d39","#b07f2e","#3e6b7e","#b3502e","#5b5f7a","#9a4a63","#2b6249","#8a5a2b"];
+// Editorial disc palette: deep, flat tones that keep white initials legible
+// in both themes (the disc itself does not flip with the theme).
+const AVATAR_COLORS=["#2050c8","#0f766e","#b45309","#be123c","#0369a1","#3f4a56","#7c2d12","#365314"];
 function displayName(u) {
   return String(
     u.company_name || u.company || u.full_name || u.name || u.employer_name || ""
@@ -50,13 +52,12 @@ export function avatarHtml(user, { size = 40, version } = {}) {
   const url = avatarUrl(id, hasAvatar, version ?? u.avatar_version);
   const fontSize = Math.max(10, Math.round(px * 0.38));
   const img = url
-    ? `<img src="${escape(url)}" alt="${escape(name || "Avatar")}" loading="lazy"
-         style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:50%"
+    ? `<img class="sh-avatar__img" src="${escape(url)}" alt="${escape(name || "Avatar")}" loading="lazy"
          onerror="this.remove()" />`
     : "";
-  return `<span class="avatar" data-avatar-user="${escape(id ?? "")}" role="img" aria-label="${escape(name || "Avatar")}"
+  return `<span class="avatar sh-avatar" data-avatar-user="${escape(id ?? "")}" role="img" aria-label="${escape(name || "Avatar")}"
     title="${escape(name)}"
-    style="position:relative;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;width:${px}px;height:${px}px;border-radius:50%;background:${AVATAR_COLORS[[...name].reduce((a,c)=>a+c.charCodeAt(0),0)%AVATAR_COLORS.length]};color:var(--c-text-invert);font-family:var(--font-body);font-weight:700;font-size:${fontSize}px;overflow:hidden;vertical-align:middle">${escape(initialsOf(name))}${img}</span>`;
+    style="position:relative;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;width:${px}px;height:${px}px;border-radius:50%;background:${AVATAR_COLORS[[...name].reduce((a,c)=>a+c.charCodeAt(0),0)%AVATAR_COLORS.length]};color:#ffffff;font-weight:700;font-size:${fontSize}px;overflow:hidden;vertical-align:middle">${escape(initialsOf(name))}${img}</span>`;
 }
 
 const AVATAR_TARGET_BYTES = 100 * 1024;

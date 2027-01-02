@@ -84,7 +84,7 @@ const routes = {
       else if (session.user && session.user.is_verified) window.location.hash = isAdmin() ? "#/admin" : "#/dashboard";
       else window.location.hash = "#/login";
     } catch (e) { toast.error(e.message); window.location.hash = "#/login"; }
-    return `<div class="container section"><p>Verifying…</p></div>`;
+    return `<div class="container section"><p class="sh-status-line">Verifying your account…</p></div>`;
   },
 };
 
@@ -105,7 +105,7 @@ async function pollNotifications() {
     const data = await api.get("/api/notifications/unread-count");
     if (!session.user || Number(session.user.id) !== Number(pollUserId)) return;
     const unread = Number(data?.unread_count ?? 0);
-    
+
     if (unread !== unreadNotifCount) {
       unreadNotifCount = unread;
       if (isNotificationPanelOpen()) {
@@ -193,38 +193,75 @@ for (const name of [EVENTS.jobPosted, EVENTS.applicationCreated]) {
 }
 
 window.addEventListener("refresh-notifications", () => {
-  unreadNotifCount = -1; 
+  unreadNotifCount = -1;
   pollNotifications();
 });
 
+/* ------------------------------------------------------------------ */
+/* App shell: editorial masthead + footer.                             */
+/* Structure only — every link target and role state below is the     */
+/* same set the guards enforce: suspended/deactivated accounts see a  */
+/* single status link, admin sees only the Admin Panel, everyone else */
+/* sees Jobs (+ Dashboard/Messages when signed in).                   */
+/* ------------------------------------------------------------------ */
+
+function escape(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;" }[c])); }
+
+// Where the brand / account chip points for the current session.
+function homeHref() {
+  const u = session.user;
+  if (isSuspended()) return "#/suspended";
+  if (u?.is_deactivated) return "#/deactivated";
+  if (u?.role === "admin") return "#/admin";
+  return "#/";
+}
+function accountHref() {
+  const u = session.user;
+  if (isSuspended()) return "#/suspended";
+  if (u?.is_deactivated) return "#/deactivated";
+  if (u?.role === "admin") return "#/admin";
+  return "#/dashboard";
+}
+
+function brandHTML() {
+  return `<a href="${homeHref()}" class="sh-brand" aria-label="ShiftHub home">
+      <span class="sh-brand__mark" aria-hidden="true">S</span>
+      <span class="sh-brand__word">Shift<span class="sh-brand__accent">Hub</span></span>
+    </a>`;
+}
+
+function navLinksHTML() {
+  const u = session.user;
+  const current = window.location.hash.replace(/^#/, "");
+  const link = (path, label) => {
+    const active = current.startsWith(path);
+    return `<a class="sh-nav__link${active ? " is-active" : ""}" href="#${path}"${active ? ' aria-current="page"' : ""}>${label}</a>`;
+  };
+  if (isSuspended()) return link("/suspended", "Account status");
+  if (u?.is_deactivated) return link("/deactivated", "Reactivate account");
+  if (u?.role === "admin") return link("/admin", "Admin Panel");
+  return link("/jobs", "Jobs")
+    + (u ? link("/dashboard", "Dashboard") + link("/messages", "Messages") : "");
+}
+
 function navHTML() {
   const u = session.user;
-  const isActive = (path) => window.location.hash.replace(/^#/, "").startsWith(path) ? "is-active" : "";
+  const restricted = isSuspended() || u?.is_deactivated;
   return `
-  <header class="nav">
-    <div class="container nav__inner">
-      <a href="${isSuspended() ? "#/suspended" : "#/"}" class="brand"><span class="brand__mark">S</span> <span class="brand__word">Shift<span class="brand__accent">Hub</span></span></a>
-      <nav class="nav__links">
-        ${isSuspended() ? `<a class="nav__link ${isActive("/suspended")}" href="#/suspended">Account status</a>` : u?.is_deactivated ? `<a class="nav__link ${isActive("/deactivated")}" href="#/deactivated">Reactivate account</a>` : u && u.role === "admin" ? `<a class="nav__link ${isActive("/admin")}" href="#/admin">Admin Panel</a>` : `
-        <a class="nav__link ${isActive("/jobs")}" href="#/jobs">Jobs</a>
-        ${u ? `<a class="nav__link ${isActive("/dashboard")}" href="#/dashboard">Dashboard</a>
-        <a class="nav__link ${isActive("/messages")}" href="#/messages">Messages</a>` : ""}`}
-      </nav>
-      <div class="nav__spacer"></div>
-      <div class="nav__actions">
-        <button class="btn btn--icon btn--ghost nav__theme" data-theme-toggle title="Toggle theme" aria-label="Toggle theme"></button>
-        
-        <div id="notif-bell-root">${isSuspended() || u?.is_deactivated ? "" : renderNotificationBell(unreadNotifCount)}</div>
-
+  <a class="sh-skip" href="#" data-skip-content>Skip to content</a>
+  <header class="sh-nav">
+    <div class="container sh-nav__inner">
+      ${brandHTML()}
+      <nav class="sh-nav__links" aria-label="Primary">${navLinksHTML()}</nav>
+      <div class="sh-nav__actions">
+        <button class="btn btn--icon btn--ghost sh-nav__theme" data-theme-toggle title="Toggle theme" aria-label="Toggle theme"></button>
+        <div id="notif-bell-root" class="sh-nav__bell">${restricted ? "" : renderNotificationBell(unreadNotifCount)}</div>
         ${u ? `
-          <div class="flex items-center gap-2">
-            <a href="${isSuspended() ? "#/suspended" : u.is_deactivated ? "#/deactivated" : u.role === "admin" ? "#/admin" : "#/dashboard"}"
-               class="flex items-center gap-2 nav__user" style="color:inherit;text-decoration:none" title="${escape(u.full_name)}">
-              ${avatarHtml(u, { size: 32 })}
-              <span class="text-sm text-soft" style="display:inline">${escape(u.full_name)}</span>
-            </a>
-            <button class="btn btn--ghost btn--sm" data-logout>Sign out</button>
-          </div>
+          <a href="${accountHref()}" class="sh-nav__user" title="${escape(u.full_name)}">
+            ${avatarHtml(u, { size: 32 })}
+            <span class="sh-nav__user-name">${escape(u.full_name)}</span>
+          </a>
+          <button class="btn btn--ghost btn--sm" data-logout>Sign out</button>
         ` : `
           <a href="#/login" class="btn btn--ghost btn--sm">Sign in</a>
           <a href="#/register" class="btn btn--primary btn--sm">Get started</a>
@@ -248,18 +285,69 @@ function footerHTML() {
         ? `<li><a href="#/jobs">Browse jobs</a></li><li><a href="#/dashboard">Dashboard</a></li><li><a href="#/messages">Messages</a></li>`
         : `<li><a href="#/jobs">Browse jobs</a></li><li><a href="#/register">Post a job</a></li>`; // guest: no Dashboard
   return `
-  <footer class="footer">
-    <div class="container footer__grid">
-      <div class="footer__col footer__col--brand"><div class="brand mb-2"><span class="brand__mark">S</span> <span class="brand__word">Shift<span class="brand__accent">Hub</span></span></div><p class="text-sm footer__tagline">Part-time jobs for students, posted by local businesses and checked by our team before they go live.</p></div>
-      <div class="footer__col footer__col--product"><div class="footer__title">Product</div><ul class="footer__list">${productLinks}</ul></div>
-      <div class="footer__col footer__col--company"><div class="footer__title">Company</div><ul class="footer__list"><li><a href="#/about">About</a></li><li><a href="#/contact">Contact</a></li><li><a href="#/privacy">Privacy Policy</a></li></ul></div>
-      <div class="footer__col footer__col--contact"><div class="footer__title">Get in touch</div><ul class="footer__list"><li><a href="#/contact">Contact Us form</a></li><li><span class="text-sm footer__loc">Sahiwal, Pakistan</span></li></ul></div>
+  <footer class="sh-footer">
+    <div class="container sh-footer__grid">
+      <div class="sh-footer__brand">
+        ${brandHTML()}
+        <p>Part-time jobs for students, posted by local businesses and checked by our team before they go live.</p>
+      </div>
+      <nav class="sh-footer__col" aria-label="Product">
+        <h2 class="sh-footer__title">Product</h2>
+        <ul class="sh-footer__list">${productLinks}</ul>
+      </nav>
+      <nav class="sh-footer__col" aria-label="Company">
+        <h2 class="sh-footer__title">Company</h2>
+        <ul class="sh-footer__list">
+          <li><a href="#/about">About</a></li>
+          <li><a href="#/contact">Contact</a></li>
+          <li><a href="#/privacy">Privacy Policy</a></li>
+        </ul>
+      </nav>
+      <div class="sh-footer__col">
+        <h2 class="sh-footer__title">Get in touch</h2>
+        <ul class="sh-footer__list">
+          <li><a href="#/contact">Contact Us form</a></li>
+          <li><span class="sh-footer__loc">Sahiwal, Pakistan</span></li>
+        </ul>
+      </div>
     </div>
-    <div class="container footer__bottom"><span>© ${new Date().getFullYear()} ShiftHub. All rights reserved.</span><span>For students and local employers.</span></div>
+    <div class="container sh-footer__bottom">
+      <span>© ${new Date().getFullYear()} ShiftHub. All rights reserved.</span>
+      <span>For students and local employers.</span>
+    </div>
   </footer>`;
 }
 
-function escape(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;" }[c])); }
+// One shell for every route: masthead, page body, footer, AI chat mount.
+// Suspended/deactivated sessions get no bell and no chat widget.
+function shellHTML(html, path) {
+  const restricted = isSuspended() || session.user?.is_deactivated;
+  return `
+    ${navHTML()}
+    <main id="view-root" class="sh-main" data-route="${escape(path || "")}" tabindex="-1">${html}</main>
+    ${footerHTML()}
+    <div id="chat-widget-root">${restricted ? "" : renderChatWidget()}</div>
+  `;
+}
+
+// Bind the shell chrome that exists on every page. Callers decide
+// whether chat/notifications are live for this session state.
+function bindShell({ chat = true, notifications = true } = {}) {
+  // Hash router owns the URL, so the skip link focuses <main> directly
+  // instead of pointing at a fragment.
+  document.querySelector("[data-skip-content]")?.addEventListener("click", (e) => {
+    e.preventDefault();
+    document.getElementById("view-root")?.focus();
+  });
+  document.querySelectorAll("[data-theme-toggle]").forEach(btn => {
+    btn.innerHTML = document.documentElement.getAttribute("data-theme") === "dark" ? icons.sun : icons.moon;
+    btn.addEventListener("click", toggleTheme);
+  });
+  document.querySelectorAll("[data-logout]").forEach(b => b.addEventListener("click", handleLogout)); // nav + verify-pending buttons
+  const chatMount = document.getElementById("chat-widget-root");
+  if (chat && chatMount) bindChatWidget(chatMount);
+  if (notifications) bindNotificationEvents();
+}
 
 async function render() {
   const seq = ++renderSeq;
@@ -319,25 +407,11 @@ async function render() {
     }
   }
 
-  app.innerHTML = `
-    ${navHTML()}
-    <main id="view-root">${html}</main>
-    ${footerHTML()}
-    <div id="chat-widget-root">${isSuspended() || session.user?.is_deactivated ? "" : renderChatWidget()}</div>
-  `;
+  app.innerHTML = shellHTML(html, path);
 
-  document.querySelectorAll("[data-theme-toggle]").forEach(btn => {
-    btn.innerHTML = document.documentElement.getAttribute("data-theme") === "dark" ? icons.sun : icons.moon;
-    btn.addEventListener("click", toggleTheme);
-  });
+  const restricted = isSuspended() || session.user?.is_deactivated;
+  bindShell({ chat: !restricted, notifications: !restricted });
   document.querySelector("[data-retry-render]")?.addEventListener("click", () => render());
-
-  document.querySelectorAll("[data-logout]").forEach(b => b.addEventListener("click", handleLogout)); // nav + verify-pending buttons
-
-  const chatMount = document.getElementById("chat-widget-root");
-  if (chatMount && !isSuspended() && !session.user?.is_deactivated) bindChatWidget(chatMount);
-
-  if (!isSuspended() && !session.user?.is_deactivated) bindNotificationEvents();
   bindForms();
   bindResendVerification();
   if (path === "/jobs") bindJobs();
@@ -425,7 +499,7 @@ function bindResendVerification() {
   if (!btn) return;
   btn.addEventListener("click", async () => {
     btn.disabled = true; const original = btn.textContent; btn.textContent = "Sending…";
-    try { await authVM.resendVerification(); } catch (e) { toast.error(e.message); } 
+    try { await authVM.resendVerification(); } catch (e) { toast.error(e.message); }
     finally { btn.disabled = false; btn.textContent = original; }
   });
 }
@@ -454,22 +528,8 @@ async function boot() {
 
   if (path === "/jobs" && !isAdmin() && !isSuspended() && !session.user?.is_deactivated) {
     const app = document.getElementById("app");
-    app.innerHTML = `
-      ${navHTML()}
-      <main id="view-root"></main>
-      ${footerHTML()}
-      <div id="chat-widget-root">${renderChatWidget()}</div>
-    `;
-    document.querySelectorAll("[data-theme-toggle]").forEach(btn => {
-      btn.innerHTML = document.documentElement.getAttribute("data-theme") === "dark" ? icons.sun : icons.moon;
-      btn.addEventListener("click", toggleTheme);
-    });
-    document.querySelectorAll("[data-logout]").forEach(b => b.addEventListener("click", handleLogout)); // nav + verify-pending buttons
-    
-    const chatMount = document.getElementById("chat-widget-root");
-    if (chatMount) bindChatWidget(chatMount);
-    
-    bindNotificationEvents();
+    app.innerHTML = shellHTML("", path);
+    bindShell();
     try { await jobsView(); } catch (err) {
       if (bootSeq === renderSeq && !navDuringBoot) {
       const root = document.getElementById("view-root");
