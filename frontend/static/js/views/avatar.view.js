@@ -31,9 +31,6 @@ function escape(s) {
   }[c]));
 }
 
-// Editorial disc palette: deep, flat tones that keep white initials legible
-// in both themes (the disc itself does not flip with the theme).
-const AVATAR_COLORS=["#2050c8","#0f766e","#b45309","#be123c","#0369a1","#3f4a56","#7c2d12","#365314"];
 function displayName(u) {
   return String(
     u.company_name || u.company || u.full_name || u.name || u.employer_name || ""
@@ -52,12 +49,13 @@ export function avatarHtml(user, { size = 40, version } = {}) {
   const url = avatarUrl(id, hasAvatar, version ?? u.avatar_version);
   const fontSize = Math.max(10, Math.round(px * 0.38));
   const img = url
-    ? `<img class="sh-avatar__img" src="${escape(url)}" alt="${escape(name || "Avatar")}" loading="lazy"
+    ? `<img src="${escape(url)}" alt="${escape(name || "Avatar")}" loading="lazy"
+         style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:50%"
          onerror="this.remove()" />`
     : "";
-  return `<span class="avatar sh-avatar" data-avatar-user="${escape(id ?? "")}" role="img" aria-label="${escape(name || "Avatar")}"
+  return `<span class="avatar" data-avatar-user="${escape(id ?? "")}" role="img" aria-label="${escape(name || "Avatar")}"
     title="${escape(name)}"
-    style="position:relative;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;width:${px}px;height:${px}px;border-radius:50%;background:${AVATAR_COLORS[[...name].reduce((a,c)=>a+c.charCodeAt(0),0)%AVATAR_COLORS.length]};color:#ffffff;font-weight:700;font-size:${fontSize}px;overflow:hidden;vertical-align:middle">${escape(initialsOf(name))}${img}</span>`;
+    style="position:relative;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;width:${px}px;height:${px}px;border-radius:50%;background:var(--grad-brand);color:#fff;font-family:var(--font-display);font-weight:700;font-size:${fontSize}px;overflow:hidden;vertical-align:middle">${escape(initialsOf(name))}${img}</span>`;
 }
 
 const AVATAR_TARGET_BYTES = 100 * 1024;

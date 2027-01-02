@@ -4,7 +4,6 @@ import { jobsVM } from "../viewmodels/jobs.vm.js";
 import { bindSaveJobButtons } from "./save-job.view.js";
 import { avatarHtml } from "./avatar.view.js";
 import { jobCardHTML, bindShareJobButtons } from "./jobs.view.js";
-import { icons } from "../core/icons.js";
 
 // Public employer profile: #/employers/{id}
 // GET /api/employers/{id} -> {id, company_name, full_name, city, bio,
@@ -19,7 +18,7 @@ function notFoundCTAs() {
 }
 
 function emptyState(icon, title, message) {
-  return `<div class="container section sh-profile"><div class="empty sh-empty"><div class="empty__icon">${icon}</div><h3>${escape(title)}</h3><p>${escape(message)}</p><div class="sh-empty__cta">${notFoundCTAs()}</div></div></div>`;
+  return `<div class="container section"><div class="empty"><div class="empty__icon">${icon}</div><h3>${escape(title)}</h3><p>${escape(message)}</p><div class="flex gap-2" style="justify-content:center;flex-wrap:wrap">${notFoundCTAs()}</div></div></div>`;
 }
 
 function memberSinceLabel(value) {
@@ -33,7 +32,7 @@ function memberSinceLabel(value) {
 export async function employerProfileView(ctx) {
   const id = Number(ctx.params.id);
   if (!id || Number.isNaN(id) || id < 1) {
-    return emptyState(icons.search, "Employer not found", "The employer you're looking for doesn't exist.");
+    return emptyState("🔍", "Employer not found", "The employer you're looking for doesn't exist.");
   }
 
   let employer;
@@ -41,9 +40,9 @@ export async function employerProfileView(ctx) {
     employer = await jobsVM.employer(id);
   } catch (e) {
     if (e.status === 404) {
-      return emptyState(icons.search, "Employer not found", "The employer you're looking for doesn't exist.");
+      return emptyState("🔍", "Employer not found", "The employer you're looking for doesn't exist.");
     }
-    return emptyState(icons.alert, "Could not load this employer", e.message || "Please try again in a moment.");
+    return emptyState("⚠️", "Could not load this employer", e.message || "Please try again in a moment.");
   }
 
   const name = employer.company_name || employer.full_name || "Employer";
@@ -59,45 +58,33 @@ export async function employerProfileView(ctx) {
     bindShareJobButtons(document);
   }, 0);
 
-  const verified = employer.verification_status === "verified";
-  const stat = (icon, label, value, cls = "") =>
-    `<div class="sh-profile__stat ${cls}"><dt>${icon}${label}</dt><dd>${escape(value)}</dd></div>`;
   return `
-  <section class="section sh-profile">
-    <div class="container sh-profile__wrap">
-      ${isAdmin ? `<a href="#/admin" class="sh-back">${icons.arrowRight} Back to Admin Panel</a>` : `<a href="#/jobs" class="sh-back">${icons.arrowRight} Back to jobs</a>`}
-
-      <header class="sh-profile__head">
-        <span class="sh-profile__avatar">${avatarHtml(employer, { size: 88 })}</span>
-        <div class="sh-profile__id">
-          <p class="sh-eyebrow">Employer</p>
-          <h1>${escape(name)}</h1>
-          ${employer.company_name && employer.full_name && employer.full_name !== employer.company_name
-            ? `<p class="sh-profile__sub">${escape(employer.full_name)}</p>` : ""}
-          <div class="sh-profile__badge">${verificationBadge(employer.verification_status)}</div>
+  <section class="section">
+    <div class="container" style="max-width:960px">
+      ${isAdmin ? `<a href="#/admin" class="text-sm">← Back to Admin Panel</a>` : `<a href="#/jobs" class="text-sm">← Back to jobs</a>`}
+      <div class="card mt-4" style="padding:2rem">
+        <div style="display:flex;gap:1.25rem;align-items:flex-start;flex-wrap:wrap">
+          ${avatarHtml(employer, { size: 84 })}
+          <div style="flex:1;min-width:220px">
+            <h1 style="margin:.25rem 0">${escape(name)}</h1>
+            ${employer.company_name && employer.full_name && employer.full_name !== employer.company_name
+              ? `<div class="text-muted">${escape(employer.full_name)}</div>` : ""}
+            <div class="mt-2">${verificationBadge(employer.verification_status)}</div>
+            <div class="card__meta mt-2">
+              ${employer.city ? `<span>📍 ${escape(employer.city)}</span>` : ""}
+              ${memberSince ? `<span>🗓 Member since ${escape(memberSince)}</span>` : ""}
+              <span>💼 ${jobs.length} ${jobs.length === 1 ? "job" : "jobs"} listed</span>
+            </div>
+            ${employer.verification_status !== "verified" ? `<p class="text-sm mt-2" style="color:var(--accent-600)">⚠ This employer is not verified by ShiftHub yet. Apply carefully and do not pay any fee to anyone.</p>` : ""}
+          </div>
         </div>
-      </header>
+        ${employer.bio ? `<h3 class="mt-6">About</h3><p style="white-space:pre-wrap">${escape(employer.bio)}</p>` : ""}
+      </div>
 
-      <dl class="sh-profile__stats">
-        ${stat(icons.briefcase, "Jobs listed", String(jobs.length))}
-        ${employer.city ? stat(icons.pin, "Location", employer.city) : ""}
-        ${memberSince ? stat(icons.calendar, "On ShiftHub since", memberSince) : ""}
-        ${stat(icons.shield, "Verification", verified ? "Verified" : "Not verified",
-               verified ? "sh-profile__stat--verified" : "sh-profile__stat--unverified")}
-      </dl>
-
-      ${verified
-        ? `<div class="pg-alert sh-alert sh-alert--verified">${icons.shield}<p><b>Verified employer.</b> This business sent photos of its premises and a ShiftHub admin reviewed them. Jobs below were also checked by an admin before they were published.</p></div>`
-        : `<div class="pg-alert sh-alert">${icons.alert}<p><b>This employer is not verified by ShiftHub yet.</b> We have not reviewed photos of the business, although each job below was checked by an admin before it was published. Apply carefully, meet at the business address, and do not pay any fee to anyone.</p></div>`}
-
-      ${employer.bio ? `<section class="sh-profile__about"><h2>${icons.building} About</h2><p>${escape(employer.bio)}</p></section>` : ""}
-
-      <section class="sh-profile__jobs">
-        <h2 class="sh-similar__head">Jobs from ${escape(name)}${jobs.length ? ` <span>${jobs.length} listed</span>` : ""}</h2>
-        ${jobs.length
-          ? `<div class="sh-job-list">${jobs.map(jobCardHTML).join("")}</div>`
-          : `<div class="empty sh-empty"><div class="empty__icon sh-empty__icon">${icons.briefcase}</div><h3>No jobs listed right now</h3><p>Check back later${isAdmin ? "." : ", or browse other jobs."}</p><div class="sh-empty__cta">${isAdmin ? `<a href="#/admin" class="btn btn--primary">Open Admin Panel</a>` : `<a href="#/jobs" class="btn btn--primary">${icons.search} Browse jobs</a>`}</div></div>`}
-      </section>
+      <h2 class="mt-6">Jobs from ${escape(name)}</h2>
+      ${jobs.length
+        ? `<div class="grid grid--3 mt-4">${jobs.map(jobCardHTML).join("")}</div>`
+        : `<div class="empty mt-4"><div class="empty__icon">📭</div><h3>No jobs listed right now</h3><p>Check back later${isAdmin ? "." : ", or browse other jobs."}</p>${isAdmin ? `<a href="#/admin" class="btn btn--primary mt-4">Open Admin Panel</a>` : `<a href="#/jobs" class="btn btn--primary mt-4">Browse jobs</a>`}</div>`}
     </div>
   </section>`;
 }

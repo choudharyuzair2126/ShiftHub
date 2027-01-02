@@ -9,7 +9,6 @@ import { emailChangeHTML, bindEmailChange, securitySectionHTML, bindSecuritySect
 import { avatarHtml } from "./avatar.view.js";
 import { formatDate, formatDateTime, matchScoreLabel, mailtoHref, todayPKT } from "../core/format.js";
 import { deadlineHtml, isJobExpired } from "./jobs.view.js";
-import { icons } from "../core/icons.js";
 
 let activeTab = "verifications";
 let adminSeq = 0; // bumped per tab/filter/search load; stale responses are dropped
@@ -41,15 +40,11 @@ const debounce = (fn, ms = 300) => {
   return (...args) => { clearTimeout(timer); timer = setTimeout(() => fn(...args), ms); };
 };
 function disableRowButtons(btn) {
-  const row = btn.closest(".sh-card, tr") || btn.parentElement;
+  const row = btn.closest(".card, tr") || btn.parentElement;
   const btns = row ? [...row.querySelectorAll("button")] : [btn];
   btns.forEach(x => { x.disabled = true; });
   return () => btns.forEach(x => { x.disabled = false; });
 }
-// v32 presentation helpers: initials disc + tone class from a name.
-const shInitials = (name) => String(name || "?").trim().split(/\s+/).filter(Boolean)
-  .slice(0, 2).map(w => w[0].toUpperCase()).join("") || "?";
-const shTone = (seed) => `sh-tone-${[...String(seed ?? "")].reduce((a, c) => a + c.charCodeAt(0), 0) % 6}`;
 const onAdminPage = () =>
   window.location.hash.replace(/^#/, "").split("?")[0] === "/admin";
 
@@ -85,7 +80,7 @@ function paintLoadMore(container, state, label, onLoadMore) {
   container.querySelector("[data-admin-load-more-wrap]")?.remove();
   if (!state.hasMore) return;
   container.insertAdjacentHTML("beforeend",
-    `<div class="sh-load-more" data-admin-load-more-wrap>
+    `<div class="text-center mt-4" data-admin-load-more-wrap>
        <button class="btn btn--ghost btn--sm" data-admin-load-more>${escape(label)}</button>
      </div>`);
   container.querySelector("[data-admin-load-more]")?.addEventListener("click", async (e) => {
@@ -104,7 +99,7 @@ function paintLoadMore(container, state, label, onLoadMore) {
   });
 }
 function showingHTML(shown, total, hasMore, noun) {
-  return `<p class="sh-showing">${total != null
+  return `<p class="text-muted text-sm mt-3">${total != null
     ? `Showing ${shown} of ${total} ${noun}`
     : `Showing ${shown} ${noun}${hasMore ? "+" : ""}`}</p>`;
 }
@@ -121,30 +116,20 @@ function bindTextFilter(inputEl, container, rowSelector) {
 export async function adminDashboardView() {
   if (!session.user) { setTimeout(() => { window.location.hash = "#/login"; }, 0); return `<div class="container section"><p>Redirecting…</p></div>`; }
   if (session.user.role !== "admin") {
-    return `<div class="container section sh-admin-page"><div class="empty sh-empty"><div class="sh-empty-icon">${icons.shield}</div><h3>Admin only</h3><p>This panel is only for ShiftHub admins.</p><div class="sh-actions sh-actions--center"><a href="#/dashboard" class="btn btn--primary btn--sm">Go to dashboard</a><a href="#/jobs" class="btn btn--ghost btn--sm">Browse jobs</a></div></div></div>`;
+    return `<div class="container section"><div class="empty"><div class="empty__icon">🔒</div><h3>Admin only</h3><p>This panel is only for ShiftHub admins.</p><div class="flex gap-2 mt-4" style="justify-content:center;flex-wrap:wrap"><a href="#/dashboard" class="btn btn--primary">Go to Dashboard</a><a href="#/jobs" class="btn btn--ghost">Browse jobs</a></div></div></div>`;
   }
   setTimeout(loadAdmin, 0);
   return `
-  <section class="section sh-admin-page"><div class="container sh-admin-shell">
-    <header class="sh-admin-head">
-      <div class="sh-admin-head-main">
-        <p class="sh-eyebrow">${icons.shield} Admin panel</p>
-        <h1 class="sh-admin-title">ShiftHub admin</h1>
-        <p class="sh-admin-lede">Review verification requests, manage users and jobs. Every action is recorded in the audit log.</p>
-      </div>
-      <ul class="sh-admin-head-meta" aria-hidden="true">
-        <li>${icons.check} Approve / reject queues</li>
-        <li>${icons.users} Users &amp; verification</li>
-        <li>${icons.briefcase} Job moderation</li>
-        <li>${icons.doc} Audit-logged actions</li>
-      </ul>
-    </header>
-    <div id="admin-stats" class="sh-admin-stats"><p class="text-muted">Loading stats…</p></div>
-    <nav class="sh-admin-tabs" id="admin-tabs" aria-label="Admin sections">
-      ${[["verifications", "Verification queue", icons.shield], ["users", "Users", icons.users], ["jobs", "Jobs", icons.briefcase], ["contact", "Contact messages", icons.chat], ["applications", "Applications", icons.doc], ["audit", "Audit log", icons.clock], ["broadcast", "Broadcast", icons.bell], ["account", "Account", icons.eye]]
-        .map(([key, label, icon]) => `<button class="sh-admin-tab${key === activeTab ? " is-active" : ""}" data-admin-tab="${key}"${key === activeTab ? ' aria-current="page"' : ""}>${icon}<span>${label}</span></button>`).join("")}
-    </nav>
-    <div id="admin-content" class="sh-admin-content"><p class="text-muted">Loading…</p></div>
+  <section class="section"><div class="container">
+    <div class="badge badge--brand">Admin panel</div>
+    <h1 class="mt-2">ShiftHub Admin</h1>
+    <p class="text-muted">Review verification requests, manage users and jobs. Every action is recorded in the audit log.</p>
+    <div id="admin-stats" class="grid grid--3 mb-6"><p class="text-muted">Loading stats…</p></div>
+    <div class="flex gap-2 mb-6" style="flex-wrap:wrap" id="admin-tabs">
+      ${[["verifications", "Verification queue"], ["users", "Users"], ["jobs", "Jobs"], ["contact", "Contact Messages"], ["applications", "Applications"], ["audit", "Audit log"], ["broadcast", "Broadcast"], ["account", "Account"]]
+        .map(([key, label]) => `<button class="btn btn--sm ${key === activeTab ? "btn--primary" : "btn--ghost"}" data-admin-tab="${key}">${label}</button>`).join("")}
+    </div>
+    <div id="admin-content"><p class="text-muted">Loading…</p></div>
   </div></section>`;
 }
 
@@ -155,11 +140,8 @@ async function loadAdmin() {
     btn.addEventListener("click", () => {
       revokeThumbnails();
       activeTab = btn.dataset.adminTab;
-      document.querySelectorAll("[data-admin-tab]").forEach(b => {
-        b.className = `sh-admin-tab${b.dataset.adminTab === activeTab ? " is-active" : ""}`;
-        if (b.dataset.adminTab === activeTab) b.setAttribute("aria-current", "page");
-        else b.removeAttribute("aria-current");
-      });
+      document.querySelectorAll("[data-admin-tab]").forEach(b =>
+        b.className = `btn btn--sm ${b.dataset.adminTab === activeTab ? "btn--primary" : "btn--ghost"}`);
       loadTab();
     });
   });
@@ -175,92 +157,27 @@ async function loadStats() {
     if (seq !== statsSeq) return;
     const target = document.getElementById("admin-stats");
     if (target) target.innerHTML = [
-      ["Pending verifications", s.pending_verifications, icons.shield, "sh-tone-2", "Waiting for review"],
-      ["Jobs pending approval", s.pending_jobs ?? 0, icons.briefcase, "sh-tone-5", "Waiting for moderation"],
-      ["Students", s.students, icons.users, "sh-tone-1", "Registered students"],
-      ["Employers", s.employers, icons.building, "sh-tone-0", "Registered employers"],
-      ["Verified users", s.verified_users, icons.check, "sh-tone-1", "Identity verified"],
-      ["Active jobs", `${s.active_jobs} / ${s.total_jobs}`, icons.star, "sh-tone-4", "Live out of all jobs"],
-      ["Applications", s.total_applications, icons.doc, "sh-tone-3", "Submitted by students"],
-      ["Unread contact messages", s.unread_contact_messages ?? 0, icons.chat, "sh-tone-2", "In the contact inbox"],
-    ].map(([label, value, icon, tone, sub]) => `<div class="sh-metric">
-        <span class="sh-metric-top"><span class="sh-metric-disc ${tone}" aria-hidden="true">${icon}</span>
-        <span class="sh-metric-value">${escape(value)}</span></span>
-        <span class="sh-metric-label">${escape(label)}</span>
-        <span class="sh-metric-sub">${escape(sub)}</span></div>`).join("")
-      + adminChartHTML(s);
+      ["Pending verifications", s.pending_verifications],
+      ["Jobs pending approval", s.pending_jobs ?? 0],
+      ["Students", s.students], ["Employers", s.employers],
+      ["Verified users", s.verified_users], ["Active jobs", `${s.active_jobs} / ${s.total_jobs}`],
+      ["Applications", s.total_applications],
+      ["Unread contact messages", s.unread_contact_messages ?? 0],
+    ].map(([label, value]) => `<div class="stat"><div class="stat__label">${escape(label)}</div><div class="stat__value">${escape(value)}</div></div>`).join("");
     const contactTab = document.querySelector('[data-admin-tab="contact"]');
     if (contactTab) {
       const unread = Number(s.unread_contact_messages ?? 0);
-      contactTab.innerHTML = `${icons.chat}<span>${unread > 0 ? `Contact messages (${unread})` : "Contact messages"}</span>`;
+      contactTab.textContent = unread > 0 ? `Contact Messages (${unread})` : "Contact Messages";
     }
   } catch (e) {
     if (seq !== statsSeq) return;
     const target = document.getElementById("admin-stats");
     if (target) {
-      target.innerHTML = `<div class="empty sh-empty"><p class="text-danger">Could not load stats: ${escape(e.message)}</p>
+      target.innerHTML = `<div class="empty"><p class="text-danger">Could not load stats: ${escape(e.message)}</p>
         <button class="btn btn--primary btn--sm mt-2" data-stats-retry>Try again</button></div>`;
       target.querySelector("[data-stats-retry]")?.addEventListener("click", loadStats);
     }
   }
-}
-
-// Flat bar + SVG donut chart built ONLY from the stats payload already
-// fetched by loadStats (adminVM.stats): students / employers / admins,
-// verified users, active jobs, applications. Zero-safe: bars sit at 0
-// on their track and the donut falls back to an empty ring.
-function adminChartHTML(s) {
-  const num = (v) => Math.max(0, Number(v) || 0);
-  const bars = [
-    ["Students", num(s.students), "sh-fill--teal"],
-    ["Employers", num(s.employers), "sh-fill--primary"],
-    ["Verified users", num(s.verified_users), "sh-fill--teal"],
-    ["Active jobs", num(s.active_jobs), "sh-fill--primary"],
-    ["Applications", num(s.total_applications), "sh-fill--amber"],
-  ];
-  const max = Math.max(1, ...bars.map(([, v]) => v));
-  const slices = [
-    ["Students", num(s.students), "sh-slice--teal"],
-    ["Employers", num(s.employers), "sh-slice--primary"],
-    ["Admins", num(s.admins), "sh-slice--amber"],
-  ];
-  const total = num(s.total_users) || slices.reduce((a, [, v]) => a + v, 0);
-  // Flat SVG donut: one stroked arc per role (dasharray on r=42 ring).
-  const CIRC = 2 * Math.PI * 42;
-  let acc = 0;
-  const arcs = total > 0 ? slices.filter(([, v]) => v > 0).map(([, v, cls]) => {
-    const frac = v / total;
-    const arc = `<circle class="sh-donut-arc ${cls}" cx="60" cy="60" r="42" fill="none" stroke-width="16"
-      stroke-dasharray="${(frac * CIRC).toFixed(2)} ${CIRC.toFixed(2)}"
-      stroke-dashoffset="${(-acc * CIRC).toFixed(2)}" transform="rotate(-90 60 60)"/>`;
-    acc += frac;
-    return arc;
-  }).join("") : "";
-  return `<div class="sh-chart">
-    <div class="sh-chart-main">
-      <h2 class="sh-chart-title">${icons.star} Platform at a glance</h2>
-      <p class="sh-chart-sub">Live counts from the admin stats — bars scale to the largest value.</p>
-      <div class="sh-bars" role="img" aria-label="${escape(bars.map(([l, v]) => `${l}: ${v}`).join(", "))}">
-        ${bars.map(([label, value, cls]) => `<div class="sh-bar">
-          <span class="sh-bar-label">${escape(label)}</span>
-          <span class="sh-bar-track"><span class="sh-bar-fill ${cls}" style="width:${((value / max) * 100).toFixed(1)}%"></span></span>
-          <span class="sh-bar-value">${escape(value)}</span></div>`).join("")}
-      </div>
-    </div>
-    <div class="sh-donut-wrap">
-      <div class="sh-donut" role="img"
-        aria-label="Users by role: ${escape(slices.map(([l, v]) => `${l} ${v}`).join(", "))}">
-        <svg viewBox="0 0 120 120" aria-hidden="true" focusable="false">
-          <circle class="sh-donut-track" cx="60" cy="60" r="42" fill="none" stroke-width="16"/>${arcs}
-        </svg>
-        <div class="sh-donut-center"><b>${escape(total)}</b><span>Total users</span></div>
-      </div>
-      <div class="sh-legend">
-        ${slices.map(([label, value, cls]) => `<div class="sh-legend-row">
-          <span class="sh-legend-dot ${cls}"></span>${escape(label)}<b>${escape(value)}</b></div>`).join("")}
-      </div>
-    </div>
-  </div>`;
 }
 
 function loadTab() {
@@ -280,18 +197,18 @@ function loadAccount() {
   adminSeq++;
   const u = session.user || {};
   const el = content(`
-    <div class="sh-card sh-panel sh-form-panel">
-      <div class="sh-card-title">Account settings</div>
+    <div class="card" style="max-width:560px">
+      <div class="card__title">Account settings</div>
       <p class="text-muted text-sm">Signed in as <b>${escape(u.full_name || "")}</b>
         (${escape(u.email || "")}) · admin</p>
       ${changePasswordHTML()}
       ${emailChangeHTML()}
       ${securitySectionHTML()}
     </div>
-    <div class="sh-card sh-panel sh-form-panel">
-      <div class="sh-card-title">Create another admin</div>
+    <div class="card mt-4" style="max-width:560px">
+      <div class="card__title">Create another admin</div>
       <p class="text-muted text-sm">Set their email and password here — they can log in immediately. Share the password with them securely; it is never emailed.</p>
-      <form data-create-admin-form class="sh-form-stack">
+      <form data-create-admin-form>
         <div class="field"><label>Full name</label>
           <input class="input" name="full_name" required maxlength="120" /></div>
         <div class="field"><label>Email</label>
@@ -350,11 +267,11 @@ function loadAccount() {
 function loadBroadcast() {
   adminSeq++;
   const el = content(`
-    <div class="sh-card sh-panel sh-form-panel sh-form-panel--wide">
-      <div class="sh-card-title">Broadcast announcement</div>
+    <div class="card" style="max-width:640px">
+      <div class="card__title">Broadcast announcement</div>
       <p class="text-muted text-sm">Sent as an in-app notification and, to users who
         keep announcements on, by email (job alerts / announcements).</p>
-      <form data-broadcast-form class="sh-form-stack">
+      <form data-broadcast-form>
         <div class="field"><label>Send to</label>
           <select class="select" name="target">
             <option value="all">Everyone (students, employers and admins)</option>
@@ -367,7 +284,7 @@ function loadBroadcast() {
           <textarea class="textarea" name="message" required maxlength="2000" rows="5"
             placeholder="Write the announcement…"></textarea>
           <div class="text-xs text-muted mt-1"><span data-broadcast-count>0</span> / 2000 characters</div></div>
-        <button class="btn btn--primary btn--sm" type="submit" data-broadcast-submit>Send broadcast</button>
+        <button class="btn btn--primary" type="submit" data-broadcast-submit>Send broadcast</button>
       </form>
     </div>`);
   if (!el) return;
@@ -427,19 +344,17 @@ let verificationSearch = "";
 let vState = { offset: 0, hasMore: false, total: null, loadingMore: false, shown: 0 };
 async function loadVerifications() {
   adminSeq++;
-  if (!content(`<div class="sh-toolbar">
-      <div class="sh-filter-group">
-      ${[["pending", "Pending"], ["approved", "Approved"], ["rejected", "Rejected"], ["all", "All"]].map(([s, label]) =>
-        `<button class="sh-filter-btn${verificationFilter === s ? " is-active" : ""}" data-vfilter="${s}">${label}</button>`).join("")}
-      </div>
-      <input class="input sh-search" data-verification-search aria-label="Search verification requests" placeholder="Search name, organisation, email…"
-        value="${escape(verificationSearch)}" />
+  if (!content(`<div class="flex gap-2 mb-4" style="flex-wrap:wrap;align-items:center">
+      ${["pending", "approved", "rejected", "all"].map(s =>
+        `<button class="btn btn--sm ${verificationFilter === s ? "btn--primary" : "btn--ghost"}" data-vfilter="${s}">${s}</button>`).join("")}
+      <input class="input" data-verification-search placeholder="Search name, organisation, email…"
+        style="max-width:300px" value="${escape(verificationSearch)}" />
     </div><div id="v-list"><p class="text-muted">Loading requests…</p></div>`)) return;
   document.querySelectorAll("[data-vfilter]").forEach(b =>
     b.addEventListener("click", () => {
       verificationFilter = b.dataset.vfilter;
       document.querySelectorAll("[data-vfilter]").forEach(x =>
-        x.className = `sh-filter-btn${x.dataset.vfilter === verificationFilter ? " is-active" : ""}`);
+        x.className = `btn btn--sm ${x.dataset.vfilter === verificationFilter ? "btn--primary" : "btn--ghost"}`);
       renderVerifications(verificationFilter);
     }));
   const search = document.querySelector("[data-verification-search]");
@@ -453,18 +368,15 @@ async function loadVerifications() {
 
 function verificationCardHTML(r) {
   return `
-    <div class="sh-card sh-panel sh-admin-verify sh-verify--${escape(r.status)}" data-verification-card="${escape(r.id)}">
-      <div class="sh-card-head">
-        <div class="sh-verify-head">
-          <span class="sh-avatar-disc ${shTone(r.organization || r.user_name || r.id)}" aria-hidden="true">${escape(shInitials(r.organization || r.user_name))}</span>
-          <div>
-          <div class="sh-card-title">${escape(r.organization || "—")} ${verificationBadge(r.status === "approved" ? "verified" : r.status, r.role)}</div>
-          <div class="text-muted text-sm">${escape(r.user_name || "")} · ${escape(r.role)} · ${escape(r.user_email || "")}${r.user_phone ? ` · ${escape(r.user_phone)}` : ""}${r.user_city ? ` · ${escape(r.user_city)}` : ""}</div>
-          </div>
+    <div class="card mb-4" data-verification-card="${escape(r.id)}">
+      <div class="card__head">
+        <div>
+          <div class="card__title">${escape(r.organization || "—")} ${verificationBadge(r.status === "approved" ? "verified" : r.status, r.role)}</div>
+          <div class="text-muted text-sm">${escape(r.user_name || "")} · ${escape(r.role)} · ${escape(r.user_email || "")}${r.user_phone ? ` · ${escape(r.user_phone)}` : ""}${r.user_city ? ` · 📍 ${escape(r.user_city)}` : ""}</div>
         </div>
-        <span class="badge badge--slate sh-chip">${escape(r.status)}</span>
+        <span class="badge badge--slate">${escape(r.status)}</span>
       </div>
-      <div class="text-sm sh-detail-list sh-detail-list--cols">
+      <div class="text-sm">
         ${r.business_type ? `<div><b>Business type:</b> ${escape(r.business_type)}</div>` : ""}
         ${r.address ? `<div><b>Address:</b> ${escape(r.address)}</div>` : ""}
         <div><b>Registration number:</b> ${r.registration_number ? escape(r.registration_number) : "<span class='text-muted'>not provided (optional)</span>"}</div>
@@ -473,19 +385,19 @@ function verificationCardHTML(r) {
         ${r.rejection_reason ? `<div class="text-danger"><b>Rejection reason:</b> ${escape(r.rejection_reason)}</div>` : ""}
         <div class="text-muted text-xs mt-2">Submitted ${escape(formatDateTime(r.created_at))}</div>
       </div>
-      <div class="sh-gallery" data-gallery="${escape(r.id)}">
+      <div class="flex gap-2 mt-4" style="flex-wrap:wrap" data-gallery="${escape(r.id)}">
         ${(r.files || []).map(f => `
-          <figure class="sh-gallery-item">
+          <figure style="margin:0;text-align:center">
             ${(f.content_type || "").startsWith("image/")
-              ? `<img class="sh-gallery-img" data-private-file="${escape(f.id)}" alt="${escape(f.kind)}" />`
-              : `<button class="btn btn--ghost btn--sm" data-open-file="${escape(f.id)}">${icons.doc} Open document</button>`}
-            <figcaption class="sh-gallery-cap">${f.kind === "business_photo" ? "Business photo" : "Document"} · ${formatBytes(f.size_bytes)}${f.original_size_bytes > f.size_bytes ? ` (was ${formatBytes(f.original_size_bytes)})` : ""}</figcaption>
+              ? `<img data-private-file="${escape(f.id)}" alt="${escape(f.kind)}" style="width:150px;height:110px;object-fit:cover;border-radius:10px;border:1px solid var(--c-border);cursor:pointer" />`
+              : `<button class="btn btn--soft btn--sm" data-open-file="${escape(f.id)}">📄 Open document</button>`}
+            <figcaption class="text-xs text-muted">${f.kind === "business_photo" ? "Business photo" : "Document"} · ${formatBytes(f.size_bytes)}${f.original_size_bytes > f.size_bytes ? ` (was ${formatBytes(f.original_size_bytes)})` : ""}</figcaption>
           </figure>`).join("")}
       </div>
       ${r.status === "pending" ? `
-      <div class="sh-actions">
-        <button class="btn btn--primary btn--sm sh-btn-approve" data-approve="${escape(r.id)}">${icons.check} Approve</button>
-        <button class="btn btn--ghost btn--sm sh-btn-danger" data-reject="${escape(r.id)}">${icons.x} Reject</button>
+      <div class="flex gap-2 mt-4">
+        <button class="btn btn--primary btn--sm" data-approve="${escape(r.id)}">✓ Approve</button>
+        <button class="btn btn--danger btn--sm" data-reject="${escape(r.id)}">✕ Reject</button>
       </div>` : ""}
     </div>`;
 }
@@ -548,7 +460,7 @@ async function renderVerifications(status, append = false) {
     vState.total = page.total ?? vState.total;
     vState.shown += rows.length;
     if (!append && !rows.length) {
-      list.innerHTML = `<div class="empty sh-empty"><p>${verificationSearch.trim()
+      list.innerHTML = `<div class="empty"><p>${verificationSearch.trim()
         ? "No verification requests match your search."
         : `No ${status} verification requests.`}</p></div>`;
       return;
@@ -575,9 +487,9 @@ async function renderVerifications(status, append = false) {
 let usersState = { offset: 0, hasMore: false, total: null, loadingMore: false, shown: 0 };
 async function loadUsers() {
   adminSeq++;
-  if (!content(`<div class="sh-toolbar">
-      <input class="input sh-search" id="user-q" aria-label="Search users" placeholder="Search name, email, company…" value="${escape(userSearch.q)}" />
-      <select class="select sh-select" id="user-role">
+  if (!content(`<div class="flex gap-2 mb-4" style="flex-wrap:wrap">
+      <input class="input" id="user-q" placeholder="Search name, email, company…" style="max-width:320px" value="${escape(userSearch.q)}" />
+      <select class="select" id="user-role" style="max-width:180px">
         <option value="" ${userSearch.role === "" ? "selected" : ""}>All roles</option>
         ${["student", "employer", "admin"].map(r => `<option ${userSearch.role === r ? "selected" : ""}>${r}</option>`).join("")}
       </select>
@@ -601,7 +513,7 @@ const canDemote = (u) => !!session.user?.is_primary_admin
   && u?.role === "admin" && !u.is_primary_admin
   && Number(u.id) !== Number(session.user?.id);
 const lockedLabel = (u) => u.is_locked
-  ? `Locked${u.locked_until ? ` until ${formatDateTime(u.locked_until)}` : ""}` : "";
+  ? `LOCKED${u.locked_until ? ` until ${formatDateTime(u.locked_until)}` : ""}` : "";
 async function demoteAdminUser(btn, target, { closeModal = null, refresh = null } = {}) {
   if (btn.disabled) return;
   const who = target.full_name || target.email || "this admin";
@@ -627,19 +539,19 @@ They will lose all admin access, become a student account, and all of their curr
 function userRowHTML(u) {
   const isSelf = Number(u.id) === Number(session.user?.id);
   return `<tr data-user-row="${escape(u.id)}">
-    <td><div class="sh-identity">
-      <span class="sh-identity-avatar">${avatarHtml({ id: u.id, has_avatar: !!u.has_avatar, name: u.full_name || "", company: u.company_name || "" })}</span>
-      <span><b>${escape(u.full_name)}</b><div class="text-xs text-muted">${escape(u.email)}${u.company_name ? ` · ${escape(u.company_name)}` : ""}${u.is_suspended ? ` · <span class="sh-flag">Suspended</span>` : ""}${u.is_deactivated ? ` · <span class="sh-flag">Deactivated</span>` : ""}${u.is_locked ? ` · <span class="sh-flag">${escape(lockedLabel(u))}</span>` : ""}${u.is_primary_admin ? ` · <span class="badge badge--brand sh-chip">Primary admin</span>` : ""}</div>${u.is_suspended && u.suspension_reason ? `<div class="text-xs text-danger sh-prewrap">Reason: ${escape(u.suspension_reason)}</div>` : ""}</span></div></td>
-    <td><span class="sh-role sh-role--${escape(u.role)}">${escape(u.role)}</span></td>
+    <td><div class="flex gap-2" style="align-items:center">
+      <span style="display:inline-flex;line-height:0;flex:none">${avatarHtml({ id: u.id, has_avatar: !!u.has_avatar, name: u.full_name || "", company: u.company_name || "" })}</span>
+      <span><b>${escape(u.full_name)}</b><div class="text-xs text-muted">${escape(u.email)}${u.company_name ? ` · ${escape(u.company_name)}` : ""}${u.is_suspended ? ` · <span class="text-danger">SUSPENDED</span>` : ""}${u.is_deactivated ? ` · <span class="text-danger">DEACTIVATED</span>` : ""}${u.is_locked ? ` · <span class="text-danger">${escape(lockedLabel(u))}</span>` : ""}${u.is_primary_admin ? ` · <span class="badge badge--brand">Primary admin</span>` : ""}</div>${u.is_suspended && u.suspension_reason ? `<div class="text-xs text-danger" style="white-space:pre-wrap;word-break:break-word">Reason: ${escape(u.suspension_reason)}</div>` : ""}</span></div></td>
+    <td>${escape(u.role)}</td>
     <td>${verificationBadge(u.verification_status, u.role === "student" ? "student" : "employer")}</td>
-    <td><span class="sh-count">${escape(u.jobs_count)} / ${escape(u.applications_count)}</span></td>
-    <td><div class="sh-actions sh-actions--cell">
-      <button class="btn btn--ghost btn--sm" data-user-view="${escape(u.id)}">${icons.eye} View profile</button>
+    <td>${escape(u.jobs_count)} / ${escape(u.applications_count)}</td>
+    <td><div class="flex gap-2" style="flex-wrap:wrap">
+      <button class="btn btn--soft btn--sm" data-user-view="${escape(u.id)}">👁 View profile</button>
       ${u.role !== "admin" ? `
         <button class="btn btn--ghost btn--sm" data-suspend="${escape(u.id)}" data-state="${u.is_suspended}">${u.is_suspended ? "Reactivate" : "Suspend"}</button>
-        <button class="btn btn--ghost btn--sm" data-verify-toggle="${escape(u.id)}" data-state="${u.verification_status}">${u.verification_status === "verified" ? "Unverify" : "Verify"}</button>
-        <button class="btn btn--ghost btn--sm sh-btn-danger" data-user-delete="${escape(u.id)}" data-name="${escape(u.full_name)}" data-email="${escape(u.email)}">Delete user</button>` : ""}
-      ${canDemote(u) ? `<button class="btn btn--ghost btn--sm sh-btn-danger" data-user-demote="${escape(u.id)}" data-name="${escape(u.full_name)}" data-email="${escape(u.email)}">Demote to student</button>` : ""}
+        <button class="btn btn--soft btn--sm" data-verify-toggle="${escape(u.id)}" data-state="${u.verification_status}">${u.verification_status === "verified" ? "Unverify" : "Verify"}</button>
+        <button class="btn btn--danger btn--sm" data-user-delete="${escape(u.id)}" data-name="${escape(u.full_name)}" data-email="${escape(u.email)}">🗑 Delete user</button>` : ""}
+      ${canDemote(u) ? `<button class="btn btn--danger btn--sm" data-user-demote="${escape(u.id)}" data-name="${escape(u.full_name)}" data-email="${escape(u.email)}">Demote to student</button>` : ""}
       ${!isSelf ? `
         <button class="btn btn--ghost btn--sm" data-user-reset="${escape(u.id)}">Send password reset</button>
         <button class="btn btn--ghost btn--sm" data-user-resend-verify="${escape(u.id)}">Resend verification</button>
@@ -716,7 +628,7 @@ function bindUserRows(list, q, role) {
   bind("[data-user-delete]", async (btn) => {
     if (btn.disabled) return;
     const who = `${btn.dataset.name || "this user"} (${btn.dataset.email || ""})`;
-    if (!confirm(`Permanently delete the account of ${who}?\n\nTheir jobs, applications, messages, saved jobs and verification records will all be deleted. This cannot be undone.\n\n(Use Suspend instead if this might be temporary.)`)) return;
+    if (!confirm(`Permanently DELETE the account of ${who}?\n\nTheir jobs, applications, messages, saved jobs and verification records will all be deleted. This cannot be undone.\n\n(Use Suspend instead if this might be temporary.)`)) return;
     let input = prompt("Reason for deletion (optional, max 500 characters).\nIt is recorded in the audit log and emailed to the user.\nLeave empty for no reason:");
     if (input === null) return;
     let reason = input.trim();
@@ -757,7 +669,7 @@ async function renderUsers(q, role, append = false) {
     usersState.total = page.total ?? usersState.total;
     usersState.shown += rows.length;
     if (!append && !rows.length) {
-      list.innerHTML = `<div class="empty sh-empty"><p>No users found.</p></div>`;
+      list.innerHTML = `<div class="empty"><p>No users found.</p></div>`;
       return;
     }
     if (append) {
@@ -765,8 +677,8 @@ async function renderUsers(q, role, append = false) {
       list.querySelector("[data-showing]")?.remove();
       list.querySelector("tbody")?.insertAdjacentHTML("beforeend", rows.map(userRowHTML).join(""));
     } else {
-      list.innerHTML = `<div class="sh-table-wrap"><table class="sh-table">
-        <thead><tr><th>User</th><th>Role</th><th>Verification</th><th>Jobs / applications</th><th>Actions</th></tr></thead>
+      list.innerHTML = `<div class="table-wrap"><table>
+        <thead><tr><th>User</th><th>Role</th><th>Verification</th><th>Jobs / Apps</th><th>Actions</th></tr></thead>
         <tbody>${rows.map(userRowHTML).join("")}</tbody></table></div>`;
     }
     list.insertAdjacentHTML("beforeend",
@@ -786,10 +698,10 @@ async function openAdminUserModal(userId) {
   const root = document.getElementById("modal-root");
   if (!root) return;
   root.innerHTML = `
-    <div class="modal-backdrop sh-backdrop" data-close>
-      <div class="modal sh-modal sh-admin-modal" data-modal role="dialog" aria-modal="true">
-        <div class="modal__head sh-modal-head"><h3 class="sh-modal-title">User profile</h3>
-          <button class="btn btn--icon btn--ghost" data-close aria-label="Close">${icons.x}</button></div>
+    <div class="modal-backdrop" data-close>
+      <div class="modal" data-modal style="width:min(100%,720px);max-height:90vh;overflow:auto;text-align:left">
+        <div class="modal__head"><h3 style="margin:0">User profile</h3>
+          <button class="btn btn--icon btn--ghost" data-close>✕</button></div>
         <p class="text-muted">Loading profile…</p>
       </div>
     </div>`;
@@ -810,28 +722,28 @@ async function openAdminUserModal(userId) {
   const lv = u.latest_verification;
   const isSelf = Number(u.id) === Number(session.user?.id);
   root.innerHTML = `
-    <div class="modal-backdrop sh-backdrop" data-close>
-      <div class="modal sh-modal sh-admin-modal" data-modal role="dialog" aria-modal="true">
-        <div class="modal__head sh-modal-head">
-          <div class="sh-identity">
-            <span class="sh-identity-avatar">${avatarHtml({ id: u.id, has_avatar: !!u.has_avatar, name: u.full_name || "", company: u.company_name || "" })}</span>
+    <div class="modal-backdrop" data-close>
+      <div class="modal" data-modal style="width:min(100%,720px);max-height:90vh;overflow:auto;text-align:left">
+        <div class="modal__head">
+          <div class="flex gap-2" style="align-items:center">
+            <span style="display:inline-flex;line-height:0;flex:none">${avatarHtml({ id: u.id, has_avatar: !!u.has_avatar, name: u.full_name || "", company: u.company_name || "" })}</span>
             <div>
-            <h3 class="sh-modal-title">${escape(u.full_name)}</h3>
-            <div class="sh-badge-row">
-              <span class="badge badge--slate sh-chip">${escape(u.role)}</span>
+            <h3 style="margin:0">${escape(u.full_name)}</h3>
+            <div class="mt-2 flex gap-2" style="flex-wrap:wrap">
+              <span class="badge badge--slate">${escape(u.role)}</span>
               ${verificationBadge(u.verification_status, u.role === "student" ? "student" : "employer")}
-              <span class="badge sh-chip ${u.email_verified ? "badge--mint" : "badge--amber"}">${u.email_verified ? "Email verified" : "Email not verified"}</span>
-              ${u.is_suspended ? `<span class="badge badge--rose sh-chip">Suspended</span>` : ""}
-              ${u.is_deactivated ? `<span class="badge badge--rose sh-chip">Deactivated</span>` : ""}
-              ${u.is_locked ? `<span class="badge badge--rose sh-chip">${escape(lockedLabel(u))}</span>` : ""}
-              ${u.is_primary_admin ? `<span class="badge badge--brand sh-chip">Primary admin</span>` : ""}
+              <span class="badge ${u.email_verified ? "badge--mint" : "badge--amber"}">${u.email_verified ? "Email verified" : "Email not verified"}</span>
+              ${u.is_suspended ? `<span class="badge badge--rose">SUSPENDED</span>` : ""}
+              ${u.is_deactivated ? `<span class="badge badge--rose">DEACTIVATED</span>` : ""}
+              ${u.is_locked ? `<span class="badge badge--rose">${escape(lockedLabel(u))}</span>` : ""}
+              ${u.is_primary_admin ? `<span class="badge badge--brand">Primary admin</span>` : ""}
             </div>
             </div>
           </div>
-          <button class="btn btn--icon btn--ghost" data-close aria-label="Close">${icons.x}</button>
+          <button class="btn btn--icon btn--ghost" data-close>✕</button>
         </div>
-        <div class="text-sm sh-detail-list">
-          ${u.is_suspended ? `<div class="text-danger sh-prewrap"><b>Suspension reason:</b> ${u.suspension_reason ? escape(u.suspension_reason) : "—"}${u.suspended_at ? `\n<b>Suspended at:</b> ${escape(formatDateTime(u.suspended_at))}` : ""}</div>` : ""}
+        <div class="text-sm" style="display:grid;gap:.4rem">
+          ${u.is_suspended ? `<div class="text-danger" style="white-space:pre-wrap;word-break:break-word"><b>Suspension reason:</b> ${u.suspension_reason ? escape(u.suspension_reason) : "—"}${u.suspended_at ? `\n<b>Suspended at:</b> ${escape(formatDateTime(u.suspended_at))}` : ""}</div>` : ""}
           ${row("Email", u.email)}
           ${row("Phone", u.phone)}
           ${row("City", u.city)}
@@ -839,7 +751,7 @@ async function openAdminUserModal(userId) {
           ${row("Education", u.education)}
           ${row("Experience", u.experience)}
           ${row("Skills", (Array.isArray(u.skills) ? u.skills : []).join(", "))}
-          <div><b>Bio:</b> ${u.bio ? `<span class="sh-prewrap">${escape(u.bio)}</span>` : "—"}</div>
+          <div><b>Bio:</b> ${u.bio ? `<span style="white-space:pre-wrap">${escape(u.bio)}</span>` : "—"}</div>
           ${u.role === "student" ? `<div><b>Applications:</b> ${escape(u.applications_count ?? 0)}</div>` : ""}
           ${u.role === "employer" ? `<div><b>Jobs:</b> ${escape(u.jobs_count ?? 0)} total · ${escape(u.jobs_approved ?? 0)} published · ${escape(u.jobs_pending ?? 0)} pending · ${escape(u.jobs_rejected ?? 0)} rejected</div>` : ""}
           ${lv ? `<div><b>Latest verification:</b> ${escape(lv.status)}${lv.organization ? ` · ${escape(lv.organization)}` : ""}${lv.document_type ? ` · ${escape(lv.document_type)}` : ""}${lv.submitted_at ? ` · submitted ${escape(formatDateTime(lv.submitted_at))}` : ""}</div>`
@@ -847,11 +759,11 @@ async function openAdminUserModal(userId) {
           <div><b>Joined:</b> ${escape(formatDateTime(u.created_at))}</div>
           <div><b>Resume:</b> ${u.has_resume ? "Uploaded" : "—"}</div>
         </div>
-        <div class="sh-actions">
+        <div class="flex gap-2 mt-4" style="flex-wrap:wrap">
           ${u.has_resume ? `
-            <button class="btn btn--ghost btn--sm" data-profile-open-resume>${icons.doc} Open resume</button>
-            <button class="btn btn--ghost btn--sm" data-profile-download-resume>Download CV</button>` : ""}
-          ${canDemote(u) ? `<button class="btn btn--ghost btn--sm sh-btn-danger" data-profile-demote>Demote to student</button>` : ""}
+            <button class="btn btn--primary btn--sm" data-profile-open-resume>📄 Open Resume</button>
+            <button class="btn btn--ghost btn--sm" data-profile-download-resume>⬇ Download CV</button>` : ""}
+          ${canDemote(u) ? `<button class="btn btn--danger btn--sm" data-profile-demote>Demote to student</button>` : ""}
           ${!isSelf ? `
             <button class="btn btn--ghost btn--sm" data-profile-reset>Send password reset</button>
             <button class="btn btn--ghost btn--sm" data-profile-resend-verify>Resend verification</button>
@@ -946,12 +858,10 @@ const currentJobQuery = () =>
   document.getElementById("job-q")?.value.trim() ?? jobSearchQuery;
 async function loadJobs() {
   adminSeq++;
-  if (!content(`<div class="sh-toolbar">
-      <div class="sh-filter-group">
-      ${[["pending", "Pending approval"], ["approved", "Published"], ["rejected", "Rejected"], ["", "All jobs"]]
-        .map(([v, label]) => `<button class="sh-filter-btn${jobStatusFilter === v ? " is-active" : ""}" data-job-filter="${v}">${label}</button>`).join("")}
-      </div>
-      <input class="input sh-search" id="job-q" aria-label="Search jobs" placeholder="Search job title…" value="${escape(jobSearchQuery)}" />
+  if (!content(`<div class="flex gap-2 mb-4" style="flex-wrap:wrap;align-items:center">
+      ${[["pending", "⏳ Pending approval"], ["approved", "Published"], ["rejected", "Rejected"], ["", "All jobs"]]
+        .map(([v, label]) => `<button class="btn btn--sm ${jobStatusFilter === v ? "btn--primary" : "btn--ghost"}" data-job-filter="${v}">${label}</button>`).join("")}
+      <input class="input" id="job-q" placeholder="Search job title…" style="max-width:260px" value="${escape(jobSearchQuery)}" />
       <button class="btn btn--primary btn--sm" id="job-search">Search</button>
     </div><div id="job-list"><p class="text-muted">Loading jobs…</p></div>`)) return;
   document.querySelectorAll("[data-job-filter]").forEach(b =>
@@ -967,24 +877,24 @@ async function loadJobs() {
 }
 
 function moderationBadge(j) {
-  if (j.moderation_status === "pending") return `<span class="badge badge--amber sh-chip">Pending approval</span>`;
-  if (j.moderation_status === "rejected") return `<span class="badge badge--rose sh-chip">Rejected</span>`;
-  return `<span class="badge sh-chip ${j.is_active ? "badge--mint" : "badge--slate"}">${j.is_active ? "Published" : "Closed"}</span>`;
+  if (j.moderation_status === "pending") return `<span class="badge badge--amber">⏳ Pending approval</span>`;
+  if (j.moderation_status === "rejected") return `<span class="badge badge--rose">❌ Rejected</span>`;
+  return `<span class="badge ${j.is_active ? "badge--mint" : "badge--slate"}">${j.is_active ? "Published" : "Closed"}</span>`;
 }
 
 function adminJobRowHTML(j) {
   return `<tr>
-    <td><div class="sh-job-cell"><span class="sh-job-disc ${shTone(j.category || j.title)}" aria-hidden="true">${icons.briefcase}</span><div><b>${escape(j.title)}</b>
-      <div class="text-xs text-muted">${escape(j.city)}${j.address ? ` · ${escape(j.address)}` : ""} · ${escape(j.pay || "Negotiable")} · ${escape(j.category)} · ${escape(j.job_type)}${j.shift ? ` · ${escape(j.shift)}` : ""}</div>
+    <td><b>${escape(j.title)}</b>
+      <div class="text-xs text-muted">📍 ${escape(j.city)}${j.address ? ` · ${escape(j.address)}` : ""} · ${escape(j.pay || "Negotiable")} · ${escape(j.category)} · ${escape(j.job_type)}${j.shift ? ` · ${escape(j.shift)}` : ""}</div>
       ${j.deadline ? `<div class="text-xs mt-1">${deadlineHtml(j)}</div>` : ""}
-      ${j.moderation_status === "rejected" && j.rejection_reason ? `<div class="text-xs text-danger">Reason: ${escape(j.rejection_reason)}</div>` : ""}</div></div></td>
+      ${j.moderation_status === "rejected" && j.rejection_reason ? `<div class="text-xs" style="color:var(--c-danger)">Reason: ${escape(j.rejection_reason)}</div>` : ""}</td>
     <td>${escape(j.company_name || j.employer_name || "—")}<div>${verificationBadge(j.employer_verification_status)}</div></td>
-    <td>${escape(j.applicant_count ?? j.applications_count ?? 0)}${(j.views_count ?? j.view_count ?? j.views ?? 0) != null ? `<div class="text-xs text-muted">${escape(j.views_count ?? j.view_count ?? j.views ?? 0)} views</div>` : ""}</td>
+    <td>${escape(j.applicant_count ?? j.applications_count ?? 0)}${(j.views_count ?? j.view_count ?? j.views ?? 0) != null ? `<div class="text-xs text-muted">👁 ${escape(j.views_count ?? j.view_count ?? j.views ?? 0)} views</div>` : ""}</td>
     <td>${moderationBadge(j)}</td>
-    <td><div class="sh-actions sh-actions--cell">
-      <button class="btn btn--ghost btn--sm" data-job-view="${escape(j.id)}">${icons.eye} View job</button>
-      ${j.moderation_status !== "approved" ? `<button class="btn btn--primary btn--sm sh-btn-approve" data-job-approve="${escape(j.id)}">${icons.check} Approve</button>` : ""}
-      ${j.moderation_status !== "rejected" ? `<button class="btn btn--ghost btn--sm sh-btn-danger" data-job-reject="${escape(j.id)}">${icons.x} Reject</button>` : ""}
+    <td><div class="flex gap-2" style="flex-wrap:wrap">
+      <button class="btn btn--soft btn--sm" data-job-view="${escape(j.id)}">👁 View job</button>
+      ${j.moderation_status !== "approved" ? `<button class="btn btn--primary btn--sm" data-job-approve="${escape(j.id)}">✓ Approve</button>` : ""}
+      ${j.moderation_status !== "rejected" ? `<button class="btn btn--danger btn--sm" data-job-reject="${escape(j.id)}">Reject</button>` : ""}
     </div></td></tr>`;
 }
 
@@ -1017,7 +927,7 @@ async function renderJobs(q, append = false) {
     jobsState.total = page.total ?? jobsState.total;
     jobsState.shown += rows.length;
     if (!append && !rows.length) {
-      list.innerHTML = `<div class="empty sh-empty"><p>${jobStatusFilter === "pending" ? "No jobs waiting for approval." : "No jobs found."}</p></div>`;
+      list.innerHTML = `<div class="empty"><p>${jobStatusFilter === "pending" ? "No jobs waiting for approval. 🎉" : "No jobs found."}</p></div>`;
       return;
     }
     if (append) {
@@ -1025,7 +935,7 @@ async function renderJobs(q, append = false) {
       list.querySelector("[data-showing]")?.remove();
       list.querySelector("tbody")?.insertAdjacentHTML("beforeend", rows.map(adminJobRowHTML).join(""));
     } else {
-      list.innerHTML = `<div class="sh-table-wrap"><table class="sh-table">
+      list.innerHTML = `<div class="table-wrap"><table>
         <thead><tr><th>Job</th><th>Employer</th><th>Applicants</th><th>Status</th><th>Actions</th></tr></thead>
         <tbody>${rows.map(adminJobRowHTML).join("")}</tbody></table></div>`;
     }
@@ -1085,16 +995,16 @@ function openAdminJobModal(j) {
   const row = (label, value) => value ? `<div><b>${escape(label)}:</b> ${escape(value)}</div>` : "";
   const expired = isJobExpired(j);
   root.innerHTML = `
-    <div class="modal-backdrop sh-backdrop" data-close>
-      <div class="modal sh-modal sh-admin-modal" data-modal role="dialog" aria-modal="true">
-        <div class="modal__head sh-modal-head">
+    <div class="modal-backdrop" data-close>
+      <div class="modal" data-modal style="width:min(100%,720px);max-height:90vh;overflow:auto;text-align:left">
+        <div class="modal__head">
           <div>
-            <h3 class="sh-modal-title">${escape(j.title)}</h3>
-            <div class="mt-2">${moderationBadge(j)} ${verificationBadge(j.employer_verification_status)}${expired ? ` <span class="badge badge--rose sh-chip">Expired</span>` : ""}</div>
+            <h3 style="margin:0">${escape(j.title)}</h3>
+            <div class="mt-2">${moderationBadge(j)} ${verificationBadge(j.employer_verification_status)}${expired ? ` <span class="badge badge--rose">Expired</span>` : ""}</div>
           </div>
-          <button class="btn btn--icon btn--ghost" data-close aria-label="Close">${icons.x}</button>
+          <button class="btn btn--icon btn--ghost" data-close>✕</button>
         </div>
-        <div class="text-sm sh-detail-list">
+        <div class="text-sm" style="display:grid;gap:.4rem">
           ${row("Company", j.company_name)}
           ${row("Employer", j.employer_name)}
           ${row("Employer email", j.employer_email)}
@@ -1105,17 +1015,17 @@ function openAdminJobModal(j) {
           ${row("City", j.city)}
           ${row("Address", j.address)}
           ${row("Skills", (Array.isArray(j.required_skills) ? j.required_skills : []).join(", "))}
-          ${j.deadline ? `<div><b>Application deadline:</b> ${escape(String(j.deadline).slice(0, 10))}${expired ? ` <span class="badge badge--rose sh-chip">Expired</span>` : ""} <span class="text-muted">(today PKT: ${escape(todayPKT())})</span></div>` : `<div><b>Application deadline:</b> —</div>`}
+          ${j.deadline ? `<div><b>Application deadline:</b> ${escape(String(j.deadline).slice(0, 10))}${expired ? ` <span class="badge badge--rose">Expired</span>` : ""} <span class="text-muted">(today PKT: ${escape(todayPKT())})</span></div>` : `<div><b>Application deadline:</b> —</div>`}
           <div><b>State:</b> ${j.is_active ? "Open" : "Closed by employer"} · <b>Moderation:</b> ${escape(j.moderation_status || "approved")}</div>
           <div><b>Applicants:</b> ${escape(j.applicant_count ?? j.applications_count ?? 0)}${(j.views_count ?? j.view_count ?? j.views ?? 0) != null ? ` · <b>Views:</b> ${escape(j.views_count ?? j.view_count ?? j.views ?? 0)}` : ""}</div>
           <div><b>Posted:</b> ${escape(formatDateTime(j.created_at))}</div>
           ${j.moderation_status === "rejected" && j.rejection_reason ? `<div class="text-danger"><b>Rejection reason:</b> ${escape(j.rejection_reason)}</div>` : ""}
         </div>
-        <h4 class="sh-modal-subhead">Description</h4>
-        <p class="text-sm sh-modal-desc">${escape(j.description || "—")}</p>
-        <div class="sh-actions">
-          ${j.moderation_status !== "approved" ? `<button class="btn btn--primary btn--sm sh-btn-approve" data-modal-approve>${icons.check} Approve</button>` : ""}
-          ${j.moderation_status !== "rejected" ? `<button class="btn btn--ghost btn--sm sh-btn-danger" data-modal-reject>${icons.x} Reject</button>` : ""}
+        <h4 class="mt-4">Description</h4>
+        <p class="text-sm" style="white-space:pre-wrap">${escape(j.description || "—")}</p>
+        <div class="flex gap-2 mt-4" style="flex-wrap:wrap">
+          ${j.moderation_status !== "approved" ? `<button class="btn btn--primary btn--sm" data-modal-approve>✓ Approve</button>` : ""}
+          ${j.moderation_status !== "rejected" ? `<button class="btn btn--danger btn--sm" data-modal-reject>Reject</button>` : ""}
           <button class="btn btn--ghost btn--sm" data-close>Close</button>
         </div>
       </div>
@@ -1133,41 +1043,38 @@ function contactReplyBlockHTML(m) {
   if (!m.reply_text) return "";
   const when = m.replied_at ? formatDateTime(m.replied_at) : "";
   return `
-    <div class="sh-reply-block">
-      <div class="sh-reply-label">Your reply${when ? ` · ${escape(when)}` : ""}</div>
-      <p class="text-sm sh-reply-text">${escape(m.reply_text)}</p>
+    <div class="card mt-4" style="background:var(--c-bg-soft);padding:1rem;border:1px solid var(--c-border)">
+      <div class="text-xs text-muted" style="font-weight:700">↩ Your reply${when ? ` · ${escape(when)}` : ""}</div>
+      <p class="text-sm" style="white-space:pre-wrap;word-break:break-word;margin:.35rem 0 0">${escape(m.reply_text)}</p>
     </div>`;
 }
 
 function contactCardHTML(m) {
   return `
-    <div class="sh-card sh-panel sh-contact-card${m.is_read ? "" : " sh-contact-card--unread"}" data-contact-card="${escape(m.id)}" data-contact-read-state="${m.is_read ? "read" : "unread"}">
-      <div class="sh-card-head">
-        <div class="sh-verify-head">
-          <span class="sh-avatar-disc ${shTone(m.name || m.email || m.id)}" aria-hidden="true">${escape(shInitials(m.name || m.email))}</span>
-          <div>
-          <div class="sh-card-title">${escape(m.subject)} ${m.is_read ? "" : '<span class="badge badge--amber sh-chip" data-unread-badge>Unread</span>'} ${m.email_mismatch ? '<span class="badge badge--amber sh-chip">Email differs from account</span>' : ""}</div>
+    <div class="card mb-4" data-contact-card="${escape(m.id)}" data-contact-read-state="${m.is_read ? "read" : "unread"}" ${m.is_read ? "" : 'style="border-left:4px solid var(--brand-600, #0f766e)"'}>
+      <div class="card__head">
+        <div>
+          <div class="card__title">${escape(m.subject)} ${m.is_read ? "" : '<span class="badge badge--amber" data-unread-badge>Unread</span>'} ${m.email_mismatch ? '<span class="badge badge--amber">⚠ Email differs from account</span>' : ""}</div>
           <div class="text-muted text-sm">${escape(m.name)} · <a href="${escape(mailtoHref(m.email))}">${escape(m.email)}</a>${m.user_id ? ` · user #${escape(m.user_id)}` : " · guest"}</div>
-          ${m.email_mismatch ? `<div class="text-xs mt-1 sh-warning">This sender is signed in as a ShiftHub user, but the email above is not their account email. A reply goes to the address above — check it is really them before sending anything sensitive.</div>` : ""}
-          </div>
+          ${m.email_mismatch ? `<div class="text-xs mt-1" style="color:var(--c-danger)">⚠ This sender is signed in as a ShiftHub user, but the email above is not their account email. A reply goes to the address above — check it is really them before sending anything sensitive.</div>` : ""}
         </div>
         <span class="text-xs text-muted">${escape(formatDateTime(m.created_at))}</span>
       </div>
-      <p class="text-sm sh-contact-message">${escape(m.message)}</p>
+      <p class="text-sm" style="white-space:pre-wrap;margin:.4rem 0 0">${escape(m.message)}</p>
       <div data-contact-reply-block>${contactReplyBlockHTML(m)}</div>
-      <div class="sh-actions">
-        ${m.is_read ? "" : `<button class="btn btn--ghost btn--sm" data-contact-read="${escape(m.id)}">${icons.check} Mark read</button>`}
-        <button class="btn btn--ghost btn--sm" data-contact-reply-toggle="${escape(m.id)}">${m.reply_text ? "Reply again" : "Reply"}</button>
-        <button class="btn btn--ghost btn--sm sh-btn-danger" data-contact-delete="${escape(m.id)}">Delete</button>
+      <div class="flex gap-2 mt-4" style="flex-wrap:wrap">
+        ${m.is_read ? "" : `<button class="btn btn--primary btn--sm" data-contact-read="${escape(m.id)}">✓ Mark read</button>`}
+        <button class="btn btn--soft btn--sm" data-contact-reply-toggle="${escape(m.id)}">${m.reply_text ? "↩ Reply again" : "↩ Reply"}</button>
+        <button class="btn btn--ghost btn--sm" data-contact-delete="${escape(m.id)}">🗑 Delete</button>
       </div>
-      <div data-contact-reply-form="${escape(m.id)}" style="display:none" class="sh-reply-form">
+      <div data-contact-reply-form="${escape(m.id)}" style="display:none" class="mt-4">
         <div class="field">
           <label>Reply to ${escape(m.email)} (sent by email)</label>
           <textarea class="textarea" rows="4" maxlength="2000" data-contact-reply-text
             placeholder="Write your reply…"></textarea>
           <div class="text-xs text-muted mt-1"><span data-contact-reply-count>0</span> / 2000 characters</div>
         </div>
-        <div class="sh-actions sh-actions--flush">
+        <div class="flex gap-2">
           <button class="btn btn--primary btn--sm" data-contact-reply-send="${escape(m.id)}" data-contact-email="${escape(m.email)}" data-email-mismatch="${m.email_mismatch ? "1" : ""}">Send reply</button>
           <button class="btn btn--ghost btn--sm" data-contact-reply-cancel="${escape(m.id)}">Cancel</button>
         </div>
@@ -1225,7 +1132,7 @@ function bindContactCards(el) {
       contactRowLeftList(el);
       if (!el.querySelector("[data-contact-card]") && !contactState.hasMore) {
         el.querySelector("[data-contact-list]").innerHTML =
-          `<div class="empty sh-empty"><p>No contact messages yet.</p></div>`;
+          `<div class="empty"><p>No contact messages yet.</p></div>`;
       }
     } catch (e) { if (isSessionCurrent(cap)) toast.error(e.message); btn.disabled = false; }
   });
@@ -1240,7 +1147,7 @@ function bindContactCards(el) {
       loadStats();
       const card = btn.closest("[data-contact-card]");
       if (card) {
-        card.classList.remove("sh-contact-card--unread");
+        card.style.borderLeft = "";
         card.dataset.contactReadState = "read";
         card.querySelector("[data-unread-badge]")?.remove();
         btn.remove();
@@ -1278,7 +1185,7 @@ function bindContactCards(el) {
     if (!replyText) { toast.error("Write a reply first."); textarea?.focus(); return; }
     if (replyText.length > 2000) { toast.error("Reply is too long — maximum 2000 characters."); return; }
     if (btn.dataset.emailMismatch === "1"
-        && !confirm(`Email differs from account\n\nThis reply will be emailed to ${btn.dataset.contactEmail || "the address on the message"}, which is not the sender's ShiftHub account email. Send anyway?`)) {
+        && !confirm(`⚠ Email differs from account\n\nThis reply will be emailed to ${btn.dataset.contactEmail || "the address on the message"}, which is not the sender's ShiftHub account email. Send anyway?`)) {
       return;
     }
     btn.disabled = true;
@@ -1292,14 +1199,14 @@ function bindContactCards(el) {
       loadStats();
       const card = el.querySelector(`[data-contact-card="${id}"]`);
       if (card && card.isConnected) {
-        card.classList.remove("sh-contact-card--unread");
+        card.style.borderLeft = "";
         card.dataset.contactReadState = "read";
         card.querySelector("[data-unread-badge]")?.remove();
         card.querySelector("[data-contact-read]")?.remove();
         const block = card.querySelector("[data-contact-reply-block]");
         if (block) block.innerHTML = contactReplyBlockHTML(updated);
         const toggle = card.querySelector("[data-contact-reply-toggle]");
-        if (toggle) toggle.textContent = "Reply again";
+        if (toggle) toggle.textContent = "↩ Reply again";
         if (form) form.style.display = "none";
         if (textarea) textarea.value = "";
         const count = form?.querySelector("[data-contact-reply-count]");
@@ -1324,15 +1231,15 @@ async function loadContactMessages(append = false, keepControls = false) {
   } else if (!append) {
     contactState = { offset: 0, hasMore: false, total: null, loadingMore: false, shown: 0 };
     el = content(`
-      <div class="sh-toolbar">
-        <input class="input sh-search" data-contact-search aria-label="Search contact messages" placeholder="Search subject, name, email, message…"
-          value="${escape(contactSearch)}" />
-        <select class="select sh-select" data-contact-filter>
+      <div class="flex gap-2 mb-4" style="flex-wrap:wrap;align-items:center">
+        <input class="input" data-contact-search placeholder="Search subject, name, email, message…"
+          style="max-width:320px" value="${escape(contactSearch)}" />
+        <select class="select" data-contact-filter style="max-width:180px">
           <option value="all" ${contactFilter === "all" ? "selected" : ""}>All messages</option>
           <option value="unread" ${contactFilter === "unread" ? "selected" : ""}>Unread only</option>
           <option value="read" ${contactFilter === "read" ? "selected" : ""}>Read only</option>
         </select>
-        <select class="select sh-select sh-select--wide" data-contact-subject>
+        <select class="select" data-contact-subject style="max-width:220px">
           <option value="">All subjects</option>
           ${CONTACT_SUBJECT_FILTERS.map(sub =>
             `<option ${contactSubject === sub ? "selected" : ""}>${escape(sub)}</option>`).join("")}
@@ -1367,7 +1274,7 @@ async function loadContactMessages(append = false, keepControls = false) {
     contactState.total = page.total ?? contactState.total;
     contactState.shown += rows.length;
     if (!append && !rows.length) {
-      list.innerHTML = `<div class="empty sh-empty"><p>${contactSearch.trim() || contactFilter !== "all" || contactSubject
+      list.innerHTML = `<div class="empty"><p>${contactSearch.trim() || contactFilter !== "all" || contactSubject
         ? "No contact messages match your search/filter."
         : "No contact messages yet."}</p></div>`;
       return;
@@ -1406,8 +1313,8 @@ async function loadApplications(append = false, keepControls = false) {
   } else if (!append) {
     applicationsState = { offset: 0, hasMore: false, total: null, loadingMore: false, shown: 0 };
     el = content(`
-      <div class="sh-toolbar"><input class="input sh-search" data-applications-search aria-label="Search applications"
-        placeholder="Search job, student, employer…" value="${escape(applicationsSearch)}" /></div>
+      <div class="flex gap-2 mb-4"><input class="input" data-applications-search
+        placeholder="Search job, student, employer…" style="max-width:320px" value="${escape(applicationsSearch)}" /></div>
       <div data-applications-list><p class="text-muted">Loading applications…</p></div>`);
     if (!el) return;
     const runApplicationsSearch = debounce(() => loadApplications(false, true));
@@ -1427,7 +1334,7 @@ async function loadApplications(append = false, keepControls = false) {
     applicationsState.total = page.total ?? applicationsState.total;
     applicationsState.shown += rows.length;
     if (!append && !rows.length) {
-      list.innerHTML = `<div class="empty sh-empty"><p>${applicationsSearch.trim()
+      list.innerHTML = `<div class="empty"><p>${applicationsSearch.trim()
         ? "No applications match your search." : "No applications yet."}</p></div>`;
       return;
     }
@@ -1436,14 +1343,14 @@ async function loadApplications(append = false, keepControls = false) {
         <td>${escape(a.student_name || "—")}</td>
         <td>${escape(a.employer_name || "—")}</td>
         <td>${escape(matchScoreLabel(a.match_score))}</td>
-        <td><span class="badge sh-chip ${/reject|withdraw/i.test(a.status || "") ? "badge--rose" : /hire|accept|shortlist|interview/i.test(a.status || "") ? "badge--mint" : /pending|applied|review/i.test(a.status || "") ? "badge--amber" : "badge--slate"}">${escape(a.status)}</span></td>
+        <td><span class="badge badge--slate">${escape(a.status)}</span></td>
         <td>${escape(formatDate(a.created_at))}</td></tr>`;
     if (append) {
       list.querySelector("[data-admin-load-more-wrap]")?.remove();
       list.querySelector("[data-showing]")?.remove();
       list.querySelector("tbody")?.insertAdjacentHTML("beforeend", rows.map(rowHTML).join(""));
     } else {
-      list.innerHTML = `<div class="sh-table-wrap"><table class="sh-table">
+      list.innerHTML = `<div class="table-wrap"><table>
         <thead><tr><th>Job</th><th>Student</th><th>Employer</th><th>Match</th><th>Status</th><th>Date</th></tr></thead>
         <tbody>${rows.map(rowHTML).join("")}</tbody></table></div>`;
     }
@@ -1464,10 +1371,10 @@ async function loadAudit(append = false, keepControls = false) {
   } else if (!append) {
     auditState = { offset: 0, hasMore: false, total: null, loadingMore: false, shown: 0 };
     el = content(`
-      <div class="sh-toolbar">
-        <input class="input sh-search" data-audit-search aria-label="Search audit log" placeholder="Search admin, action, target, details…"
-          value="${escape(auditSearch)}" />
-        <select class="select sh-select sh-select--wide" data-audit-action-filter>
+      <div class="flex gap-2 mb-4" style="flex-wrap:wrap">
+        <input class="input" data-audit-search placeholder="Search admin, action, target, details…"
+          style="max-width:340px" value="${escape(auditSearch)}" />
+        <select class="select" data-audit-action-filter style="max-width:220px">
           <option value="">All actions</option>
           ${[...knownAuditActions].sort().map(a =>
             `<option ${a === auditAction ? "selected" : ""}>${escape(a)}</option>`).join("")}
@@ -1498,14 +1405,14 @@ async function loadAudit(append = false, keepControls = false) {
     auditState.total = page.total ?? auditState.total;
     auditState.shown += rows.length;
     if (!append && !rows.length) {
-      list.innerHTML = `<div class="empty sh-empty"><p>${auditSearch.trim() || auditAction
+      list.innerHTML = `<div class="empty"><p>${auditSearch.trim() || auditAction
         ? "No audit entries match your search/filter." : "No admin actions recorded yet."}</p></div>`;
       return;
     }
     const rowHTML = (r) => `<tr data-audit-row data-audit-action="${escape(r.action)}">
         <td>${escape(formatDateTime(r.created_at))}</td>
         <td>${escape(r.admin_name || `#${r.admin_id}`)}</td>
-        <td><span class="badge badge--brand sh-chip">${escape(r.action)}</span></td>
+        <td><span class="badge badge--brand">${escape(r.action)}</span></td>
         <td>${escape(r.target_type)} ${escape(r.target_id ?? "")}</td>
         <td>${escape(r.details)}</td></tr>`;
     if (append) {
@@ -1513,7 +1420,7 @@ async function loadAudit(append = false, keepControls = false) {
       list.querySelector("[data-showing]")?.remove();
       list.querySelector("tbody")?.insertAdjacentHTML("beforeend", rows.map(rowHTML).join(""));
     } else {
-      list.innerHTML = `<div class="sh-table-wrap"><table class="sh-table">
+      list.innerHTML = `<div class="table-wrap"><table>
         <thead><tr><th>When</th><th>Admin</th><th>Action</th><th>Target</th><th>Details</th></tr></thead>
         <tbody>${rows.map(rowHTML).join("")}</tbody></table></div>`;
     }

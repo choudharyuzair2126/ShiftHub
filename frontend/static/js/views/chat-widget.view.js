@@ -1,5 +1,4 @@
 import { chatVM } from "../viewmodels/chat.vm.js";
-import { icons } from "../core/icons.js";
 import { session } from "../core/store.js";
 
 export function renderChatWidget() {
@@ -7,36 +6,36 @@ export function renderChatWidget() {
   // and guests get a sign-in prompt instead of an erroring chat.
   if (session.user?.role === "admin" || session.user?.is_suspended || session.user?.is_deactivated) return "";
   if (!session.user) {
-    return `<a class="sh-chat-fab" href="#/login" aria-label="Sign in to chat" title="Sign in to use the ShiftHub assistant">${icons.chat}</a>`;
+    return `<a class="chat-fab" href="#/login" aria-label="Sign in to chat" title="Sign in to use the ShiftHub assistant" style="text-decoration:none">💬</a>`;
   }
   const { open, loading, history, draft, proposalBusy } = chatVM;
   return `
     ${open ? `
-      <div class="sh-ai-panel sh-ai-panel" role="dialog" aria-label="ShiftHub Assistant">
-        <div class="sh-ai-head">
-          <div class="sh-ai-head-main">
-            <div class="sh-ai-mark" aria-hidden="true">AI</div>
+      <div class="chat-panel">
+        <div class="chat-panel__head">
+          <div style="display:flex;align-items:center;gap:.6rem">
+            <div class="brand__mark" style="width:28px;height:28px;font-size:.75rem">AI</div>
             <div>
-              <div class="sh-ai-title">ShiftHub Assistant</div>
-              <div class="sh-ai-sub">Ask about jobs, or ask it to apply / post for you</div>
+              <div style="font-weight:700;font-family:var(--font-display);font-size:.95rem">ShiftHub Assistant</div>
+              <div style="font-size:.72rem;opacity:.85">Powered by AI</div>
             </div>
           </div>
-          <button class="btn btn--icon sh-close" data-chat-close aria-label="Close assistant">${icons.x}</button>
+          <button class="btn btn--icon" data-chat-close style="background:rgba(255,255,255,.15);color:#fff">✕</button>
         </div>
-        <div class="sh-ai-body" id="chat-body">
+        <div class="chat-panel__body" id="chat-body">
           ${history.map(h => `
-            <div class="sh-bubble sh-bubble--${h.role === "user" ? "user" : "ai"}">${h.role === "user" ? escapeHtml(h.content) : renderAssistantHtml(h.content)}</div>
+            <div class="chat-bubble chat-bubble--${h.role === "user" ? "user" : "ai"}">${h.role === "user" ? escapeHtml(h.content) : renderAssistantHtml(h.content)}</div>
             ${h.proposal ? renderProposalCard(h.proposal, proposalBusy) : ""}
           `).join("")}
-          ${loading ? `<div class="sh-bubble sh-bubble--ai sh-bubble--typing" aria-live="polite"><span></span><span></span><span></span><span class="sh-sr-only">Assistant is typing</span></div>` : ""}
+          ${loading ? `<div class="chat-bubble chat-bubble--ai">Typing…</div>` : ""}
         </div>
-        <form class="sh-ai-input" data-chat-form>
-          <input class="input" placeholder="Ask about jobs…" aria-label="Message the assistant" data-chat-input autocomplete="off" maxlength="1000" value="${escapeHtml(draft || "")}" />
+        <form class="chat-panel__input" data-chat-form>
+          <input class="input" placeholder="Ask about jobs…" data-chat-input autocomplete="off" maxlength="1000" value="${escapeHtml(draft || "")}" />
           <button class="btn btn--primary" type="submit" ${loading ? "disabled" : ""}>Send</button>
         </form>
       </div>
     ` : `
-      <button class="sh-chat-fab" data-chat-open aria-label="Open ShiftHub Assistant" title="ShiftHub Assistant">${icons.chat}</button>
+      <button class="chat-fab" data-chat-open aria-label="Open chat">💬</button>
     `}
   `;
 }
@@ -68,7 +67,7 @@ export function renderProposalCard(proposal, busy = false) {
     .filter(([, v]) => v !== null && v !== undefined && v !== "")
     .slice(0, 16)
     .map(([k, v]) => `
-      <div class="sh-confirm-row">
+      <div class="chat-action__row">
         <dt>${escapeHtml(humanizeKey(k))}</dt>
         <dd>${escapeHtml(formatDetailValue(v))}</dd>
       </div>`)
@@ -76,13 +75,13 @@ export function renderProposalCard(proposal, busy = false) {
   const expiry = formatExpiry(proposal.expires_at);
   const disabled = busy ? "disabled" : "";
   return `
-    <div class="sh-confirm-card" data-chat-action-card ${busy ? 'aria-busy="true"' : ""}>
-      <div class="sh-confirm-title">${escapeHtml(proposalTitle(proposal.type))}</div>
-      ${proposal.summary ? `<div class="sh-confirm-summary">${renderAssistantHtml(proposal.summary)}</div>` : ""}
-      ${rows ? `<dl class="sh-confirm-details">${rows}</dl>` : ""}
-      ${expiry ? `<div class="sh-confirm-expiry">Expires ${escapeHtml(expiry)}</div>` : ""}
-      <div class="sh-confirm-buttons">
-        <button class="btn btn--primary btn--sm sh-confirm-btn" type="button" data-chat-action-confirm ${disabled}>${escapeHtml(proposalConfirmLabel(proposal.type))}</button>
+    <div class="chat-action" data-chat-action-card ${busy ? 'aria-busy="true"' : ""}>
+      <div class="chat-action__title">${escapeHtml(proposalTitle(proposal.type))}</div>
+      ${proposal.summary ? `<div class="chat-action__summary">${renderAssistantHtml(proposal.summary)}</div>` : ""}
+      ${rows ? `<dl class="chat-action__details">${rows}</dl>` : ""}
+      ${expiry ? `<div class="chat-action__expiry">Expires ${escapeHtml(expiry)}</div>` : ""}
+      <div class="chat-action__buttons">
+        <button class="btn btn--primary btn--sm chat-action__confirm" type="button" data-chat-action-confirm ${disabled}>${escapeHtml(proposalConfirmLabel(proposal.type))}</button>
         <button class="btn btn--ghost btn--sm" type="button" data-chat-action-cancel ${disabled}>Cancel</button>
       </div>
     </div>`;

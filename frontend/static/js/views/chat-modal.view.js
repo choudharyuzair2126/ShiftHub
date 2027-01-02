@@ -1,5 +1,4 @@
 import { api } from "../core/api.js";
-import { icons } from "../core/icons.js";
 import { session, captureSession, isSessionCurrent } from "../core/store.js";
 import { toast } from "../core/toast.js";
 import { currentModalEl, isModalCurrent } from "../core/modal.js";
@@ -33,10 +32,6 @@ function applyBlockedFields(src) {
   }
 }
 
-// v32 presentation helpers: initials disc + tone class from a name.
-const shInitials = (name) => String(name || "?").trim().split(/\s+/).filter(Boolean)
-  .slice(0, 2).map(w => w[0].toUpperCase()).join("") || "?";
-const shTone = (seed) => `sh-tone-${[...String(seed ?? "")].reduce((a, c) => a + c.charCodeAt(0), 0) % 6}`;
 function stopPolling() {
   if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
 }
@@ -61,9 +56,9 @@ export async function openChatModal(appId, otherPersonName = null, jobTitle = nu
   };
   const root = document.getElementById("modal-root");
   root.innerHTML = `
-    <div class="modal-backdrop sh-backdrop" data-close>
-      <div class="modal sh-modal sh-chat-modal sh-chat-modal--loading" data-modal role="dialog" aria-modal="true" aria-label="Chat">
-        <div class="sh-chat-loading"><span class="sh-chat-loading-disc" aria-hidden="true">${icons.chat}</span>Loading chat…</div>
+    <div class="modal-backdrop" data-close>
+      <div class="modal" data-modal style="width:min(100%,560px);height:min(600px, 90vh);display:flex;align-items:center;justify-content:center;background:var(--c-surface)">
+        <div class="text-muted">Loading chat…</div>
       </div>
     </div>`;
   const loadingEl = currentModalEl();
@@ -89,29 +84,26 @@ export async function openChatModal(appId, otherPersonName = null, jobTitle = nu
   }
 
   root.innerHTML = `
-    <div class="modal-backdrop sh-backdrop" data-close>
-      <div class="modal sh-modal sh-chat-modal" data-modal role="dialog" aria-modal="true" aria-label="Chat with ${escape(otherPersonName || "Chat")}" data-chat-app-id="${escape(appId)}">
-        <div class="sh-chat-head">
-          <div class="sh-chat-head-main">
-            <span class="sh-avatar-disc ${shTone(otherPersonName || "Chat")}" aria-hidden="true">${escape(shInitials(otherPersonName || "Chat"))}</span>
-            <div class="sh-chat-head-text">
-            <h3 class="sh-chat-title">${escape(otherPersonName || "Chat")}</h3>
-            <div class="sh-chat-job">${icons.briefcase}<span>Re: ${escape(jobTitle || "Job")}</span></div>
-            <div class="sh-chat-head-actions">
+    <div class="modal-backdrop" data-close>
+      <div class="modal" data-modal data-chat-app-id="${escape(appId)}" style="width:min(100%,560px);height:min(600px, 90vh);display:flex;flex-direction:column;padding:0;overflow:hidden;text-align:left;">
+        <div style="padding:1rem;border-bottom:1px solid var(--c-border);display:flex;justify-content:space-between;align-items:flex-start;gap:.5rem;background:var(--c-surface)">
+          <div style="min-width:0">
+            <h3 style="margin:0;font-size:1.1rem">${escape(otherPersonName || "Chat")}</h3>
+            <div class="text-xs text-muted">Re: ${escape(jobTitle || "Job")}</div>
+            <div class="flex gap-2 mt-1" style="flex-wrap:wrap">
               <button class="btn btn--ghost btn--sm" data-chat-block ${state.otherUserId ? "" : "disabled"}>${blockButtonLabel()}</button>
-              <button class="btn btn--ghost btn--sm" data-chat-report ${state.otherUserId ? "" : "disabled"}>${icons.flag} Report</button>
-            </div>
+              <button class="btn btn--ghost btn--sm" data-chat-report ${state.otherUserId ? "" : "disabled"}>🚩 Report</button>
             </div>
           </div>
-          <button class="btn btn--icon btn--ghost sh-close" data-close aria-label="Close">${icons.x}</button>
+          <button class="btn btn--icon btn--ghost" data-close>✕</button>
         </div>
         <div data-chat-blocked-banner>${isBlocked() ? blockedBannerHTML() : ""}</div>
-        <div id="chat-messages" class="sh-chat-messages">
-          <div class="sh-chat-loading-note">Loading…</div>
+        <div id="chat-messages" style="flex:1;overflow-y:auto;padding:1rem;display:flex;flex-direction:column;gap:.75rem;background:var(--c-bg-soft)">
+          <div class="text-center text-muted text-sm mt-4">Loading…</div>
         </div>
-        <form id="chat-form" class="sh-chat-form">
+        <form id="chat-form" style="padding:1rem;border-top:1px solid var(--c-border);display:flex;gap:.5rem;background:var(--c-surface)">
           <input class="input" id="chat-input" placeholder="Type a message…" autocomplete="off" maxlength="2000" required ${isBlocked() ? "disabled" : ""} />
-          <button class="btn btn--primary" type="submit" id="chat-send-btn" ${isBlocked() ? "disabled" : ""}>Send ${icons.arrowRight}</button>
+          <button class="btn btn--primary" type="submit" id="chat-send-btn" ${isBlocked() ? "disabled" : ""}>Send</button>
         </form>
       </div>
     </div>`;
@@ -170,15 +162,15 @@ export async function openChatModal(appId, otherPersonName = null, jobTitle = nu
 
 function blockButtonLabel() {
   if (state?.blockedByMe) return "Unblock user";
-  return "Block";
+  return "🚫 Block";
 }
 function blockedBannerHTML() {
   const lines = [];
-  if (state.blockedByMe) lines.push("You blocked this user. Messages can't be sent — unblock to resume.");
-  if (state.blockedByThem) lines.push("You are blocked by this user. Messages can't be sent.");
-  if (!lines.length) lines.push("This conversation is blocked. Messages can't be sent.");
-  return `<div class="text-sm sh-blocked-banner">
-    <span class="sh-blocked-disc" aria-hidden="true">${icons.ban}</span><span>${lines.join("<br>")}</span></div>`;
+  if (state.blockedByMe) lines.push("🚫 You blocked this user. Messages can't be sent — unblock to resume.");
+  if (state.blockedByThem) lines.push("🚫 You are blocked by this user. Messages can't be sent.");
+  if (!lines.length) lines.push("🚫 This conversation is blocked. Messages can't be sent.");
+  return `<div class="text-sm" style="padding:.6rem 1rem;background:rgba(220,38,38,.08);color:var(--c-danger);border-bottom:1px solid var(--c-border)">
+    ${lines.join("<br>")}</div>`;
 }
 // Repaint banner/input/button from state. The block button only
 // exists when there is something THIS user can do: Block (nobody
@@ -319,7 +311,7 @@ async function fetchMessages(appId, isInitial = false, gen = chatGeneration, for
   } catch (err) {
     if (isInitial && seq === fetchSeq && isChatActive(gen, appId)) {
       const container = document.getElementById("chat-messages");
-      if (container) container.innerHTML = `<div class="sh-chat-error">Could not load messages. Retrying…</div>`;
+      if (container) container.innerHTML = `<div class="text-center text-danger text-sm" style="margin-top:2rem">Could not load messages. Retrying…</div>`;
     }
   }
 }
@@ -379,14 +371,14 @@ function renderMessages(gen, { isInitial = false, forceScroll = false, prepended
   state.lastSig = sig;
 
   if (!msgs.length) {
-    container.innerHTML = `<div class="sh-chat-empty"><span class="sh-chat-empty-disc" aria-hidden="true">${icons.chat}</span><span>No messages yet. Write the first message below.</span></div>`;
+    container.innerHTML = `<div class="text-center text-muted text-sm" style="margin-top:2rem">No messages yet. Say hello!</div>`;
     return;
   }
   container.innerHTML = `
-    ${state.hasMoreOlder ? `<div class="sh-chat-older-wrap"><button type="button" class="btn btn--ghost btn--sm" data-chat-load-older>Load older messages</button></div>` : ""}
+    ${state.hasMoreOlder ? `<div class="text-center"><button type="button" class="btn btn--ghost btn--sm" data-chat-load-older>Load older messages</button></div>` : ""}
     ${msgs.map(m => messageHTML(m)).join("")}
     ${added > 0 && !isInitial && !isAtBottom && !forceScroll
-      ? `<div class="sh-chat-jump-wrap"><button type="button" class="btn btn--primary btn--sm" data-chat-jump>New messages</button></div>` : ""}`;
+      ? `<div style="position:sticky;bottom:0;text-align:center"><button type="button" class="btn btn--primary btn--sm" data-chat-jump>↓ New messages</button></div>` : ""}`;
   container.querySelector("[data-chat-load-older]")
     ?.addEventListener("click", () => loadOlder(gen));
   container.querySelector("[data-chat-jump]")
@@ -408,16 +400,13 @@ function messageHTML(m) {
   const deleted = m.is_deleted || m.deleted;
   const time = formatTime(m.created_at);
   return `
-    <div class="sh-msg ${isMe ? "sh-msg--mine" : "sh-msg--theirs"}">
-      <div class="sh-msg-meta">
+    <div style="display:flex; flex-direction:column; align-items:${isMe ? "flex-end" : "flex-start"}; width: 100%; margin-bottom: 0.5rem;">
+      <div style="font-size:.7rem;color:var(--c-text-muted);margin-bottom:.2rem;width:100%;text-align:${isMe ? "right" : "left"};">
         ${isMe ? "You" : escape(m.sender_name || "Them")}${time ? ` · ${escape(time)}` : ""}
-        ${isMe && !deleted ? `<button type="button" class="sh-msg-delete" data-delete-message="${escape(m.id)}" title="Delete message">Delete</button>` : ""}
+        ${isMe && !deleted ? `<button type="button" data-delete-message="${escape(m.id)}" title="Delete message" style="background:none;border:none;cursor:pointer;color:var(--c-text-muted);font-size:.7rem;padding:0 .2rem">🗑 Delete</button>` : ""}
       </div>
-      <div class="sh-msg-row">
-        ${isMe ? "" : `<span class="sh-avatar-disc sh-msg-avatar ${shTone(m.sender_name || "Them")}" aria-hidden="true">${escape(shInitials(m.sender_name || "Them"))}</span>`}
-        <div class="sh-msg-bubble">
-          <div class="sh-msg-text${deleted ? " sh-msg-text--deleted" : ""}">${deleted ? "Message deleted" : escape(m.content)}</div>
-        </div>
+      <div style="background:${isMe ? "var(--brand-600)" : "var(--c-surface)"};color:${isMe ? "#fff" : "var(--c-text)"};padding:.6rem .85rem;border-radius:var(--radius-md);border-bottom-${isMe ? "right" : "left"}-radius:4px;border:1px solid ${isMe ? "transparent" : "var(--c-border)"};max-width:85%;box-sizing:border-box;">
+        <div style="text-align: left !important; white-space: pre-wrap; word-break: break-word;${deleted ? "font-style:italic;opacity:.75" : ""}">${deleted ? "Message deleted" : escape(m.content)}</div>
       </div>
     </div>`;
 }

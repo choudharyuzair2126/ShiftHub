@@ -243,31 +243,34 @@ export function shiftPickerHTML(initialValue = "") {
   const label = (o) => o === "" ? "No shift" : o === "Custom" ? "Custom (existing)" : o;
   const timesDisabled = period === "Flexible" || period === "Custom";
   return `
-  <div class="field sh-shift-picker" data-shift-picker>
+  <div class="field" style="grid-column:1/-1" data-shift-picker>
     <label>Shift</label>
     <input type="hidden" name="shift" value="${escapeHtml(composeShift({ ...s, period }))}" />
-    <div class="sh-shift-picker__row">
-      <select class="select sh-shift-picker__period" data-shift-period aria-label="Shift type">
+    <div style="display:flex;flex-wrap:wrap;gap:.5rem;align-items:center">
+      <select class="select" data-shift-period aria-label="Shift type"
+              style="flex:1 1 9rem;min-width:8rem">
         ${options.map((o) => `<option value="${o}" ${o === period ? "selected" : ""}>${label(o)}</option>`).join("")}
       </select>
-      <input class="input sh-shift-picker__time" type="time" data-shift-start aria-label="Shift start time"
-             value="${escapeHtml(s.start)}" ${timesDisabled ? "disabled" : ""} />
-      <span class="sh-shift-picker__sep" aria-hidden="true">–</span>
-      <input class="input sh-shift-picker__time" type="time" data-shift-end aria-label="Shift end time"
-             value="${escapeHtml(s.end)}" ${timesDisabled ? "disabled" : ""} />
-      <label class="sh-shift-picker__weekend">
+      <input class="input" type="time" data-shift-start aria-label="Shift start time"
+             value="${escapeHtml(s.start)}" ${timesDisabled ? "disabled" : ""}
+             style="flex:1 1 7.5rem;min-width:7rem" />
+      <span class="text-muted" aria-hidden="true">–</span>
+      <input class="input" type="time" data-shift-end aria-label="Shift end time"
+             value="${escapeHtml(s.end)}" ${timesDisabled ? "disabled" : ""}
+             style="flex:1 1 7.5rem;min-width:7rem" />
+      <label style="display:inline-flex;align-items:center;gap:.4rem;font-size:.85rem;font-weight:500;cursor:pointer">
         <input type="checkbox" data-shift-weekend ${s.weekend ? "checked" : ""}
                ${period === "Custom" ? "disabled" : ""} />
         Weekend only
       </label>
     </div>
-    <div class="sh-shift-picker__custom" data-shift-custom-row ${period === "Custom" ? "" : "hidden"}>
+    <div data-shift-custom-row ${period === "Custom" ? "" : "hidden"} style="margin-top:.5rem">
       <input class="input" data-shift-custom maxlength="60"
              aria-label="Custom shift"
              value="${escapeHtml(s.custom)}" />
       <div class="text-xs text-muted mt-1">This job's existing shift doesn't fit the picker, so it is kept as-is. Choose a shift type above to replace it with picked times.</div>
     </div>
-    <div class="text-xs text-muted mt-1 sh-shift-preview" data-shift-preview aria-live="polite"></div>
+    <div class="text-xs text-muted mt-1" data-shift-preview aria-live="polite"></div>
   </div>`;
 }
 
@@ -313,7 +316,7 @@ export function bindShiftPicker(container) {
       note = end < start ? ` · overnight, ends next day (${hrs})` : ` · ${hrs}`;
     }
     previewEl.textContent = hidden.value
-      ? `Students will see: ${hidden.value}${note}`
+      ? `Students will see: ⏰ ${hidden.value}${note}`
       : "Optional — pick a shift type and times, e.g. Evening 5–9 PM.";
   }
 

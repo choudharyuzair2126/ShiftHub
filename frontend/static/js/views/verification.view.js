@@ -1,5 +1,4 @@
 import { session, captureSession, isSessionCurrent } from "../core/store.js";
-import { icons } from "../core/icons.js";
 import { toast } from "../core/toast.js";
 import { compressImageFile, formatBytes } from "../core/image-compress.js";
 import { verificationVM, verificationBadge } from "../viewmodels/verification.vm.js";
@@ -8,10 +7,10 @@ import { currentModalEl, isModalCurrent } from "../core/modal.js";
 // Card shown on student/employer dashboards. Render the placeholder, then
 // call bindVerificationCard() after the dashboard HTML is in the DOM.
 export function verificationCardHTML() {
-  return `<div id="verification-card" class="sh-card sh-verify-card"><p class="text-muted">Loading verification status…</p></div>`;
+  return `<div id="verification-card" class="card mb-6"><p class="text-muted">Loading verification status…</p></div>`;
 }
 
-const IDENTITY_LABELS = { verified: "Verified", pending: "Pending", rejected: "Rejected" };
+const IDENTITY_LABELS = { verified: "Verified ✓", pending: "Pending ⏳", rejected: "Rejected" };
 // Keep the dashboard Identity verification stat in sync with the card so
 // they never contradict each other after submit/cancel (no-op if absent).
 export function updateIdentityStat(status) {
@@ -69,26 +68,24 @@ function cardHTML(data) {
   if (status === "verified") {
     body = `<p class="text-muted">Your ${isEmployer ? "business" : "student identity"} is verified. Students/employers can see your verified badge.</p>`;
   } else if (status === "pending") {
-    body = `<p class="text-muted">Your request is waiting for admin review. ${u.is_suspended ? "Approval does not reactivate your account — an admin does that separately." : isEmployer ? "You can still post jobs, but students will see a “Not Verified — verification pending” badge until approval." : "Employers will see a “Not Verified — verification pending” badge until approval."}</p>
+    body = `<p class="text-muted">Your request is waiting for admin review. ${u.is_suspended ? "Approval does not reactivate your account — an admin does that separately." : isEmployer ? "You can still post jobs, but students will see a “⚠ Not Verified — verification pending” badge until approval." : "Employers will see a “⚠ Not Verified — verification pending” badge until approval."}</p>
       <button class="btn btn--ghost btn--sm" data-verify-cancel>Cancel request</button>`;
   } else {
     body = `
       ${status === "rejected" && latest?.rejection_reason
         ? `<p class="text-danger">Rejected: ${escape(latest.rejection_reason)}</p>` : ""}
       <p class="text-muted">${isEmployer
-        ? "Upload 2–5 photos of your business (shop front, inside, counter/menu) to get a Verified Employer badge. Registration number is optional and no CNIC is needed. Photos are private — only the admin can see them. Until verified, students will see a “Not Verified Employer” badge on your jobs."
-        : "Upload your student ID card or enrollment proof to get a Verified Student badge. No CNIC needed, and only the admin can see your document."}</p>
+        ? "Upload 2–5 photos of your business (shop front, inside, counter/menu) to get a ✓ Verified Employer badge. Registration number is optional and no CNIC is needed. Photos are private — only the admin can see them. Until verified, students will see a “Not Verified Employer” badge on your jobs."
+        : "Upload your student ID card or enrollment proof to get a ✓ Verified Student badge. No CNIC needed, and only the admin can see your document."}</p>
       <button class="btn btn--primary btn--sm" data-verify-open>${status === "rejected" ? "Submit again" : "Get verified"}</button>`;
   }
 
   return `
-    <div class="sh-verify-inner sh-verify--${escape(status || "unverified")}">
-      <div class="sh-card-head">
-        <div class="sh-card-title sh-verify-title"><span class="sh-verify-disc" aria-hidden="true">${icons.shield}</span> ${isEmployer ? "Business verification" : "Student verification"}</div>
-        ${verificationBadge(status, u.role)}
-      </div>
-      <div class="sh-verify-body">${body}</div>
-    </div>`;
+    <div class="card__head">
+      <div class="card__title">${isEmployer ? "Business verification" : "Student verification"}</div>
+      ${verificationBadge(status, u.role)}
+    </div>
+    ${body}`;
 }
 
 function openVerifyModal(data) {
@@ -96,19 +93,19 @@ function openVerifyModal(data) {
   const isEmployer = u.role === "employer";
   const root = document.getElementById("modal-root");
   root.innerHTML = `
-    <div class="modal-backdrop sh-backdrop" data-close>
-      <div class="modal sh-modal sh-modal--wide" data-modal role="dialog" aria-modal="true" aria-label="${isEmployer ? "Verify your business" : "Verify your student identity"}">
+    <div class="modal-backdrop" data-close>
+      <div class="modal" data-modal style="width:min(100%,640px)">
         <div class="modal__head">
-          <h3 class="sh-modal-title">${isEmployer ? "Verify your business" : "Verify your student identity"}</h3>
-          <button class="btn btn--icon btn--ghost sh-close" data-close aria-label="Close">${icons.x}</button>
+          <h3 style="margin:0">${isEmployer ? "Verify your business" : "Verify your student identity"}</h3>
+          <button class="btn btn--icon btn--ghost" data-close>✕</button>
         </div>
-        <p class="text-muted text-sm sh-meta-line">${icons.shield} Your ${isEmployer ? "photos" : "document"} are private — only the ShiftHub admin can see them. No CNIC is required. Photos are compressed before upload to save space.</p>
-        <form data-verify-form class="sh-form-stack">
+        <p class="text-muted text-sm">🔒 Your ${isEmployer ? "photos" : "document"} are private — only the ShiftHub admin can see them. No CNIC is required. Photos are compressed before upload to save space.</p>
+        <form data-verify-form>
           ${isEmployer ? employerFields(u) : studentFields(u)}
           <div class="field"><label>Note for admin (optional)</label>
             <textarea class="textarea" name="note" placeholder="Anything the admin should know"></textarea></div>
           <div class="text-xs text-muted" data-compress-status></div>
-          <div class="sh-modal-actions">
+          <div class="flex gap-2" style="justify-content:flex-end;margin-top:1rem">
             <button type="button" class="btn btn--ghost" data-close>Cancel</button>
             <button type="submit" class="btn btn--primary" data-submit-btn>Submit for review</button>
           </div>
@@ -224,7 +221,7 @@ function employerFields(u) {
   return `
     <div class="field"><label>Business name *</label>
       <input class="input" name="organization" required value="${escape(u.company_name || "")}" placeholder="e.g. Chai Point Cafe" /></div>
-    <div class="sh-form-grid">
+    <div class="grid grid--2" style="gap:.75rem">
       <div class="field"><label>Business type *</label>
         <select class="select" name="business_type">
           ${["Cafe", "Restaurant", "Retail", "Tutoring", "Delivery", "Office", "Events", "Other"].map(c => `<option>${c}</option>`).join("")}
@@ -244,7 +241,7 @@ function studentFields(u) {
   return `
     <div class="field"><label>University / institute *</label>
       <input class="input" name="organization" required placeholder="e.g. Barani Institute of Sciences, Sahiwal" /></div>
-    <div class="sh-form-grid">
+    <div class="grid grid--2" style="gap:.75rem">
       <div class="field"><label>Document type *</label>
         <select class="select" name="document_type">
           <option value="student_id">Student ID Card</option>

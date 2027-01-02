@@ -7,7 +7,7 @@ export function setChatRefresh(fn) { _refresh = fn; }
 
 let chatGeneration = 0;
 
-const GREETING = "Hi, I'm the ShiftHub assistant. Ask me about jobs, resumes, or applications.";
+const GREETING = "Hi! 👋 I'm your ShiftHub assistant. Ask me about jobs, resumes, or applications.";
 const PROPOSAL_TYPES = new Set(["apply_job", "post_job"]);
 
 // Backend contract: a chat reply may carry

@@ -1,5 +1,4 @@
 import { session, captureSession, isSessionCurrent, isSameUser } from "../core/store.js";
-import { icons } from "../core/icons.js";
 import { toast } from "../core/toast.js";
 import { api } from "../core/api.js";
 import { authVM } from "../viewmodels/auth.vm.js";
@@ -18,7 +17,7 @@ function escape(s) {
   }[c]));
 }
 
-// Sections stack inside profile modals / admin account tab / suspended page.
+const sectionStyle = "margin-top:1.5rem;padding-top:1.5rem;border-top:1px dashed var(--c-border)";
 
 // ---------------------------------------------------------------- avatar
 // Profile photo: preview (photo or initials), choose -> compress in
@@ -26,20 +25,20 @@ function escape(s) {
 // upload, or delete. Session user's has_avatar is refreshed from the
 // response so every avatar on the page agrees with the server.
 export function avatarSectionHTML() {
-  return `<div class="sh-avatar-section" data-avatar-section>${avatarSectionInner()}</div>`;
+  return `<div style="margin-bottom:1.25rem" data-avatar-section>${avatarSectionInner()}</div>`;
 }
 
 function avatarSectionInner() {
   const u = session.user || {};
   return `
-    <h4 class="sh-acct-title">Profile photo</h4>
-    <div class="sh-avatar-row">
-      <span data-avatar-preview class="sh-avatar-preview">${avatarHtml({
+    <h4 style="margin:0 0 .75rem">Profile photo</h4>
+    <div class="flex gap-2" style="align-items:center;flex-wrap:wrap">
+      <span data-avatar-preview style="display:inline-flex;line-height:0">${avatarHtml({
         id: u.id, has_avatar: !!u.has_avatar,
         name: u.full_name || "", company: u.company_name || "",
       })}</span>
-      <div class="sh-avatar-actions">
-        <label class="btn btn--soft btn--sm sh-file-label">
+      <div class="flex gap-2" style="flex-wrap:wrap;align-items:center">
+        <label class="btn btn--soft btn--sm" style="cursor:pointer;margin:0">
           ${u.has_avatar ? "Change photo" : "Choose photo"}
           <input type="file" accept="image/*" data-avatar-file hidden />
         </label>
@@ -186,13 +185,14 @@ const EMAIL_PREFS = [
 export function emailPrefsHTML() {
   const prefs = session.user?.email_prefs || {};
   return `
-  <div class="sh-acct-section" data-email-prefs>
-    <h4 class="sh-acct-title">Email preferences</h4>
+  <div style="${sectionStyle}" data-email-prefs>
+    <h4 style="margin:0 0 .75rem">Email preferences</h4>
     ${EMAIL_PREFS.map(([key, label, hint]) => `
-    <label class="sh-pref-row">
-      <input type="checkbox" data-email-pref="${key}" ${prefs[key] === false ? "" : "checked"} />
-      <span class="sh-pref-text"><b class="text-sm">${label}</b>
-        <span class="text-xs text-muted sh-pref-hint">${hint}</span></span>
+    <label class="flex gap-2" style="align-items:flex-start;cursor:pointer;margin-bottom:.75rem">
+      <input type="checkbox" data-email-pref="${key}" ${prefs[key] === false ? "" : "checked"}
+        style="margin-top:.2rem" />
+      <span><b class="text-sm">${label}</b>
+        <span class="text-xs text-muted" style="display:block">${hint}</span></span>
     </label>`).join("")}
     <div class="text-xs text-muted">Essential emails (sign-in, email verification,
       password reset and account security) are always sent.</div>
@@ -237,24 +237,24 @@ export function bindEmailPrefs(root) {
 
 // ---------------------------------------------------------------- email change
 export function emailChangeHTML() {
-  return `<div class="sh-acct-section" data-email-section>${emailSectionInner()}</div>`;
+  return `<div style="${sectionStyle}" data-email-section>${emailSectionInner()}</div>`;
 }
 
 function emailSectionInner() {
   const u = session.user || {};
   const pending = (u.pending_email || "").trim();
   return `
-    <h4 class="sh-acct-title">Email address</h4>
-    <div class="text-sm sh-current-email">Current email:
-      <b class="sh-break">${escape(u.email || "")}</b></div>
+    <h4 style="margin:0 0 .75rem">Email address</h4>
+    <div class="text-sm" style="margin-bottom:.75rem">Current email:
+      <b style="word-break:break-all">${escape(u.email || "")}</b></div>
     ${pending ? `
-    <div class="sh-pending-box">
-      <p class="text-sm">Email change pending — we sent a
-        confirmation link to <b class="sh-break">${escape(pending)}</b>.
+    <div class="card" style="background:var(--c-bg-soft);padding:1rem;border:1px solid var(--c-border)">
+      <p class="text-sm" style="margin:0 0 .5rem">⏳ Email change pending — we sent a
+        confirmation link to <b style="word-break:break-all">${escape(pending)}</b>.
         Check that new inbox (and spam) and click the link to finish.
-        Your login email stays <b class="sh-break">${escape(u.email || "")}</b>
+        Your login email stays <b style="word-break:break-all">${escape(u.email || "")}</b>
         until you confirm.</p>
-      <div class="sh-actions">
+      <div class="flex gap-2" style="flex-wrap:wrap">
         <button type="button" class="btn btn--soft btn--sm" data-email-resend>Resend confirmation link</button>
         <button type="button" class="btn btn--ghost btn--sm" data-email-cancel>Cancel email change</button>
       </div>
@@ -351,11 +351,11 @@ export function bindEmailChange(root) {
 // Log out everywhere + download my data.
 export function securitySectionHTML() {
   return `
-  <div class="sh-acct-section" data-security-section>
-    <h4 class="sh-acct-title">Security &amp; your data</h4>
-    <div class="sh-actions">
+  <div style="${sectionStyle}" data-security-section>
+    <h4 style="margin:0 0 .75rem">Security &amp; your data</h4>
+    <div class="flex gap-2" style="flex-wrap:wrap">
       <button type="button" class="btn btn--ghost btn--sm" data-logout-everywhere>Log out everywhere else</button>
-      <button type="button" class="btn btn--ghost btn--sm" data-export-data>Download my data</button>
+      <button type="button" class="btn btn--ghost btn--sm" data-export-data>⬇ Download my data</button>
     </div>
     <div class="text-xs text-muted mt-1">Log out everywhere else signs out every other device/session; this one stays signed in.
       Download my data exports your ShiftHub account data as a file.</div>
@@ -415,10 +415,10 @@ export function bindSecuritySection(root) {
 // ---------------------------------------------------------------- danger zone
 export function dangerZoneHTML() {
   return `
-  <div class="sh-acct-section" data-danger-zone>
-    <div class="sh-danger-box">
-      <h4 class="sh-danger-title">Danger zone — delete my account</h4>
-      <p class="text-sm sh-box-lede">Deleting your account is
+  <div style="${sectionStyle}" data-danger-zone>
+    <div style="border:1px solid var(--c-danger);border-radius:var(--radius-sm);padding:1rem">
+      <h4 style="margin:0 0 .5rem;color:var(--c-danger)">⚠ Danger zone — delete my account</h4>
+      <p class="text-sm" style="margin:0 0 .75rem">Deleting your account is
         <b>permanent and cannot be undone</b>. Your profile, jobs, applications,
         messages and verification records will all be permanently deleted.</p>
       <div class="field"><label>Your password</label>
@@ -429,9 +429,9 @@ export function dangerZoneHTML() {
       <button type="button" class="btn btn--danger btn--sm" data-delete-submit disabled>
         Permanently delete my account</button>
     </div>
-    <div class="sh-deactivate-box">
-      <h4 class="sh-acct-title">Deactivate my account</h4>
-      <p class="text-sm sh-box-lede">Deactivation hides your account and signs you out.
+    <div style="border:1px solid var(--c-border);border-radius:var(--radius-sm);padding:1rem;margin-top:1rem">
+      <h4 style="margin:0 0 .5rem">Deactivate my account</h4>
+      <p class="text-sm" style="margin:0 0 .75rem">Deactivation hides your account and signs you out.
         Your data is kept — sign in again any time to reactivate.</p>
       <div class="field"><label>Your password</label>
         <input class="input" type="password" data-deactivate-password autocomplete="current-password" /></div>
@@ -544,11 +544,11 @@ export async function confirmEmailChangeView(ctx) {
   if (!result.ok) {
     const signedIn = !!session.user;
     return `
-    <div class="sh-auth-wrap sh-auth"><div class="sh-auth-card sh-auth-card--notice">
+    <div class="auth-wrap"><div class="auth-card" style="max-width:520px">
       <div class="text-center mb-4">
-        <div class="sh-auth-icon sh-auth-icon--danger" aria-hidden="true">${icons.alert}</div>
+        <div style="font-size:3.25rem;line-height:1;margin-bottom:.5rem">⚠️</div>
         <h2>Email change not confirmed</h2>
-        <p class="text-muted text-sm sh-auth-lede">${escape(result.message || "Invalid or expired email-change link.")}</p>
+        <p class="text-muted text-sm" style="margin-top:.5rem">${escape(result.message || "Invalid or expired email-change link.")}</p>
         <p class="text-muted text-sm">The link may have expired or already been used.
           ${signedIn ? "Request a new email change from your profile." : "Sign in and request a new email change from your profile."}</p>
       </div>
@@ -571,12 +571,12 @@ export async function confirmEmailChangeView(ctx) {
   const sameUser = current && Number(current.id) === Number(confirmed.id);
   if (!sameUser) {
     return `
-    <div class="sh-auth-wrap sh-auth"><div class="sh-auth-card sh-auth-card--notice">
+    <div class="auth-wrap"><div class="auth-card" style="max-width:520px">
       <div class="text-center mb-4">
-        <div class="sh-auth-icon" aria-hidden="true">${icons.check}</div>
+        <div style="font-size:3.25rem;line-height:1;margin-bottom:.5rem">✅</div>
         <h2>Email updated</h2>
-        <p class="text-muted text-sm sh-auth-lede">The login email for that account is now<br>
-          <b class="sh-break">${escape(confirmed.email || "")}</b></p>
+        <p class="text-muted text-sm" style="margin-top:.5rem">The login email for that account is now<br>
+          <b style="color:var(--c-text);word-break:break-all">${escape(confirmed.email || "")}</b></p>
         <p class="text-muted text-sm">${current
           ? `You are currently signed in as <b>${escape(current.email || "")}</b>, a different account.`
           : "You are currently signed out. Sign in with the new email to continue."}</p>
@@ -598,12 +598,12 @@ export async function confirmEmailChangeView(ctx) {
     : u.is_deactivated ? "Reactivate account"
     : u.role === "admin" ? "Open Admin Panel" : "Go to Dashboard";
   return `
-  <div class="sh-auth-wrap sh-auth"><div class="sh-auth-card sh-auth-card--notice">
+  <div class="auth-wrap"><div class="auth-card" style="max-width:520px">
     <div class="text-center mb-4">
-      <div class="sh-auth-icon" aria-hidden="true">${icons.check}</div>
+      <div style="font-size:3.25rem;line-height:1;margin-bottom:.5rem">✅</div>
       <h2>Email updated</h2>
-      <p class="text-muted text-sm sh-auth-lede">Your ShiftHub login email is now<br>
-        <b class="sh-break">${escape(u.email || "")}</b></p>
+      <p class="text-muted text-sm" style="margin-top:.5rem">Your ShiftHub login email is now<br>
+        <b style="color:var(--c-text);word-break:break-all">${escape(u.email || "")}</b></p>
       <p class="text-muted text-sm">You are signed in with your new email.
         Your other sessions were signed out.</p>
     </div>
@@ -615,15 +615,15 @@ export async function confirmEmailChangeView(ctx) {
 export function deactivatedView() {
   const u = session.user || {};
   return `
-  <div class="sh-auth-wrap sh-auth"><div class="sh-auth-card sh-auth-card--notice">
+  <div class="auth-wrap"><div class="auth-card" style="max-width:520px">
     <div class="text-center mb-4">
-      <div class="sh-auth-icon" aria-hidden="true">${icons.ban}</div>
+      <div style="font-size:3.25rem;line-height:1;margin-bottom:.5rem">💤</div>
       <h2>Your account is deactivated</h2>
-      <p class="text-muted text-sm sh-auth-lede">
-        ${u.email ? `The account for <b>${escape(u.email)}</b> is deactivated.` : "This account is deactivated."}
+      <p class="text-muted text-sm" style="margin-top:.5rem">
+        ${u.email ? `The account for <b style="color:var(--c-text)">${escape(u.email)}</b> is deactivated.` : "This account is deactivated."}
         Reactivate it to use ShiftHub again — your data is still here.</p>
     </div>
-    <div class="field sh-reactivate-field"><label>Your password</label>
+    <div class="field mt-4" style="text-align:left"><label>Your password</label>
       <input class="input" type="password" data-reactivate-password
              autocomplete="current-password" placeholder="Confirm your password" /></div>
     <div class="flex flex-col gap-2 mt-4">
