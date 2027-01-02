@@ -150,12 +150,13 @@ def detect_intent(message: str, role: str = "") -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 _KV_KEYS = ("cover note", "job type", "title", "city", "pay", "salary",
-            "shift", "time", "timing", "category", "type", "skills",
-            "description", "address", "deadline", "note")
+            "tankhwah", "tankha", "shift", "time", "timing", "category",
+            "type", "skills", "description", "address", "deadline", "note")
 # Labels users also write without a colon ("pay 400/hr city: Karachi",
 # "time 5-9PM"). Restricted to value-shaped labels so prose like
 # "evening shift" or a title containing "type" is not eaten.
-_KV_BARE_KEYS = ("pay", "salary", "time", "timing", "shift", "city")
+_KV_BARE_KEYS = ("pay", "salary", "tankhwah", "tankha", "time",
+                 "timing", "shift", "city")
 # Long free-text values may legitimately contain commas; they end at
 # the next label or a newline instead of the first comma.
 _KV_LONG_KEYS = ("description", "cover note", "note", "address",
@@ -200,18 +201,42 @@ def _known_city(text: str) -> str:
     return ""
 
 
+# Pay as employers actually write it: "400/hr", "Rs 30,000/month",
+# "30k/month", "salary 30k", "give salary 30k per month",
+# "tankhwah 35k", "1.5 lakh monthly", "800/day". A bare amount with
+# no unit/multiplier only counts after a pay word (salary/pay/
+# tankhwah), so shift times ("5 to 12pm") are never read as pay.
+_PAY_AMOUNT = r"\d[\d,]*(?:\.\d+)?\s*(?:k|lakh|lac|hazar|thousand)?"
+_PAY_UNIT = (r"(?:/\s*(?:hr|hour|day|week|month)"
+             r"|per\s+(?:hour|day|week|month)"
+             r"|hourly|daily|weekly|monthly)")
 _PAY_RE = re.compile(
-    r"(negotiable|(?:rs\.?|pkr)?\s*\d[\d,]*\s*"
-    r"(?:-\s*(?:rs\.?|pkr)?\s*\d[\d,]*)?\s*"
-    r"(?:/\s*(?:hr|hour|day|week|month)|per\s+(?:hour|day|week|month)))",
+    r"(negotiable"
+    # Pay word + amount, unit optional: "salary 30k", "tankhwah 35000"
+    r"|\b(?:salary|pay|tankhwah|tankha|wages?)\b\s*(?:is|:|=)?\s*"
+    r"(?:rs\.?|pkr)?\s*" + _PAY_AMOUNT +
+    r"(?:\s*-\s*(?:rs\.?|pkr)?\s*" + _PAY_AMOUNT + r")?"
+    r"(?:\s*" + _PAY_UNIT + r")?"
+    # Amount with k/lakh multiplier, unit optional: "30k", "1.5 lakh/month"
+    r"|(?:rs\.?|pkr)?\s*\d[\d,]*(?:\.\d+)?\s*(?:k|lakh|lac|hazar|thousand)\b"
+    r"(?:\s*-\s*(?:rs\.?|pkr)?\s*" + _PAY_AMOUNT + r")?"
+    r"(?:\s*" + _PAY_UNIT + r")?"
+    # Plain amount must carry a unit: "400/hr", "Rs 30,000 per month"
+    r"|(?:rs\.?|pkr)?\s*\d[\d,]*\s*"
+    r"(?:-\s*(?:rs\.?|pkr)?\s*\d[\d,]*)?\s*" + _PAY_UNIT + r")",
     re.IGNORECASE)
-_UNIT = {"hr": "/hr", "hour": "/hr", "day": "/day",
-         "week": "/week", "month": "/month"}
+_UNIT = {"hr": "/hr", "hour": "/hr", "hourly": "/hr", "day": "/day",
+         "daily": "/day", "week": "/week", "weekly": "/week",
+         "month": "/month", "monthly": "/month"}
+_MULTIPLIER = {"k": 1000, "thousand": 1000, "hazar": 1000,
+               "lakh": 100000, "lac": 100000}
 
 
 def _normalize_pay(raw: str) -> str:
-    """'400 per hour' / 'Rs. 40,000 per month' -> 'Rs 400/hr' /
-    'Rs 40000/month'. Returns '' when nothing pay-like is present."""
+    """'400 per hour' / 'salary 30k/month' / 'Rs. 40,000 per month'
+    -> 'Rs 400/hr' / 'Rs 30000/month' / 'Rs 40000/month'. Employer-
+    given pay is always used as given; '' only when nothing pay-like
+    is present (caller may then suggest)."""
     text = " ".join(str(raw or "").split())
     if text.lower() == "negotiable":
         return "Negotiable"
@@ -227,10 +252,32 @@ def _normalize_pay(raw: str) -> str:
     found = m.group(1)
     if found.lower() == "negotiable":
         return "Negotiable"
-    amounts = [a.replace(",", "") for a in re.findall(r"\d[\d,]*", found)]
-    unit_m = re.search(r"(?:/|per\s+)(hr|hour|day|week|month)\b",
-                       found, re.IGNORECASE)
-    unit = _UNIT.get(unit_m.group(1).lower(), "/hr") if unit_m else "/hr"
+    parts = re.findall(
+        r"(\d[\d,]*(?:\.\d+)?)\s*(k|lakh|lac|hazar|thousand)?\b",
+        found, re.IGNORECASE)
+    amounts = []
+    for num, mult in parts:
+        value = float(num.replace(",", ""))
+        if mult:
+            value *= _MULTIPLIER[mult.lower()]
+        amounts.append(value)
+    # "30-35k/month": the trailing k applies to both ends.
+    if len(amounts) == 2 and not parts[0][1] and parts[1][1] \
+            and amounts[0] < 1000:
+        amounts[0] *= _MULTIPLIER[parts[1][1].lower()]
+    amounts = [str(int(round(a))) for a in amounts]
+    unit_m = re.search(
+        r"(?:/|per\s+)(hr|hour|day|week|month)\b"
+        r"|\b(hourly|daily|weekly|monthly)\b", found, re.IGNORECASE)
+    if unit_m:
+        unit = _UNIT[(unit_m.group(1) or unit_m.group(2)).lower()]
+    elif re.search(r"\b(salary|tankhwah|tankha)\b", found, re.IGNORECASE):
+        unit = "/month"  # salary/tankhwah is monthly unless stated
+    elif re.search(r"\b(k|lakh|lac|hazar|thousand)\b", found,
+                   re.IGNORECASE):
+        unit = "/month"  # bare "30k" from an employer means monthly
+    else:
+        unit = "/hr" if int(amounts[0]) < 2000 else "/month"
     return f"Rs {'-'.join(amounts)}{unit}"
 
 
@@ -285,7 +332,7 @@ def _clean_title(raw: str) -> str:
                          "krdo", "kardo", "kar do", "kar dein", "laga do",
                          "daal do", "post", "apply"):
         return ""
-    return title[:150]
+    return (title[:1].upper() + title[1:])[:150]
 
 
 def _clean_post_title(candidate: str, message: str = "") -> str:
@@ -300,7 +347,7 @@ def _clean_post_title(candidate: str, message: str = "") -> str:
                    flags=re.IGNORECASE)
     title = re.sub(r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b", " ", title,
                    flags=re.IGNORECASE)
-    title = re.sub(r"\b(pay|salary|rs|pkr|per|hour|hr)\b", " ", title,
+    title = re.sub(r"\b(give|giving|pay|salary|tankhwah|tankha|rs|pkr|per|hour|hr|monthly|daily|weekly|hourly)\b", " ", title,
                    flags=re.IGNORECASE)
     # The city actually named in the message (or in the candidate).
     for city in {_known_city(message), _known_city(candidate)} - {""}:
@@ -656,7 +703,7 @@ def _post_title(message: str, kv: dict) -> str:
     m = re.search(
         r"\b(?:post|create|publish|add)\s+(?:a\s+|an\s+|the\s+)?"
         r"(?:job|vacancy|posting|advert)?\s*(?:for\s+(?:a\s+|an\s+)?)?"
-        r"(.+?)(?=\s+in\s+[A-Z]|\s*[,.;:]|\s+pay\b|\s+shift\b|$)",
+        r"(.+?)(?=\s+in\s+[A-Z]|\s*[,.;:]|\s+(?:give|salary|tankhwah|pay)\b|\s+shift\b|$)",
         message, re.IGNORECASE)
     if m:
         title = _clean_post_title(m.group(1), message)
@@ -664,7 +711,7 @@ def _post_title(message: str, kv: dict) -> str:
             return title
     m = re.search(
         r"\b(?:hire|hiring|need|looking for|chahiye)\s+(?:a\s+|an\s+)?"
-        r"(.+?)(?=\s+in\s+[A-Z]|\s*[,.;:]|\s+pay\b|\s+shift\b|$)",
+        r"(.+?)(?=\s+in\s+[A-Z]|\s*[,.;:]|\s+(?:give|salary|tankhwah|pay)\b|\s+shift\b|$)",
         message, re.IGNORECASE)
     if m:
         title = _clean_post_title(m.group(1), message)
@@ -673,7 +720,7 @@ def _post_title(message: str, kv: dict) -> str:
     # "hire karna hai math teacher" / "math teacher chahiye Quetta mein"
     m = re.search(
         r"\bhire\s+(?:karna|karni)\s+(?:hai\s+)?(?:a\s+|an\s+|ek\s+)?"
-        r"(.+?)(?=\s+in\s+[A-Z]|\s+mein\b|\s*[,.;:]|\s+pay\b|$)",
+        r"(.+?)(?=\s+in\s+[A-Z]|\s+mein\b|\s*[,.;:]|\s+(?:give|salary|tankhwah|pay)\b|$)",
         message, re.IGNORECASE)
     if m:
         title = _clean_post_title(m.group(1), message)
@@ -702,7 +749,7 @@ def _post_title(message: str, kv: dict) -> str:
                           flags=re.IGNORECASE)
         rest = re.sub(
             r"\b(morning|afternoon|evening|night|flexible|weekend|shift|"
-            r"job|post|krdo|kardo|kar|do|mein|in|at|rs|pkr|per|hour|hr)\b",
+            r"job|post|krdo|kardo|kar|do|mein|in|at|rs|pkr|per|hour|hr|give|salary|tankhwah|tankha|pay|monthly)\b",
             " ", rest, flags=re.IGNORECASE)
         rest = " ".join(re.findall(r"[A-Za-z][A-Za-z&/ -]*", rest)).strip()
         if rest and len(rest.split()) <= 5:
@@ -746,8 +793,11 @@ def _post_fields(message: str, history, ai: dict) -> dict:
             fields["city"] = (kv_city or _known_city(text)
                               or _city_capture(text))
         if not fields["pay"]:
-            fields["pay"] = _normalize_pay(kv.get("pay")
-                                           or kv.get("salary") or text)
+            # Full text first: kv values split at commas, which would
+            # truncate "salary Rs 40,000 per month" to "Rs 40".
+            fields["pay"] = _normalize_pay(text) or _normalize_pay(
+                kv.get("pay") or kv.get("salary")
+                or kv.get("tankhwah") or kv.get("tankha") or "")
         if not fields["shift"]:
             fields["shift"] = _parse_shift(text, kv)
         if not fields["category"]:
