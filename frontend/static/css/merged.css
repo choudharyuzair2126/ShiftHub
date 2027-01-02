@@ -98,3 +98,57 @@
   --rose-100:#4c0519; --ochre-soft:#451a03; --sand:#292017;
   --cream-panel:#1c1917; --sage-panel:#12211a;
 }
+
+/* ===== v35 contrast + polish pass (WCAG-checked) =====
+   Worst offender: dark theme kept light --brand-50/100 tints as
+   backgrounds under near-white text (1.1-1.6:1, invisible). */
+:root{
+  --c-text-muted:#4f6178;              /* 4.3 -> 5.7 on tinted grounds */
+  --c-success:#047857; --c-warning:#b45309; --c-danger:#dc2626; --c-info:#0369a1;
+  --accent-500:#b45309; --accent-600:#92400e;
+  --mint-500:#047857; --sky-500:#0369a1; --rose-500:#e11d48;
+  --c-teal:#0f766e; --teal-500:#0f766e; --teal-600:#0f766e;
+  --c-cyan:#0e7490; --cyan:#0e7490; --cyan-500:#0e7490;
+  --c-orange:#b45309; --orange:#b45309; --ochre:#b45309;
+  --cat-cafe:#b45309; --cat-retail:#0369a1; --cat-tutoring:#0f766e;
+  --v-orange:#b45309; --va-orange:#c2410c;
+  /* white text on these gradients now >= 5:1 at every stop */
+  --grad-warm:linear-gradient(135deg,#b45309,#9a3412);
+  --v-grad-orange:var(--grad-warm); --vh-grad-warm:var(--grad-warm);
+  --va-grad-warm:var(--grad-warm); --vj-grad-warm:var(--grad-warm);
+  --grad-teal:linear-gradient(135deg,#0f766e,#115e59);
+  --v-grad-teal:var(--grad-teal); --vh-grad-teal:var(--grad-teal);
+  --grad-cool:linear-gradient(135deg,#0f766e,#155e75);
+  --va-grad-cool:var(--grad-cool); --vj-grad-cool:var(--grad-cool);
+  --vh-grad-cool:linear-gradient(135deg,#4338ca,#155e75);
+  --va-grad-approve:linear-gradient(135deg,#047857,#115e59);
+  --ring:0 0 0 3px rgba(67,56,202,.35);
+}
+[data-theme="dark"]{
+  --brand-50:#1e2044; --brand-100:#262a52;   /* was #eef2ff/#e0e7ff under white text */
+  --c-text-muted:#a8b6c8;
+  --c-success:#34d399; --c-warning:#fbbf24; --c-info:#38bdf8;
+  --ring:0 0 0 3px rgba(165,180,252,.45);
+}
+/* hero / chat-head small text on indigo gradient */
+.home-hero__note,.hero__note{color:#e0e7ff}
+.ap-chat-panel__sub{color:#e0e7ff}
+.hero__lead{color:#e6e9ff}
+/* stat labels on coloured blocks: full white, not 88% */
+.stat__label,.stat__sub,.admin-stat .stat__label{color:#fff}
+/* placeholders readable in both themes */
+.input::placeholder,.textarea::placeholder{color:var(--c-text-muted);opacity:1}
+/* disabled: still legible, clearly inactive */
+.btn:disabled,.btn[disabled]{opacity:.62;cursor:not-allowed;filter:saturate(.55)}
+/* focus: visible ring everywhere */
+:focus-visible{outline:2px solid var(--c-brand-text);outline-offset:2px}
+.btn:focus-visible,.nav__link:focus-visible,a:focus-visible{box-shadow:var(--ring)}
+/* polish: selection, scrollbar, chip/badge consistency, modal, skeleton */
+::selection{background:#c7d2fe;color:#1e1b4b}
+[data-theme="dark"] ::selection{background:#4338ca;color:#fff}
+html{scrollbar-color:#a5b4fc transparent}
+.badge,.chip{padding:.28rem .65rem;border-radius:999px;line-height:1.25}
+tbody tr{transition:background .12s ease}
+.modal-backdrop{background:rgba(15,23,42,.55)}
+.skeleton{background:linear-gradient(90deg,var(--c-bg-muted),var(--c-border),var(--c-bg-muted))}
+img{max-width:100%}
