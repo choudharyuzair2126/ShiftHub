@@ -6,23 +6,27 @@ export async function compressImageFile(file, { maxSide = 1280, quality = 0.75, 
   if (/\.(heic|heif)$/i.test(file.name || "") || /image\/hei[cf]/i.test(file.type || "")) {
     throw new Error("HEIC photos are not supported — please use JPG or PNG");
   }
-  if (!file.type.startsWith("image/")) return file; // e.g. PDF document: untouched by design
+  if (!String(file.type || "").startsWith("image/")) return file; // e.g. PDF document: untouched by design
 
   const bitmap = await loadBitmap(file);
-  let side = maxSide;
-  let q = quality;
-  let blob = await drawToBlob(bitmap, side, q);
+  let blob;
+  try {
+    let side = maxSide;
+    let q = quality;
+    blob = await drawToBlob(bitmap, side, q);
 
-  // Step quality down, then size down, until under the target (or limits hit).
-  while (blob && blob.size > targetBytes && q > 0.45) {
-    q -= 0.1;
-    blob = await drawToBlob(bitmap, side, q);
+    // Step quality down, then size down, until under the target (or limits hit).
+    while (blob && blob.size > targetBytes && q > 0.45) {
+      q -= 0.1;
+      blob = await drawToBlob(bitmap, side, q);
+    }
+    while (blob && blob.size > targetBytes && side > 800) {
+      side = Math.round(side * 0.8);
+      blob = await drawToBlob(bitmap, side, q);
+    }
+  } finally {
+    if (bitmap.close) bitmap.close(); // also on draw failure, not just success
   }
-  while (blob && blob.size > targetBytes && side > 800) {
-    side = Math.round(side * 0.8);
-    blob = await drawToBlob(bitmap, side, q);
-  }
-  if (bitmap.close) bitmap.close();
   if (!blob) {
     // Never fall back to the original image: it may carry EXIF/GPS.
     throw new Error("Could not process that image — please try another photo.");

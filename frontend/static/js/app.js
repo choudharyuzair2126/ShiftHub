@@ -31,7 +31,82 @@ let unreadNotifCount = 0;
 let notifPollInterval = null;
 let renderSeq = 0;
 let lastRenderedPath = null; // route of last painted page, for scroll handling
+let lastRenderedKey = null;  // path+query of last painted page (scroll memory key)
 if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+
+// Per-route scroll memory: list pages the user returns to (jobs
+// discovery, dashboard, messages, admin) reopen where they left
+// them — e.g. View job from far down the list, back, and the list
+// is at the same place. Detail/home/info/auth always open at top.
+const SCROLL_MEMORY_PATHS = new Set(["/jobs", "/dashboard", "/messages", "/admin"]);
+const scrollMemory = new Map(); // key (path+query) -> scrollY
+let scrollSaveQueued = false;
+let scrollRestoreCancel = null; // cancels an in-flight restore (user input / new nav)
+
+function currentScrollKey() {
+  const hash = window.location.hash.replace(/^#/, "") || "/";
+  const [path, qs = ""] = hash.split("?");
+  return { path, key: qs ? `${path}?${qs}` : path };
+}
+
+function saveScrollPosition() {
+  // Only save when the painted page is the one in the URL: during a
+  // navigation the hash has already changed but the old page (and
+  // its scroll position) is still on screen.
+  if (!lastRenderedKey || currentScrollKey().key !== lastRenderedKey) return;
+  if (!SCROLL_MEMORY_PATHS.has(lastRenderedPath)) return;
+  scrollMemory.set(lastRenderedKey, window.scrollY);
+}
+
+// Filter changes rewrite #/jobs?… via replaceState (no hashchange):
+// the painted page is now under a new scroll-memory key.
+window.addEventListener("sh-jobs-query-changed", () => {
+  if (lastRenderedPath === "/jobs") lastRenderedKey = currentScrollKey().key;
+});
+window.addEventListener("scroll", () => {
+  if (scrollSaveQueued || scrollRestoreCancel) return; // not while restoring
+  scrollSaveQueued = true;
+  requestAnimationFrame(() => { scrollSaveQueued = false; saveScrollPosition(); });
+}, { passive: true });
+
+// Restore a remembered position once the page is tall enough.
+// Dashboard/jobs content paints async, so retry for a few seconds;
+// any manual scroll input cancels so we never fight the user.
+function restoreScrollPosition(key, target, seq) {
+  if (scrollRestoreCancel) scrollRestoreCancel();
+  if (!target) { window.scrollTo(0, 0); return; }
+  let done = false;
+  const timers = [];
+  const onKey = (e) => {
+    if (["ArrowDown","ArrowUp","PageDown","PageUp","Home","End"," "].includes(e.key)) cleanup();
+  };
+  const cleanup = () => {
+    done = true;
+    timers.forEach(clearTimeout);
+    window.removeEventListener("wheel", cleanup);
+    window.removeEventListener("touchstart", cleanup);
+    window.removeEventListener("keydown", onKey);
+    if (scrollRestoreCancel === cleanup) scrollRestoreCancel = null;
+  };
+  scrollRestoreCancel = cleanup;
+  window.addEventListener("wheel", cleanup, { passive: true });
+  window.addEventListener("touchstart", cleanup, { passive: true });
+  window.addEventListener("keydown", onKey);
+  const attempt = (final) => {
+    if (done) return;
+    if (seq !== renderSeq || currentScrollKey().key !== key) { cleanup(); return; }
+    const maxScroll = Math.max(0,
+      document.documentElement.scrollHeight - window.innerHeight);
+    if (maxScroll >= target || final) {
+      window.scrollTo(0, Math.min(target, maxScroll));
+      cleanup(); // reached, or final clamped attempt: stop listening
+    }
+  };
+  requestAnimationFrame(() => attempt(false));
+  for (const ms of [50, 150, 300, 600, 1000, 1600, 2400]) {
+    timers.push(setTimeout(() => attempt(ms === 2400), ms));
+  }
+}
 
 const isAdmin = () => session.user?.role === "admin";
 const isSuspended = () => !!session.user?.is_suspended;
@@ -81,10 +156,14 @@ const routes = {
   "/verify": async (ctx) => {
     try {
       await authVM.verify(ctx.params.token);
+      if (router.current().path !== "/verify") return ""; // user moved on
       if (isSuspended()) window.location.hash = "#/suspended";
       else if (session.user && session.user.is_verified) window.location.hash = isAdmin() ? "#/admin" : "#/dashboard";
       else window.location.hash = "#/login";
-    } catch (e) { toast.error(e.message); window.location.hash = "#/login"; }
+    } catch (e) {
+      if (router.current().path !== "/verify") return "";
+      toast.error(e.message); window.location.hash = "#/login";
+    }
     return `<div class="container section"><p>Verifying…</p></div>`;
   },
 };
@@ -94,17 +173,23 @@ Object.entries(routes).forEach(([p, h]) => router.on(p, h));
 function refreshChat() {
   const mount = document.getElementById("chat-widget-root");
   if (!mount) return;
+  // Re-render replaces the input node: remember focus so typing flow
+  // (send -> reply -> type again) never needs a re-click.
+  const restoreFocus = document.activeElement?.matches?.("[data-chat-input]")
+    && mount.contains(document.activeElement);
   mount.innerHTML = renderChatWidget();
-  bindChatWidget(mount);
+  bindChatWidget(mount, { restoreFocus });
 }
 setChatRefresh(refreshChat);
 
+let pollInFlight = false;
 async function pollNotifications() {
-  if (!session.user || isSuspended() || session.user.is_deactivated) return;
-  const pollUserId = session.user.id;
+  if (pollInFlight || document.hidden || !session.user || isSuspended() || session.user.is_deactivated) return;
+  pollInFlight = true;
+  const cap = captureSession();
   try {
     const data = await api.get("/api/notifications/unread-count");
-    if (!session.user || Number(session.user.id) !== Number(pollUserId)) return;
+    if (!isSessionCurrent(cap)) return;
     const unread = Number(data?.unread_count ?? 0);
     
     if (unread !== unreadNotifCount) {
@@ -119,9 +204,12 @@ async function pollNotifications() {
         }
       }
     }
-  } catch {}
+  } catch {} finally { pollInFlight = false; }
 }
 
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && notifPollInterval) pollNotifications(); // catch up at once
+});
 function startNotificationPolling() {
   if (!session.user || isSuspended() || session.user.is_deactivated || notifPollInterval) return;
   pollNotifications();
@@ -146,6 +234,9 @@ function clearPerUserState() {
   clearConversationsState();
   clearNotificationState(); // panel list/filter/seen ids are per-user
   chatVM.reset();          // AI chat history/draft
+  try { sessionStorage.removeItem("sh_contact_prefill"); } catch {} // report draft is per-user
+  scrollMemory.clear();    // remembered positions belong to previous session
+  if (scrollRestoreCancel) scrollRestoreCancel();
 }
 window.addEventListener("sh-session-expired", () => { stopNotificationPolling(); clearPerUserState(); });
 // Login/register while signed in as someone else, logout, identity change:
@@ -204,19 +295,21 @@ window.addEventListener("refresh-notifications", () => {
 function navHTML() {
   const u = session.user;
   const isActive = (path) => window.location.hash.replace(/^#/, "").startsWith(path) ? "is-active" : "";
+  const current = (path) => isActive(path) ? ' aria-current="page"' : "";
   return `
+  <button type="button" class="skip-link" data-skip-link>Skip to content</button>
   <header class="nav">
     <div class="container nav__inner">
       <a href="${isSuspended() ? "#/suspended" : "#/"}" class="brand"><span class="brand__mark">S</span> ShiftHub</a>
-      <nav class="nav__links">
-        ${isSuspended() ? `<a class="nav__link ${isActive("/suspended")}" href="#/suspended">Account status</a>` : u?.is_deactivated ? `<a class="nav__link ${isActive("/deactivated")}" href="#/deactivated">Reactivate account</a>` : u && u.role === "admin" ? `<a class="nav__link ${isActive("/admin")}" href="#/admin">Admin Panel</a>` : `
-        <a class="nav__link ${isActive("/jobs")}" href="#/jobs">Jobs</a>
-        ${u ? `<a class="nav__link ${isActive("/dashboard")}" href="#/dashboard">Dashboard</a>
-        <a class="nav__link ${isActive("/messages")}" href="#/messages">Messages</a>` : ""}`}
+      <nav class="nav__links" aria-label="Primary">
+        ${isSuspended() ? `<a class="nav__link ${isActive("/suspended")}"${current("/suspended")} href="#/suspended">Account status</a>` : u?.is_deactivated ? `<a class="nav__link ${isActive("/deactivated")}"${current("/deactivated")} href="#/deactivated">Reactivate account</a>` : u && u.role === "admin" ? `<a class="nav__link ${isActive("/admin")}"${current("/admin")} href="#/admin">Admin Panel</a>` : `
+        <a class="nav__link ${isActive("/jobs")}"${current("/jobs")} href="#/jobs">Jobs</a>
+        ${u ? `<a class="nav__link ${isActive("/dashboard")}"${current("/dashboard")} href="#/dashboard">Dashboard</a>
+        <a class="nav__link ${isActive("/messages")}"${current("/messages")} href="#/messages">Messages</a>` : ""}`}
       </nav>
       <div class="nav__spacer"></div>
       <div class="nav__actions">
-        <button class="btn btn--icon btn--ghost" data-theme-toggle title="Toggle theme">🌙</button>
+        <button type="button" class="btn btn--icon btn--ghost" data-theme-toggle title="Toggle theme" aria-label="Toggle dark mode" aria-pressed="false">🌙</button>
         
         <div id="notif-bell-root">${isSuspended() || u?.is_deactivated ? "" : renderNotificationBell(unreadNotifCount)}</div>
 
@@ -268,6 +361,15 @@ function escape(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&am
 async function render() {
   const seq = ++renderSeq;
   const { path } = router.current();
+  const { key } = currentScrollKey();
+  // Leaving a remembered page: capture its final position under the
+  // OLD key (hash already changed, old page still on screen). The
+  // scroll listener keeps this updated too; this catches the last bit.
+  if (lastRenderedKey && key !== lastRenderedKey
+      && SCROLL_MEMORY_PATHS.has(lastRenderedPath)) {
+    scrollMemory.set(lastRenderedKey, window.scrollY);
+  }
+  if (scrollRestoreCancel) scrollRestoreCancel(); // new nav supersedes restore
   closeModalRoot();
 
   // One guard, one precedence: suspended beats deactivated, so a
@@ -317,7 +419,13 @@ async function render() {
     const currentResults = document.getElementById("jobs-results");
     if (freshResults && currentResults) {
       currentResults.innerHTML = freshResults.innerHTML;
-      lastRenderedPath = path; // same page: keep scroll where the user is
+      // Same query: keep scroll where the user is. Changed query
+      // (new filter set via hash): back to the top of the results.
+      if (key !== lastRenderedKey) {
+        currentResults.scrollIntoView({ block: "start" });
+      }
+      lastRenderedPath = path;
+      lastRenderedKey = key;
       bindJobs();
       if (session.user) startNotificationPolling(); else stopNotificationPolling();
       return;
@@ -326,21 +434,37 @@ async function render() {
 
   app.innerHTML = `
     ${navHTML()}
-    <main id="view-root">${html}</main>
+    <main id="view-root" tabindex="-1">${html}</main>
     ${footerHTML()}
     <div id="chat-widget-root">${isSuspended() || session.user?.is_deactivated ? "" : renderChatWidget()}</div>
   `;
 
-  // New page opens at the top. Without this the browser keeps the
-  // previous page's scroll position, so e.g. View job from far down
-  // the jobs list landed mid-page on Similar jobs. Same-route
+  // New page opens at the top — except remembered list pages
+  // (jobs/dashboard/messages/admin), which reopen where the user
+  // left them. Without the top rule the browser keeps the previous
+  // page's scroll position, so e.g. View job from far down the
+  // jobs list landed mid-page on Similar jobs. Same-route
   // re-renders (fake hashchange after a dashboard action, live
-  // refresh) keep the user's place.
-  if (path !== lastRenderedPath) window.scrollTo(0, 0);
+  // refresh) keep the user's place untouched.
+  if (key !== lastRenderedKey) {
+    const remembered = SCROLL_MEMORY_PATHS.has(path)
+      ? scrollMemory.get(key) : undefined;
+    if (remembered) restoreScrollPosition(key, remembered, seq);
+    else window.scrollTo(0, 0);
+  }
+  const navigated = lastRenderedKey !== null && key !== lastRenderedKey;
   lastRenderedPath = path;
+  lastRenderedKey = key;
+  // SPA navigation: move focus to the new page for keyboard/SR users
+  // (preventScroll so scroll-memory restore above still wins).
+  if (navigated && !document.querySelector("#modal-root .modal-backdrop")) {
+    document.getElementById("view-root")?.focus({ preventScroll: true });
+  }
 
   document.querySelectorAll("[data-theme-toggle]").forEach(btn => {
-    btn.textContent = document.documentElement.getAttribute("data-theme") === "dark" ? "☀️" : "🌙";
+    const dark = document.documentElement.getAttribute("data-theme") === "dark";
+    btn.textContent = dark ? "☀️" : "🌙";
+    btn.setAttribute("aria-pressed", String(dark));
     btn.addEventListener("click", toggleTheme);
   });
   document.querySelector("[data-retry-render]")?.addEventListener("click", () => render());
@@ -373,6 +497,17 @@ function handleLogout() {
 }
 
 function bindForms() {
+  // Register: employer role reveals the company-name field.
+  document.querySelectorAll("[data-role-select]").forEach(sel => {
+    if (sel.dataset.bound === "1") return;
+    sel.dataset.bound = "1";
+    const sync = () => {
+      const field = document.getElementById("company-name-field");
+      if (field) field.style.display = sel.value === "employer" ? "grid" : "none";
+    };
+    sel.addEventListener("change", sync);
+    sync();
+  });
   const loadingText = { login: "Logging in…", register: "Creating account…", forgot: "Sending…", reset: "Resetting…" };
   document.querySelectorAll("[data-form]").forEach(form => {
     form.addEventListener("submit", async (e) => {
@@ -447,8 +582,11 @@ function toggleTheme() {
   const root = document.documentElement;
   const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
   root.setAttribute("data-theme", next);
-  localStorage.setItem("sh_theme", next);
-  document.querySelectorAll("[data-theme-toggle]").forEach(b => b.textContent = next === "dark" ? "☀️" : "🌙");
+  try { localStorage.setItem("sh_theme", next); } catch {}
+  document.querySelectorAll("[data-theme-toggle]").forEach(b => {
+    b.textContent = next === "dark" ? "☀️" : "🌙";
+    b.setAttribute("aria-pressed", String(next === "dark"));
+  });
 }
 
 let booting = true;
@@ -469,12 +607,14 @@ async function boot() {
     const app = document.getElementById("app");
     app.innerHTML = `
       ${navHTML()}
-      <main id="view-root"></main>
+      <main id="view-root" tabindex="-1"></main>
       ${footerHTML()}
       <div id="chat-widget-root">${renderChatWidget()}</div>
     `;
     document.querySelectorAll("[data-theme-toggle]").forEach(btn => {
-      btn.textContent = document.documentElement.getAttribute("data-theme") === "dark" ? "☀️" : "🌙";
+      const dark = document.documentElement.getAttribute("data-theme") === "dark";
+    btn.textContent = dark ? "☀️" : "🌙";
+    btn.setAttribute("aria-pressed", String(dark));
       btn.addEventListener("click", toggleTheme);
     });
     document.querySelectorAll("[data-logout]").forEach(b => b.addEventListener("click", handleLogout)); // nav + verify-pending buttons
@@ -486,10 +626,15 @@ async function boot() {
     try { await jobsView(); } catch (err) {
       if (bootSeq === renderSeq && !navDuringBoot) {
       const root = document.getElementById("view-root");
-      if (root) root.innerHTML = `<div class="container section"><div class="empty"><div class="empty__icon">⚠️</div><h3>Could not load jobs</h3><p>${escape(err.message || "Please try again.")}</p><button class="btn btn--primary mt-4" onclick="location.reload()">Try again</button></div></div>`;
+      if (root) { root.innerHTML = `<div class="container section"><div class="empty"><div class="empty__icon">⚠️</div><h3>Could not load jobs</h3><p>${escape(err.message || "Please try again.")}</p><button class="btn btn--primary mt-4" data-reload>Try again</button></div></div>`;
+      root.querySelector("[data-reload]")?.addEventListener("click", () => location.reload());
+      }
       }
     }
-    lastRenderedPath = "/jobs";
+    if (!navDuringBoot) {
+      lastRenderedPath = "/jobs";
+      lastRenderedKey = currentScrollKey().key;
+    }
     if (bootSeq === renderSeq && !navDuringBoot) bindJobs();
   } else {
     await render();
@@ -507,5 +652,32 @@ async function boot() {
   const loader = document.getElementById("app-loading");
   if (loader) { loader.classList.add("is-hidden"); setTimeout(() => loader.remove(), 400); }
 }
+
+document.addEventListener("click", (e) => {
+  if (e.target.closest?.("[data-skip-link]")) {
+    document.getElementById("view-root")?.focus();
+  }
+});
+// Cross-tab session/theme sync: signing out (or in as someone else)
+// in another tab must not leave this tab showing the old user with
+// the new token. Reloading re-boots with the stored session.
+window.addEventListener("storage", (e) => {
+  if (e.key === "sh_token" && (e.newValue || "") !== (session.token || "")) {
+    location.reload();
+  } else if (e.key === "sh_theme") {
+    const next = e.newValue === "dark" ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", next);
+    document.querySelectorAll("[data-theme-toggle]").forEach(b => {
+      b.textContent = next === "dark" ? "☀️" : "🌙";
+      b.setAttribute("aria-pressed", String(next === "dark"));
+    });
+  }
+});
+// Avatar images: a failed load removes the <img>, revealing initials
+// (delegated; replaces the old inline onerror so CSP can forbid it).
+document.addEventListener("error", (e) => {
+  const el = e.target;
+  if (el && el.tagName === "IMG" && el.closest(".avatar")) el.remove();
+}, true);
 
 boot();

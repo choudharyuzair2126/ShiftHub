@@ -11,7 +11,7 @@ export function renderChatWidget() {
   const { open, loading, history, draft, proposalBusy } = chatVM;
   return `
     ${open ? `
-      <div class="chat-panel">
+      <div class="chat-panel" role="region" aria-label="ShiftHub Assistant chat">
         <div class="chat-panel__head">
           <div style="display:flex;align-items:center;gap:.6rem">
             <div class="brand__mark" style="width:28px;height:28px;font-size:.75rem">AI</div>
@@ -20,9 +20,9 @@ export function renderChatWidget() {
               <div style="font-size:.72rem;opacity:.85">Powered by AI</div>
             </div>
           </div>
-          <button class="btn btn--icon" data-chat-close style="background:rgba(255,255,255,.15);color:#fff">✕</button>
+          <button type="button" class="btn btn--icon" data-chat-close aria-label="Close chat" style="background:rgba(255,255,255,.15);color:#fff">✕</button>
         </div>
-        <div class="chat-panel__body" id="chat-body">
+        <div class="chat-panel__body" id="chat-body" aria-live="polite">
           ${history.map(h => `
             <div class="chat-bubble chat-bubble--${h.role === "user" ? "user" : "ai"}">${h.role === "user" ? escapeHtml(h.content) : renderAssistantHtml(h.content)}</div>
             ${h.proposal ? renderProposalCard(h.proposal, proposalBusy) : ""}
@@ -30,7 +30,7 @@ export function renderChatWidget() {
           ${loading ? `<div class="chat-bubble chat-bubble--ai">Typing…</div>` : ""}
         </div>
         <form class="chat-panel__input" data-chat-form>
-          <input class="input" placeholder="Ask about jobs…" data-chat-input autocomplete="off" maxlength="1000" value="${escapeHtml(draft || "")}" />
+          <input class="input" placeholder="Ask about jobs…" aria-label="Ask about jobs" data-chat-input autocomplete="off" maxlength="1000" value="${escapeHtml(draft || "")}" />
           <button class="btn btn--primary" type="submit" ${loading ? "disabled" : ""}>Send</button>
         </form>
       </div>
@@ -110,14 +110,14 @@ function formatExpiry(expiresAt) {
 }
 
 function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, c => ({
+  return String(s ?? "").replace(/[&<>"']/g, c => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   }[c]));
 }
 
 let wasOpen = false; // focus the input only when the panel opens, not every render
 
-export function bindChatWidget(root) {
+export function bindChatWidget(root, { restoreFocus = false } = {}) {
   // FAB — open via VM method so refresh fires
   const open = root.querySelector("[data-chat-open]");
   if (open) open.addEventListener("click", () => { chatVM.toggle(); });
@@ -152,7 +152,11 @@ export function bindChatWidget(root) {
   const input = root.querySelector("[data-chat-input]");
   if (input) {
     input.addEventListener("input", e => { chatVM.draft = e.target.value; });
-    if (chatVM.open && !wasOpen) input.focus(); // opening only: don't steal focus on re-renders
+    if (chatVM.open && (!wasOpen || restoreFocus)) {
+      input.focus();
+      const end = input.value.length;
+      try { input.setSelectionRange(end, end); } catch {}
+    }
   }
   wasOpen = chatVM.open;
 

@@ -28,7 +28,8 @@ function normalizeConversation(c) {
     name: c.other_name || c.other_person_name
       || (isStudent ? (c.company_name || c.employer_name) : c.student_name) || "Chat",
     jobTitle: c.job_title || c.title || "Job application",
-    lastMessage: c.last_message?.content || c.last_message || c.last_content || "",
+    lastMessage: typeof c.last_message === "string" ? c.last_message
+      : (c.last_message?.content || c.last_content || ""),
     lastAt: c.last_message_at || c.updated_at || c.created_at || "",
     unread: Number(c.unread_count ?? c.unread ?? 0) || 0,
     blockedByMe: !!c.blocked_by_me,
@@ -41,7 +42,10 @@ function normalizeConversation(c) {
 async function fetchConversations(offset) {
   const data = await api.get(`/api/messages/conversations?limit=${PAGE}&offset=${offset}`);
   const page = normalizePage(data, { keys: ["conversations"], limit: PAGE, offset });
-  return { rows: page.rows.map(normalizeConversation).filter(r => r.appId), hasMore: page.hasMore };
+  // rawCount: offset must advance by rows the SERVER sent, not the
+  // filtered count, or invalid rows cause repeats/skips.
+  return { rows: page.rows.map(normalizeConversation).filter(r => r.appId),
+           rawCount: page.rows.length, hasMore: page.hasMore };
 }
 
 async function fallbackConversations() {
@@ -54,18 +58,17 @@ async function fallbackConversations() {
   // Employer: applications across their (first page of) jobs.
   const jobsData = await api.get("/api/jobs/employer/mine?limit=20&offset=0");
   const jobs = normalizePage(jobsData, { keys: ["jobs"], limit: 20 }).rows;
-  const all = [];
-  for (const job of jobs.slice(0, 20)) {
+  // Parallel (was 20 sequential round-trips); one job failing must
+  // not blank the inbox.
+  const perJob = await Promise.all(jobs.slice(0, 20).map(async (job) => {
     try {
-      const data = await api.get(`/api/applications/job/${job.id}?limit=50&offset=0`);
-      for (const a of normalizePage(data, { keys: ["applications"], limit: 50 }).rows) {
-        if (a.status !== "withdrawn") {
-          all.push(normalizeConversation({ ...a, job_title: a.job_title || job.title }));
-        }
-      }
-    } catch { /* one job failing must not blank the inbox */ }
-  }
-  return all;
+      const data = await api.get(`/api/applications/job/${encodeURIComponent(job.id)}?limit=50&offset=0`);
+      return normalizePage(data, { keys: ["applications"], limit: 50 }).rows
+        .filter(a => a.status !== "withdrawn")
+        .map(a => normalizeConversation({ ...a, job_title: a.job_title || job.title }));
+    } catch { return []; }
+  }));
+  return perJob.flat();
 }
 
 export function clearConversationsState() { seq++; state = { rows: [], offset: 0, hasMore: false, loadingMore: false, fallback: false }; }
@@ -131,20 +134,22 @@ async function load(mySeq, cap) {
   if (!list) return;
   try {
     let result;
+    let usedFallback = false;
     try {
       result = await fetchConversations(0);
     } catch (e) {
       if (e.status !== 404 && e.status !== 405) throw e;
-      state.fallback = true;
+      usedFallback = true;
       result = { rows: await fallbackConversations(), hasMore: false };
     }
     if (mySeq !== seq || !list.isConnected || !isSessionCurrent(cap)) return;
+    state.fallback = usedFallback;
     state.rows = result.rows;
-    state.offset = result.rows.length;
+    state.offset = result.rawCount ?? result.rows.length;
     state.hasMore = result.hasMore && !state.fallback;
     paint(list, mySeq, cap);
   } catch (e) {
-    if (mySeq !== seq || !list.isConnected) return;
+    if (mySeq !== seq || !list.isConnected || !isSessionCurrent(cap)) return;
     list.innerHTML = `<div class="empty"><p class="text-danger">Could not load conversations. ${escape(e.message || "")}</p>
       <button class="btn btn--primary btn--sm mt-2" data-conv-retry>Try again</button></div>`;
     list.querySelector("[data-conv-retry]")?.addEventListener("click", () => load(mySeq, cap));
@@ -186,21 +191,23 @@ function paint(list, mySeq, cap) {
   list.querySelector("[data-conv-more]")?.addEventListener("click", async (e) => {
     const btn = e.currentTarget;
     if (btn.disabled || state.loadingMore) return;
+    const stateAtStart = state;
     state.loadingMore = true;
     btn.disabled = true; btn.textContent = "Loading…";
     try {
-      const result = await fetchConversations(state.offset);
-      if (mySeq !== seq || !list.isConnected || !isSessionCurrent(cap)) return;
+      const result = await fetchConversations(stateAtStart.offset);
+      if (mySeq !== seq || !list.isConnected || !isSessionCurrent(cap)
+          || state !== stateAtStart) return;
       const seen = new Set(state.rows.map(r => r.appId));
       const fresh = result.rows.filter(r => !seen.has(r.appId));
       state.rows = [...state.rows, ...fresh];
-      state.offset += result.rows.length;
+      state.offset += result.rawCount ?? result.rows.length;
       state.hasMore = result.hasMore && fresh.length > 0;
       paint(list, mySeq, cap);
     } catch (err) {
       if (isSessionCurrent(cap)) toast.error(err.message || "Could not load more conversations.");
       if (btn.isConnected) { btn.disabled = false; btn.textContent = "Load more conversations"; }
-    } finally { state.loadingMore = false; }
+    } finally { if (state === stateAtStart) state.loadingMore = false; }
   });
 }
 

@@ -1,9 +1,7 @@
 """Response helpers that must not leak stored private paths."""
-from typing import Optional
-
-from .models import Application, Job, User, deadline_is_expired
+from .models import Job, User, deadline_is_expired
 from .shift import normalize_shift
-from .schemas import (ApplicationOut, JobOut, UserOut, normalize_email_prefs)
+from .schemas import JobOut, UserOut, normalize_email_prefs
 
 
 def user_out(user: User) -> UserOut:
@@ -41,14 +39,3 @@ def job_out(job: Job, is_saved: bool = False, saved_at=None) -> JobOut:
         out.saved_at = saved_at
     return out
 
-
-def application_out(application: Application,
-                    timeline: Optional[list] = None) -> ApplicationOut:
-    """ApplicationOut; the applications router may pass a preloaded
-    timeline ([{event, created_at, note}] or ApplicationEvent rows),
-    otherwise it is read from application.events."""
-    out = ApplicationOut.model_validate(application)
-    if timeline is not None:
-        out.timeline = ApplicationOut.model_validate(
-            {**out.model_dump(), "timeline": timeline}).timeline
-    return out

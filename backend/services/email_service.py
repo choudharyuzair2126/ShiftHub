@@ -17,8 +17,6 @@ from concurrent.futures import ThreadPoolExecutor
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from email.utils import formataddr
-from typing import Optional
-
 import httpx
 
 from ..config import get_settings
@@ -73,18 +71,32 @@ def _send_email_sync(to: str, subject: str, html: str, to_name: str = "") -> boo
 _email_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="shifthub-email")
 # ThreadPoolExecutor's internal queue is unbounded; bound pending work so a
 # mail-provider outage + request flood can't grow memory without limit.
-_email_slots = threading.BoundedSemaphore(100)
+# Two tiers: bulk mail (job alerts, broadcasts, application updates) may
+# use at most 80 of the 120 slots, so 40 slots are always reserved for
+# essential mail (verify/reset/email-change links, account-security and
+# moderation decisions). Before this, a job-alert flood could fill the
+# single queue and a password-reset email — whose token had already been
+# rotated, killing the previous link — was silently dropped.
+_email_slots = threading.BoundedSemaphore(120)
+_bulk_slots = threading.BoundedSemaphore(80)
 
 
-def send_email(to: str, subject: str, html: str, to_name: str = "") -> bool:
-    """Queue the email on a bounded pool (max 4 threads, max 100 queued)
+def send_email(to: str, subject: str, html: str, to_name: str = "",
+               essential: bool = False) -> bool:
+    """Queue the email on a bounded pool (max 4 threads, max 120 queued)
     so requests never block on Brevo/SMTP latency. Excess mail is dropped
-    (logged) rather than queued forever."""
+    (logged) rather than queued forever. essential=True mail can use the
+    reserved slots bulk mail cannot touch."""
     # Sanitize header-bound values once, for every caller/transport.
     to = clean_header_value(to, 254)
     to_name = clean_header_value(to_name, 120)
     subject = clean_header_value(subject, 200)
+    if not essential and not _bulk_slots.acquire(blocking=False):
+        print(f"⚠️  Email queue full; dropping email to <{to}> Subject: {subject}")
+        return False
     if not _email_slots.acquire(blocking=False):
+        if not essential:
+            _bulk_slots.release()
         print(f"⚠️  Email queue full; dropping email to <{to}> Subject: {subject}")
         return False
     def _run():
@@ -95,10 +107,14 @@ def send_email(to: str, subject: str, html: str, to_name: str = "") -> bool:
                   f"{type(e).__name__}: {e}")
         finally:
             _email_slots.release()
+            if not essential:
+                _bulk_slots.release()
     try:
         _email_pool.submit(_run)
     except Exception:
         _email_slots.release()
+        if not essential:
+            _bulk_slots.release()
         return False
     return True
 
@@ -111,7 +127,7 @@ def _send_via_brevo_api(to: str, to_name: str, subject: str, html: str) -> bool:
     payload = {
         "sender": {
             "name": clean_header_value(settings.BREVO_SENDER_NAME, 120),
-            "email": settings.BREVO_SENDER_EMAIL,
+            "email": clean_header_value(settings.BREVO_SENDER_EMAIL, 254),
         },
         "to": [
             {"email": to, "name": to_name or to}
@@ -189,10 +205,10 @@ def verification_email(name: str, link: str) -> str:
       <h2 style="color:#4f46e5;margin:0 0 12px">Welcome to ShiftHub, {_html.escape(name or "")} 👋</h2>
       <p style="color:#334155;line-height:1.6">Please confirm your email to activate your account.</p>
       <p style="text-align:center;margin:28px 0">
-        <a href="{link}" style="background:#4f46e5;color:#fff;padding:14px 26px;border-radius:10px;text-decoration:none;font-weight:600;display:inline-block">Verify Email</a>
+        <a href="{_html.escape(link, quote=True)}" style="background:#4f46e5;color:#fff;padding:14px 26px;border-radius:10px;text-decoration:none;font-weight:600;display:inline-block">Verify Email</a>
       </p>
       <p style="color:#64748b;font-size:13px">Or paste this link into your browser:<br>
-        <a href="{link}" style="color:#4f46e5;word-break:break-all">{link}</a>
+        <a href="{_html.escape(link, quote=True)}" style="color:#4f46e5;word-break:break-all">{link}</a>
       </p>
       <hr style="border:none;border-top:1px solid #e2e8f0;margin:24px 0">
       <p style="color:#94a3b8;font-size:12px;text-align:center">
@@ -207,7 +223,7 @@ def reset_email(name: str, link: str) -> str:
       <h2 style="color:#4f46e5;margin:0 0 12px">Reset your password</h2>
       <p style="color:#334155;line-height:1.6">Hi {_html.escape(name or "")}, we received a request to reset your ShiftHub password.</p>
       <p style="text-align:center;margin:28px 0">
-        <a href="{link}" style="background:#4f46e5;color:#fff;padding:14px 26px;border-radius:10px;text-decoration:none;font-weight:600;display:inline-block">Reset Password</a>
+        <a href="{_html.escape(link, quote=True)}" style="background:#4f46e5;color:#fff;padding:14px 26px;border-radius:10px;text-decoration:none;font-weight:600;display:inline-block">Reset Password</a>
       </p>
       <p style="color:#64748b;font-size:13px">
         This link expires in <strong>30 minutes</strong>.
@@ -384,10 +400,6 @@ def admin_demoted_email(name: str) -> str:
 # turned off by the user (User.email_prefs JSON; missing = True).
 
 EMAIL_PREF_KEYS = ("application_updates", "interview", "announcements")
-
-
-def default_email_prefs() -> dict:
-    return {key: True for key in EMAIL_PREF_KEYS}
 
 
 def email_pref(user, key: str) -> bool:

@@ -316,3 +316,20 @@ tbody tr:hover td { background: var(--c-bg-soft); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+/* Anchor/scrollIntoView targets clear the sticky nav */
+#jobs-results { scroll-margin-top: calc(var(--nav-h, 64px) + 12px); }
+
+/* Skip link: off-screen until keyboard-focused */
+.skip-link {
+  position: fixed; top: -100px; left: 1rem; z-index: 10000;
+  background: var(--brand-600); color: #fff; border: none; cursor: pointer;
+  padding: .6rem 1rem; border-radius: var(--radius-pill); font-weight: 600;
+}
+.skip-link:focus-visible { top: 1rem; }
+/* Visually hidden but keyboard-focusable (avatar file input) */
+.visually-hidden {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap;
+}
+label.btn:focus-within { outline: 2px solid var(--brand-500); outline-offset: 2px; }

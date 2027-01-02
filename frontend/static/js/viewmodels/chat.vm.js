@@ -64,6 +64,10 @@ export function announceActionResult(result, fallbackType) {
     { jobId: result.job_id ?? null, applicationId: result.application_id ?? null, source: "ai" });
 }
 
+const MAX_HISTORY = 60; // re-render cost stays bounded in long chats
+const trimHistory = (h) => h.length > MAX_HISTORY
+  ? [h[0], ...h.slice(-(MAX_HISTORY - 1))] : h;
+
 export const chatVM = {
   open: false,
   loading: false,
@@ -104,7 +108,7 @@ export const chatVM = {
     const gen = chatGeneration;
     const cap = captureSession();
     const stale = () => gen !== chatGeneration || !isSessionCurrent(cap);
-    this.history = [...this.history, { role: "user", content: msg }];
+    this.history = trimHistory([...this.history, { role: "user", content: msg }]);
     this.draft = "";
     this.loading = true;
     _refresh();
@@ -122,16 +126,16 @@ export const chatVM = {
       const base = proposal
         ? this.history.map(h => h.proposal ? { role: h.role, content: h.content } : h)
         : this.history;
-      this.history = [...base, {
+      this.history = trimHistory([...base, {
         role: "assistant",
         content: res?.reply || "…",
         ...(proposal ? { proposal } : {}),
-      }];
+      }]);
       // Typed confirmation ("yes post") executed server-side.
       announceActionResult(res?.action_result);
     } catch (e) {
       if (stale()) return;
-      this.history = [...this.history, { role: "assistant", content: "Sorry, I couldn't respond right now." }];
+      this.history = trimHistory([...this.history, { role: "assistant", content: "Sorry, I couldn't respond right now." }]);
     } finally {
       if (gen === chatGeneration) {
         this.loading = false;
@@ -163,7 +167,7 @@ export const chatVM = {
         h.proposal?.id === proposal.id ? { role: h.role, content: h.content } : h);
     };
     const appendAssistant = (content) => {
-      this.history = [...this.history, { role: "assistant", content }];
+      this.history = trimHistory([...this.history, { role: "assistant", content }]);
     };
 
     try {

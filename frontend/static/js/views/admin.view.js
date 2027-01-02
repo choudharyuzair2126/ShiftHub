@@ -29,11 +29,12 @@ export function clearAdminState() {
   verificationSearch = "";
   contactSearch = ""; contactFilter = "all"; contactSubject = "";
   applicationsSearch = ""; auditSearch = ""; auditAction = ""; knownAuditActions.clear();
+  adminJobsById.clear(); // job rows carry employer email/address: drop on logout/session change
   revokeThumbnails();
 }
 window.addEventListener("hashchange", () => {
   const path = window.location.hash.replace(/^#/, "").split("?")[0];
-  if (path !== "/admin") revokeThumbnails();
+  if (path !== "/admin") { revokeThumbnails(); adminJobsById.clear(); }
 });
 const debounce = (fn, ms = 300) => {
   let timer = null;
@@ -53,7 +54,7 @@ async function openPrivateFile(fileId) {
   const stillOpen = () => isSessionCurrent(cap)
     && session.user?.role === "admin" && onAdminPage();
   const win = window.open("", "_blank"); // synchronously: popup-blocker safe
-  if (win) { try { win.document.write("<p style='font-family:sans-serif'>Loading…</p>"); } catch {} }
+  if (win) win.opener = null;
   try {
     const url = await verificationVM.fileObjectUrl(fileId);
     if (!stillOpen()) { // logged out / left admin meanwhile: never open
@@ -115,9 +116,9 @@ export async function adminDashboardView() {
     <h1 class="mt-2">ShiftHub Admin</h1>
     <p class="text-muted">Review verification requests, manage users and jobs. Every action is recorded in the audit log.</p>
     <div id="admin-stats" class="grid grid--3 mb-6"><p class="text-muted">Loading stats…</p></div>
-    <div class="flex gap-2 mb-6" style="flex-wrap:wrap" id="admin-tabs">
+    <div class="flex gap-2 mb-6" style="flex-wrap:wrap" id="admin-tabs" role="tablist" aria-label="Admin sections">
       ${[["verifications", "Verification queue"], ["users", "Users"], ["jobs", "Jobs"], ["contact", "Contact Messages"], ["applications", "Applications"], ["audit", "Audit log"], ["broadcast", "Broadcast"], ["account", "Account"]]
-        .map(([key, label]) => `<button class="btn btn--sm ${key === activeTab ? "btn--primary" : "btn--ghost"}" data-admin-tab="${key}">${label}</button>`).join("")}
+        .map(([key, label]) => `<button type="button" role="tab" aria-selected="${key === activeTab}" class="btn btn--sm ${key === activeTab ? "btn--primary" : "btn--ghost"}" data-admin-tab="${key}">${label}</button>`).join("")}
     </div>
     <div id="admin-content"><p class="text-muted">Loading…</p></div>
   </div></section>`;
@@ -130,8 +131,10 @@ async function loadAdmin() {
     btn.addEventListener("click", () => {
       revokeThumbnails();
       activeTab = btn.dataset.adminTab;
-      document.querySelectorAll("[data-admin-tab]").forEach(b =>
-        b.className = `btn btn--sm ${b.dataset.adminTab === activeTab ? "btn--primary" : "btn--ghost"}`);
+      document.querySelectorAll("[data-admin-tab]").forEach(b => {
+        b.className = `btn btn--sm ${b.dataset.adminTab === activeTab ? "btn--primary" : "btn--ghost"}`;
+        b.setAttribute("aria-selected", String(b.dataset.adminTab === activeTab));
+      });
       loadTab();
     });
   });
@@ -142,9 +145,10 @@ async function loadAdmin() {
 let statsSeq = 0;
 async function loadStats() {
   const seq = ++statsSeq;
+  const cap = captureSession();
   try {
     const s = await adminVM.stats();
-    if (seq !== statsSeq) return;
+    if (seq !== statsSeq || !isSessionCurrent(cap)) return;
     const target = document.getElementById("admin-stats");
     if (target) target.innerHTML = [
       ["Pending verifications", s.pending_verifications],
@@ -160,7 +164,7 @@ async function loadStats() {
       contactTab.textContent = unread > 0 ? `Contact Messages (${unread})` : "Contact Messages";
     }
   } catch (e) {
-    if (seq !== statsSeq) return;
+    if (seq !== statsSeq || !isSessionCurrent(cap)) return;
     const target = document.getElementById("admin-stats");
     if (target) {
       target.innerHTML = `<div class="empty"><p class="text-danger">Could not load stats: ${escape(e.message)}</p>
@@ -336,15 +340,17 @@ async function loadVerifications() {
   adminSeq++;
   if (!content(`<div class="flex gap-2 mb-4" style="flex-wrap:wrap;align-items:center">
       ${["pending", "approved", "rejected", "all"].map(s =>
-        `<button class="btn btn--sm ${verificationFilter === s ? "btn--primary" : "btn--ghost"}" data-vfilter="${s}">${s}</button>`).join("")}
+        `<button type="button" aria-pressed="${verificationFilter === s}" class="btn btn--sm ${verificationFilter === s ? "btn--primary" : "btn--ghost"}" data-vfilter="${s}">${s}</button>`).join("")}
       <input class="input" data-verification-search placeholder="Search name, organisation, email…"
         style="max-width:300px" value="${escape(verificationSearch)}" />
     </div><div id="v-list"><p class="text-muted">Loading requests…</p></div>`)) return;
   document.querySelectorAll("[data-vfilter]").forEach(b =>
     b.addEventListener("click", () => {
       verificationFilter = b.dataset.vfilter;
-      document.querySelectorAll("[data-vfilter]").forEach(x =>
-        x.className = `btn btn--sm ${x.dataset.vfilter === verificationFilter ? "btn--primary" : "btn--ghost"}`);
+      document.querySelectorAll("[data-vfilter]").forEach(x => {
+        x.className = `btn btn--sm ${x.dataset.vfilter === verificationFilter ? "btn--primary" : "btn--ghost"}`;
+        x.setAttribute("aria-pressed", String(x.dataset.vfilter === verificationFilter));
+      });
       renderVerifications(verificationFilter);
     }));
   const search = document.querySelector("[data-verification-search]");
@@ -392,17 +398,41 @@ function verificationCardHTML(r) {
     </div>`;
 }
 
+// Thumbnails are private-file blob fetches: load only near-viewport
+// ones (a 50-card page could otherwise fire ~250 requests at once).
+const thumbObserver = typeof IntersectionObserver !== "undefined"
+  ? new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        thumbObserver.unobserve(entry.target);
+        entry.target.dispatchEvent(new CustomEvent("sh-thumb-visible"));
+      }
+    }, { rootMargin: "300px" })
+  : null;
 function bindVerificationCards(list, seq) {
-  list.querySelectorAll("[data-private-file]").forEach(async (img) => {
+  list.querySelectorAll("[data-private-file]").forEach((img) => {
     if (img.dataset.thumbBound === "1") return;
     img.dataset.thumbBound = "1";
-    img.addEventListener("click", () => openPrivateFile(img.dataset.privateFile));
-    try {
-      const url = await verificationVM.fileObjectUrl(img.dataset.privateFile);
-      if (seq !== adminSeq || !img.isConnected) { URL.revokeObjectURL(url); return; }
-      thumbnailUrls.push(url);
-      img.src = url;
-    } catch { img.alt = "Could not load photo"; }
+    img.tabIndex = 0;
+    img.setAttribute("role", "button");
+    img.setAttribute("aria-label", `Open ${img.alt || "verification photo"} full size`);
+    const open = () => openPrivateFile(img.dataset.privateFile);
+    img.addEventListener("click", open);
+    img.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); }
+    });
+    const loadThumb = async () => {
+      try {
+        const url = await verificationVM.fileObjectUrl(img.dataset.privateFile);
+        if (seq !== adminSeq || !img.isConnected) { URL.revokeObjectURL(url); return; }
+        thumbnailUrls.push(url);
+        img.src = url;
+      } catch { img.alt = "Could not load photo"; }
+    };
+    if (thumbObserver) {
+      img.addEventListener("sh-thumb-visible", loadThumb, { once: true });
+      thumbObserver.observe(img);
+    } else loadThumb();
   });
   list.querySelectorAll("[data-open-file]").forEach(btn => {
     if (btn.dataset.bound === "1") return;
@@ -479,7 +509,7 @@ async function loadUsers() {
   adminSeq++;
   if (!content(`<div class="flex gap-2 mb-4" style="flex-wrap:wrap">
       <input class="input" id="user-q" placeholder="Search name, email, company…" style="max-width:320px" value="${escape(userSearch.q)}" />
-      <select class="select" id="user-role" style="max-width:180px">
+      <select class="select" id="user-role" aria-label="Filter users by role" style="max-width:180px">
         <option value="" ${userSearch.role === "" ? "selected" : ""}>All roles</option>
         ${["student", "employer", "admin"].map(r => `<option ${userSearch.role === r ? "selected" : ""}>${r}</option>`).join("")}
       </select>
@@ -538,8 +568,8 @@ function userRowHTML(u) {
     <td><div class="flex gap-2" style="flex-wrap:wrap">
       <button class="btn btn--soft btn--sm" data-user-view="${escape(u.id)}">👁 View profile</button>
       ${u.role !== "admin" ? `
-        <button class="btn btn--ghost btn--sm" data-suspend="${escape(u.id)}" data-state="${u.is_suspended}">${u.is_suspended ? "Reactivate" : "Suspend"}</button>
-        <button class="btn btn--soft btn--sm" data-verify-toggle="${escape(u.id)}" data-state="${u.verification_status}">${u.verification_status === "verified" ? "Unverify" : "Verify"}</button>
+        <button class="btn btn--ghost btn--sm" data-suspend="${escape(u.id)}" data-state="${u.is_suspended ? "true" : "false"}">${u.is_suspended ? "Reactivate" : "Suspend"}</button>
+        <button class="btn btn--soft btn--sm" data-verify-toggle="${escape(u.id)}" data-state="${escape(u.verification_status)}">${u.verification_status === "verified" ? "Unverify" : "Verify"}</button>
         <button class="btn btn--danger btn--sm" data-user-delete="${escape(u.id)}" data-name="${escape(u.full_name)}" data-email="${escape(u.email)}">🗑 Delete user</button>` : ""}
       ${canDemote(u) ? `<button class="btn btn--danger btn--sm" data-user-demote="${escape(u.id)}" data-name="${escape(u.full_name)}" data-email="${escape(u.email)}">Demote to student</button>` : ""}
       ${!isSelf ? `
@@ -801,6 +831,7 @@ async function openAdminUserModal(userId) {
     if (e.currentTarget.disabled) return;
     const cap = captureSession();
     const win = window.open("", "_blank");
+    if (win) win.opener = null;
     try {
       const blob = await fetchProfileResume();
       if (!stillOpen() || !isSessionCurrent(cap)) { if (win) win.close(); return; }
@@ -816,7 +847,7 @@ async function openAdminUserModal(userId) {
       if (win && !win.closed) {
         win.location.href = url;
         setTimeout(() => URL.revokeObjectURL(url), 60000);
-      } else if (window.open(url, "_blank")) {
+      } else if (window.open(url, "_blank", "noopener")) {
         setTimeout(() => URL.revokeObjectURL(url), 60000);
       } else {
         URL.revokeObjectURL(url);
@@ -850,7 +881,7 @@ async function loadJobs() {
   adminSeq++;
   if (!content(`<div class="flex gap-2 mb-4" style="flex-wrap:wrap;align-items:center">
       ${[["pending", "⏳ Pending approval"], ["approved", "Published"], ["rejected", "Rejected"], ["", "All jobs"]]
-        .map(([v, label]) => `<button class="btn btn--sm ${jobStatusFilter === v ? "btn--primary" : "btn--ghost"}" data-job-filter="${v}">${label}</button>`).join("")}
+        .map(([v, label]) => `<button type="button" aria-pressed="${jobStatusFilter === v}" class="btn btn--sm ${jobStatusFilter === v ? "btn--primary" : "btn--ghost"}" data-job-filter="${v}">${label}</button>`).join("")}
       <input class="input" id="job-q" placeholder="Search job title…" style="max-width:260px" value="${escape(jobSearchQuery)}" />
       <button class="btn btn--primary btn--sm" id="job-search">Search</button>
     </div><div id="job-list"><p class="text-muted">Loading jobs…</p></div>`)) return;
@@ -1224,12 +1255,12 @@ async function loadContactMessages(append = false, keepControls = false) {
       <div class="flex gap-2 mb-4" style="flex-wrap:wrap;align-items:center">
         <input class="input" data-contact-search placeholder="Search subject, name, email, message…"
           style="max-width:320px" value="${escape(contactSearch)}" />
-        <select class="select" data-contact-filter style="max-width:180px">
+        <select class="select" data-contact-filter aria-label="Filter messages by status" style="max-width:180px">
           <option value="all" ${contactFilter === "all" ? "selected" : ""}>All messages</option>
           <option value="unread" ${contactFilter === "unread" ? "selected" : ""}>Unread only</option>
           <option value="read" ${contactFilter === "read" ? "selected" : ""}>Read only</option>
         </select>
-        <select class="select" data-contact-subject style="max-width:220px">
+        <select class="select" data-contact-subject aria-label="Filter messages by subject" style="max-width:220px">
           <option value="">All subjects</option>
           ${CONTACT_SUBJECT_FILTERS.map(sub =>
             `<option ${contactSubject === sub ? "selected" : ""}>${escape(sub)}</option>`).join("")}
@@ -1364,7 +1395,7 @@ async function loadAudit(append = false, keepControls = false) {
       <div class="flex gap-2 mb-4" style="flex-wrap:wrap">
         <input class="input" data-audit-search placeholder="Search admin, action, target, details…"
           style="max-width:340px" value="${escape(auditSearch)}" />
-        <select class="select" data-audit-action-filter style="max-width:220px">
+        <select class="select" data-audit-action-filter aria-label="Filter audit log by action" style="max-width:220px">
           <option value="">All actions</option>
           ${[...knownAuditActions].sort().map(a =>
             `<option ${a === auditAction ? "selected" : ""}>${escape(a)}</option>`).join("")}

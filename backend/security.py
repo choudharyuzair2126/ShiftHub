@@ -66,16 +66,6 @@ def decode_token_payload(token: str) -> Optional[dict]:
         return None
 
 
-def decode_token(token: str) -> Optional[int]:
-    payload = decode_token_payload(token)
-    if not payload:
-        return None
-    try:
-        return int(payload.get("sub"))
-    except (TypeError, ValueError):
-        return None
-
-
 def new_token() -> str:
     return secrets.token_urlsafe(32)
 

@@ -1,5 +1,5 @@
 import { api } from "../core/api.js";
-import { session } from "../core/store.js";
+import { session, captureSession, isSessionCurrent } from "../core/store.js";
 import { toast } from "../core/toast.js";
 
 function escape(s) {
@@ -173,6 +173,7 @@ export function bindContact() {
     if (!data.name) { toast.error("Please enter your name."); form.querySelector('[name="name"]')?.focus(); return; }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.email)) { toast.error("Please enter a valid email address."); form.querySelector('[name="email"]')?.focus(); return; }
     if (data.message.length < 10) { toast.error("Please write a message of at least 10 characters."); messageEl?.focus(); return; }
+    const cap = captureSession();
     contactSending = true;
     try { sessionStorage.setItem(CONTACT_SENDING_KEY, String(Date.now())); } catch {}
     const btn = form.querySelector("[data-contact-submit]");
@@ -180,6 +181,7 @@ export function bindContact() {
     if (btn) { btn.disabled = true; btn.textContent = "Sending…"; }
     try {
       const res = await api.post("/api/contact", data);
+      if (!isSessionCurrent(cap)) return; // user switched meanwhile: no toast/refill
       toast.success(res?.message || "Thanks! Your message has been sent.");
       if (!form.isConnected) return;
       form.reset();
@@ -191,7 +193,7 @@ export function bindContact() {
       }
       if (count) count.textContent = "0";
     } catch (err) {
-      toast.error(err.message || "Could not send your message. Please try again.");
+      if (isSessionCurrent(cap)) toast.error(err.message || "Could not send your message. Please try again.");
     } finally {
       contactSending = false;
       try { sessionStorage.removeItem(CONTACT_SENDING_KEY); } catch {}

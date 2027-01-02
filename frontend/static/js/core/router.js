@@ -16,11 +16,17 @@ export class Router {
     let handler = this.handlers.get(path);
     if (!handler) {
       for (const [pattern, h] of this.handlers.entries()) {
-        const rx = new RegExp("^" + pattern.replace(/:\w+/g, "([^/]+)") + "$");
+        const rx = new RegExp("^" + pattern
+          .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+          .replace(/:\w+/g, "([^/]+)") + "$");
         const m = path.match(rx);
         if (m) {
           const keys = (pattern.match(/:\w+/g) || []).map(k => k.slice(1));
-          const dyn = Object.fromEntries(keys.map((k, i) => [k, m[i + 1]]));
+          const dyn = Object.fromEntries(keys.map((k, i) => {
+            let v = m[i + 1];
+            try { v = decodeURIComponent(v); } catch { /* keep raw */ }
+            return [k, v];
+          }));
           handler = (ctx) => h({ ...ctx, params: { ...params, ...dyn } });
           break;
         }

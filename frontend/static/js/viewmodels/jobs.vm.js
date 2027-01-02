@@ -14,8 +14,8 @@ export const jobsVM = {
     return page.jobs;
   },
   async listPage(filters = {}) {
-    const data = await api.listJobs(filters);
-    const page = normalizePage(data, { keys: ["jobs"], limit: filters.limit || 0, offset: filters.offset || 0 });
+    const { data, headers } = await api.listJobs(filters, { returnHeaders: true });
+    const page = normalizePage(data, { keys: ["jobs"], limit: filters.limit || 0, offset: filters.offset || 0, headers });
     return { jobs: page.rows.map(Job.from), total: page.total, hasMore: page.hasMore };
   },
   async get(id) {
@@ -57,8 +57,8 @@ export const jobsVM = {
     return Job.from(data);
   },
   async mine(limit = 20, offset = 0) {
-    const data = await api.get(`/api/jobs/employer/mine?limit=${limit}&offset=${offset}`);
-    const page = normalizePage(data, { keys: ["jobs"], limit, offset });
+    const { data, headers } = await api.getWithHeaders(`/api/jobs/employer/mine?limit=${limit}&offset=${offset}`);
+    const page = normalizePage(data, { keys: ["jobs"], limit, offset, headers });
     return { jobs: page.rows.map(Job.from), total: page.total, hasMore: page.hasMore };
   },
   async update(id, payload) {

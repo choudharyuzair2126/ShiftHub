@@ -83,6 +83,17 @@ def _prune(now: float) -> None:
     stale = [k for k, b in _hits.items() if not b or b[-1] <= now - 90000]
     for k in stale:
         del _hits[k]
+    # Hard cap: per-email buckets (forgot/register/contact) let a
+    # distributed flood mint unbounded distinct keys inside one window.
+    # Past 50k keys, evict the least-recently-active buckets down to
+    # 40k. Evicting a bucket resets that one key's limit — the lesser
+    # evil vs unbounded memory on a small instance, and only reachable
+    # under a flood that has already minted 50k distinct keys.
+    if len(_hits) > 50000:
+        by_last = sorted(_hits.items(),
+                         key=lambda kv: kv[1][-1] if kv[1] else 0)
+        for k, _b in by_last[:len(_hits) - 40000]:
+            del _hits[k]
 
 
 def cooldown_ok(key: str, seconds: int) -> bool:

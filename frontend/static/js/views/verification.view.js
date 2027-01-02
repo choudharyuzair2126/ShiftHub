@@ -103,7 +103,7 @@ function openVerifyModal(data) {
         <form data-verify-form>
           ${isEmployer ? employerFields(u) : studentFields(u)}
           <div class="field"><label>Note for admin (optional)</label>
-            <textarea class="textarea" name="note" placeholder="Anything the admin should know"></textarea></div>
+            <textarea class="textarea" name="note" maxlength="1000" placeholder="Anything the admin should know"></textarea></div>
           <div class="text-xs text-muted" data-compress-status></div>
           <div class="flex gap-2" style="justify-content:flex-end;margin-top:1rem">
             <button type="button" class="btn btn--ghost" data-close>Cancel</button>
@@ -189,9 +189,9 @@ function openVerifyModal(data) {
           throw new Error("Please select 2 to 5 business photos");
         }
         statusEl.textContent = "Compressing photos…";
-        for (const file of files) {
-          before += file.size;
-          const compressed = await compressImageFile(file);
+        before += files.reduce((sum, f) => sum + f.size, 0);
+        const compressedFiles = await Promise.all(files.map(f => compressImageFile(f)));
+        for (const compressed of compressedFiles) {
           after += compressed.size;
           fd.append("business_photos", compressed);
         }

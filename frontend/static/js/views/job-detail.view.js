@@ -1,7 +1,7 @@
 import { verificationBadge } from "../viewmodels/verification.vm.js";
 import { jobsVM } from "../viewmodels/jobs.vm.js";
 import { studentVM } from "../viewmodels/employer.vm.js";
-import { session } from "../core/store.js";
+import { session, captureSession, isSessionCurrent } from "../core/store.js";
 import { api } from "../core/api.js";
 import { toast } from "../core/toast.js";
 import { currentModalEl, isModalCurrent, currentPath } from "../core/modal.js";
@@ -21,7 +21,7 @@ function notFoundCTAs() {
 
 export async function jobDetailView(ctx) {
   const id = Number(ctx.params.id);
-  if (!id || Number.isNaN(id)) {
+  if (!Number.isInteger(id) || id < 1) {
     return `<div class="container section"><div class="empty"><div class="empty__icon">🔍</div><h3>Invalid job</h3><p>The job you're looking for doesn't exist.</p><div class="flex gap-2" style="justify-content:center;flex-wrap:wrap">${notFoundCTAs()}</div></div></div>`;
   }
 
@@ -46,12 +46,22 @@ export async function jobDetailView(ctx) {
   const loggedIn = !!session.user;
   const verified = !!(session.user && session.user.is_verified);
   const canApply = loggedIn && verified && session.user.role === "student";
+  // Match score in parallel with the applications paging below (only
+  // for students who could apply; discarded if already applied).
+  const matchPromise = canApply && !expired
+    ? api.get(`/api/jobs/${id}/match`).catch(() => ({}))
+    : Promise.resolve({});
 
   let alreadyApplied = false;
   if (canApply) {
     try {
-      const { apps: myApps } = await studentVM.myApplications(100, 0);
-      alreadyApplied = myApps.some(a => Number(a.job_id) === id && a.status !== "withdrawn");
+      // Page through ALL applications: checking only the first 100
+      // showed Apply for jobs already applied to beyond that page.
+      for (let offset = 0; offset < 2000 && !alreadyApplied; offset += 100) {
+        const { apps: myApps, hasMore } = await studentVM.myApplications(100, offset);
+        alreadyApplied = myApps.some(a => Number(a.job_id) === id && a.status !== "withdrawn");
+        if (!hasMore || !myApps.length) break;
+      }
     } catch {
       alreadyApplied = false;
     }
@@ -60,7 +70,7 @@ export async function jobDetailView(ctx) {
   let score = null;
   if (canApply && !alreadyApplied && !expired) {
     try {
-      const data = await api.get(`/api/jobs/${id}/match`); // timeout + 401 handling included
+      const data = await matchPromise; // started alongside applications paging
       score = scorePercent(data.score ?? data.match_score);
     } catch {}
   }
@@ -110,7 +120,7 @@ export async function jobDetailView(ctx) {
 
         <div class="mt-6 flex gap-2" style="align-items:flex-start;flex-wrap:wrap">
           <div id="apply-zone">
-            ${renderApplyZone({ loggedIn, verified, canApply, alreadyApplied, expired })}
+            ${renderApplyZone({ loggedIn, verified, canApply, alreadyApplied, expired, role: session.user?.role })}
           </div>
           ${saveJobButtonHTML(job, { size: "lg" })}
           ${shareJobButtonHTML(job, { size: "lg" })}
@@ -127,7 +137,7 @@ export async function jobDetailView(ctx) {
   </section>`;
 }
 
-function renderApplyZone({ loggedIn, verified, canApply, alreadyApplied, expired }) {
+function renderApplyZone({ loggedIn, verified, canApply, alreadyApplied, expired, role }) {
   if (expired && !alreadyApplied) {
     return `
       <button class="btn btn--lg" disabled
@@ -150,7 +160,7 @@ function renderApplyZone({ loggedIn, verified, canApply, alreadyApplied, expired
     return `<a href="#/login" class="btn btn--primary btn--lg">Sign in to apply</a>`;
   }
 
-  if (session.user.role !== "student") {
+  if (role !== "student") {
     return `<div class="badge badge--slate">Only students can apply</div>`;
   }
 
@@ -174,17 +184,22 @@ function bind(job, alreadyApplied, id) {
   if (path !== `/jobs/${id}`) return;
   bindSaveJobButtons(document);
   bindShareJobButtons(document);
-  document.querySelector("[data-report-job]")?.addEventListener("click", () => {
+  const reportBtn = document.querySelector("[data-report-job]");
+  if (reportBtn && reportBtn.dataset.bound !== "1") {
+    reportBtn.dataset.bound = "1";
+    reportBtn.addEventListener("click", () => {
     try {
       sessionStorage.setItem("sh_contact_prefill", JSON.stringify({
         subject: "Report a job/employer",
         message: `I want to report the job "${job.title}" (job #${job.id}) by ${job.company_name || job.employer_name || "the employer"}. Reason: `,
       }));
     } catch {}
-    window.location.hash = "#/contact";
-  });
+      window.location.hash = "#/contact";
+    });
+  }
   const btn = document.querySelector("[data-apply]");
-  if (!btn || !btn.isConnected || alreadyApplied) return;
+  if (!btn || !btn.isConnected || alreadyApplied || btn.dataset.bound === "1") return;
+  btn.dataset.bound = "1";
   btn.addEventListener("click", () => openApplyModal(job));
 }
 
@@ -237,12 +252,14 @@ function openApplyModal(job) {
     e.preventDefault();
     if (isSubmitting) return;
     isSubmitting = true;
+    const cap = captureSession();
     const fd = new FormData(e.target);
     const submitBtn = e.target.querySelector('button[type="submit"]');
     submitBtn.disabled = true;
     submitBtn.textContent = "Sending…";
     try {
       await studentVM.apply(job.id, fd.get("cover_note"));
+      if (!isSessionCurrent(cap)) { isSubmitting = false; return; }
       toast.success("Application sent!");
       const zone = currentPath() === `/jobs/${job.id}`
         ? document.getElementById("apply-zone") : null;
@@ -259,7 +276,7 @@ function openApplyModal(job) {
       if (isModalCurrent(modalEl)) close(true);
     } catch (err) {
       isSubmitting = false;
-      if (isModalCurrent(modalEl)) {
+      if (isModalCurrent(modalEl) && isSessionCurrent(cap)) {
         toast.error(err.message);
         submitBtn.disabled = false;
         submitBtn.textContent = "Send application";

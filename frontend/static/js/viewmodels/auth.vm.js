@@ -60,7 +60,7 @@ export const authVM = {
     session.user = User.from(res.user);
     session.token = res.access_token;
     if (!session.user.is_deactivated) {
-      toast.success(`Welcome back, ${session.user.full_name.split(" ")[0]}!`);
+      toast.success(`Welcome back, ${String(session.user.full_name || "there").split(" ")[0]}!`);
     }
     return session.user;
   },

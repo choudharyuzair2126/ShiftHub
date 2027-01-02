@@ -9,23 +9,24 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
-from sqlalchemy import func, or_
+from sqlalchemy import bindparam, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
 from ..database import get_db
 from ..deps import get_current_user
-from ..models import (Application, BlockedUser, ContactMessage, Job,
-                      JobView, Message, Notification, PendingAiAction,
-                      SavedJob, User, VerificationRequest)
+from ..models import (Application, ApplicationEvent, BlockedUser,
+                      ContactMessage, Job, JobView, Message, Notification,
+                      PendingAiAction, SavedJob, User, VerificationFile,
+                      VerificationRequest)
 from sqlalchemy import update as sa_update
 from ..services import verification_storage as _vstorage
 from ..cities import validate_city
 from ..ratelimit import check_rate_limit, rate_limit
 from .auth import credential_clear_values, token_json_response
 from ..schemas import (AppealCreate, ChangeEmailRequest, ChangePassword,
-                       DeleteAccountRequest, JobOut, Token, UserOut,
+                       DeleteAccountRequest, Token, UserOut,
                        UserUpdate)
 from ..security import (create_token, hash_password, hash_token, new_token,
                         verify_password)
@@ -52,8 +53,19 @@ def _identity_change_effect(db: Session, u: User):
     - pending: the pending/uploading request is cancelled (it was made
       under the old identity) and status returns to unverified.
     Returns storage file metas to delete AFTER commit."""
+    # Fresh status, not the session snapshot: an admin may have
+    # approved the request while e.g. resume parsing ran, and the
+    # stale 'pending' here would send the wrong notice (and a stale
+    # 'unverified' would skip the downgrade entirely).
+    db.expire(u, ["verification_status"])
     status = getattr(u, "verification_status", "unverified") or "unverified"
-    if status == "verified":
+    # Also cover an in-flight 'uploading' submit (user status not yet
+    # flipped to pending): cancelling the row makes its flip fail.
+    pending = (db.query(VerificationRequest)
+               .filter(VerificationRequest.user_id == u.id,
+                       VerificationRequest.status.in_(("pending", "uploading")))
+               .first())
+    if status == "verified" and not pending:
         u.verification_status = "unverified"
         db.add(Notification(
             user_id=u.id, type="verification",
@@ -61,13 +73,7 @@ def _identity_change_effect(db: Session, u: User):
             content="Your name/company name changed after verification, so your "
                     "verified badge was removed. Please submit verification again."))
         return []
-    # Also cover an in-flight 'uploading' submit (user status not yet
-    # flipped to pending): cancelling the row makes its flip fail.
-    pending = (db.query(VerificationRequest)
-               .filter(VerificationRequest.user_id == u.id,
-                       VerificationRequest.status.in_(("pending", "uploading")))
-               .first())
-    if status != "pending" and not pending:
+    if status != "pending" and status != "verified" and not pending:
         return []
     file_metas = []
     if pending:
@@ -96,7 +102,26 @@ def _delete_storage_files(file_metas):
         _vstorage.delete_file(provider, key, rtype)
 
 
-@router.get("/me", response_model=UserOut)
+def _recompute_match_scores(db: Session, u: User) -> None:
+    """Refresh stored match_score on all the student's applications
+    after a profile change: ONE joined load + ONE executemany update
+    (was a db.get(Job) + ORM write per application)."""
+    pairs = (db.query(Application.id, Job)
+             .join(Job, Application.job_id == Job.id)
+             .filter(Application.student_id == u.id).all())
+    if not pairs:
+        return
+    db.execute(
+        sa_update(Application.__table__)
+        .where(Application.id == bindparam("b_id"))
+        .values(match_score=bindparam("b_score"))
+        .execution_options(synchronize_session=None),
+        [{"b_id": app_id, "b_score": match_score(u, job)}
+         for app_id, job in pairs])
+
+
+@router.get("/me", response_model=UserOut,
+            dependencies=[Depends(rate_limit("me", 1200, per_user=True))])
 def me(u: User = Depends(get_current_user)):
     # UserOut now carries is_deactivated; payload kept explicit so
     # the flag is present even for legacy NULL rows.
@@ -258,10 +283,10 @@ def change_email(data: ChangeEmailRequest,
     try:
         send_email(to=new_email, to_name=name,
                    subject="Confirm your new ShiftHub email",
-                   html=email_change_email(name, link))
+                   html=email_change_email(name, link), essential=True)
         send_email(to=old_email, to_name=name,
                    subject="Email change requested on your ShiftHub account",
-                   html=email_change_requested_notice_email(name, new_email))
+                   html=email_change_requested_notice_email(name, new_email), essential=True)
     except Exception as e:  # send_email queues; guard anyway
         print(f"⚠️  Email-change mail queue failed for user {u.id}: "
               f"{type(e).__name__}: {e}")
@@ -356,7 +381,7 @@ def resend_email_change(u: User = Depends(get_current_user),
     try:
         send_email(to=pending, to_name=u.full_name,
                    subject="Confirm your new ShiftHub email",
-                   html=email_change_email(u.full_name, link))
+                   html=email_change_email(u.full_name, link), essential=True)
     except Exception as e:  # send_email queues; guard anyway
         print(f"⚠️  Email-change resend queue failed for user {u.id}: "
               f"{type(e).__name__}: {e}")
@@ -383,9 +408,12 @@ def delete_my_account(data: DeleteAccountRequest,
     if not verify_password(data.password, u.password_hash):
         raise HTTPException(400, "Password is incorrect")
     try:
-        delete_user_account(db, u.id)
+        delete_user_account(db, u.id,
+                            expected_password_hash=u.password_hash)
     except UserAlreadyGone:
         raise HTTPException(404, "Account not found")
+    except ValueError:
+        raise HTTPException(400, "Password is incorrect")
     except IntegrityError:
         # Concurrent admin/self delete race: clean 404/409, never 500.
         db.rollback()
@@ -405,7 +433,13 @@ def delete_my_resume(u: User = Depends(get_current_user),
     if not u.resume_path:
         raise HTTPException(404, "No resume uploaded")
     old = u.resume_path
-    u.resume_path = ""
+    claimed = db.execute(
+        sa_update(User)
+        .where(User.id == u.id, User.resume_path == old)
+        .values(resume_path=""))
+    if not claimed.rowcount:
+        db.rollback()
+        raise HTTPException(409, "Your resume just changed. Please reload.")
     db.commit()
     db.refresh(u)
     try:
@@ -489,11 +523,7 @@ def update(data: UserUpdate, u: User = Depends(get_current_user), db: Session = 
     file_metas = _identity_change_effect(db, u) if identity_changed else []
 
     if u.role == "student" and match_relevant_changed:
-        for app in db.query(Application).filter(Application.student_id == u.id).all():
-            job = db.get(Job, app.job_id)
-            if job:
-                app.match_score = match_score(u, job)
-                db.add(app)
+        _recompute_match_scores(db, u)
 
     db.commit()
     _delete_storage_files(file_metas)
@@ -535,8 +565,26 @@ async def upload_resume_endpoint(
         raise HTTPException(500, "Upload failed — please try again")
 
     u = db.get(User, uid)
+    if u is None:  # account deleted during the upload: no orphan file
+        await run_in_threadpool(delete_resume, stored)
+        raise HTTPException(404, "Account not found")
     old_resume = u.resume_path
-    u.resume_path = stored
+    # Claim the path swap conditionally on the value we read: two
+    # parallel uploads (or an upload racing a delete) cannot both
+    # win and orphan the loser's stored file / resurrect a deleted
+    # resume. Commit now so no row lock is held during AI parsing.
+    claimed = db.execute(
+        sa_update(User)
+        .where(User.id == uid,
+               func.coalesce(User.resume_path, "") == (old_resume or ""))
+        .values(resume_path=stored))
+    if not claimed.rowcount:
+        db.rollback()
+        await run_in_threadpool(delete_resume, stored)
+        raise HTTPException(
+            409, "Your resume just changed. Please try again.")
+    db.commit()
+    db.expire(u, ["resume_path"])
     file_metas = []
 
     if role == "student":
@@ -565,11 +613,7 @@ async def upload_resume_endpoint(
             # pending request (H3a).
             if (u.full_name or "").strip() != (old_full_name or "").strip():
                 file_metas = _identity_change_effect(db, u)
-            for app in db.query(Application).filter(Application.student_id == u.id).all():
-                job = db.get(Job, app.job_id)
-                if job:
-                    app.match_score = match_score(u, job)
-                    db.add(app)
+            _recompute_match_scores(db, u)
 
     db.commit()
     _delete_storage_files(file_metas)
@@ -760,11 +804,22 @@ def reactivate_my_account(data: ReactivateRequest,
         "is_deactivated": False,
         "token_version": func.coalesce(User.token_version, 0) + 1,
     })
-    db.execute(
+    claimed = db.execute(
         sa_update(User)
         .where(User.id == u.id,
+               # Verified password must still be current (a concurrent
+               # password change revokes this reactivation).
+               User.password_hash == u.password_hash,
                func.coalesce(User.is_deactivated, False) == True)  # noqa: E712
         .values(**values))
+    if not claimed.rowcount:
+        db.rollback()
+        fresh = db.get(User, u.id, populate_existing=True)
+        if (fresh is not None
+                and not getattr(fresh, "is_deactivated", False)
+                and fresh.password_hash == u.password_hash):
+            return token_json_response(fresh)  # parallel reactivation won
+        raise HTTPException(400, "Password is incorrect")
     db.commit()
     db.refresh(u)
     return token_json_response(u)
@@ -816,12 +871,25 @@ def export_my_data(u: User = Depends(get_current_user),
         db.query(Application)
         .filter(Application.student_id == u.id)
         .order_by(Application.created_at, Application.id))
+    # Batched lookups (was db.get(Job) + timeline lazy-load per row).
+    _job_ids = {a.job_id for a in app_rows}
+    _titles = {j.id: j.title for j in db.query(Job.id, Job.title).filter(
+        Job.id.in_(_job_ids)).all()} if _job_ids else {}
+    _timelines = {}
+    if app_rows:
+        for e in (db.query(ApplicationEvent)
+                  .filter(ApplicationEvent.application_id.in_(
+                      [a.id for a in app_rows]))
+                  .order_by(ApplicationEvent.created_at,
+                            ApplicationEvent.id).all()):
+            _timelines.setdefault(e.application_id, []).append(
+                {"event": e.event, "created_at": e.created_at,
+                 "note": e.note})
     applications = []
     for app in app_rows:
-        job = db.get(Job, app.job_id)
         applications.append({
             "id": app.id, "job_id": app.job_id,
-            "job_title": job.title if job else None,
+            "job_title": _titles.get(app.job_id),
             "status": app.status, "cover_note": redact(app.cover_note),
             "match_score": app.match_score,
             "interview_at": app.interview_at,
@@ -831,8 +899,7 @@ def export_my_data(u: User = Depends(get_current_user),
             "interview_response": getattr(app, "interview_response", None),
             "created_at": app.created_at,
             "timeline": [{**e, "note": redact(e.get("note"))}
-                         if isinstance(e, dict) else e
-                         for e in app.timeline],
+                         for e in _timelines.get(app.id, [])],
         })
 
     job_rows, jobs_truncated = capped(
@@ -852,12 +919,13 @@ def export_my_data(u: User = Depends(get_current_user),
     saved_rows, saved_truncated = capped(
         db.query(SavedJob).filter(SavedJob.user_id == u.id)
         .order_by(SavedJob.created_at, SavedJob.id))
-    saved = []
-    for row in saved_rows:
-        job = db.get(Job, row.job_id)
-        saved.append({"job_id": row.job_id,
-                      "job_title": job.title if job else None,
-                      "saved_at": row.created_at})
+    _saved_titles = {j.id: j.title for j in db.query(Job.id, Job.title)
+                     .filter(Job.id.in_(
+                         {r.job_id for r in saved_rows})).all()
+                     } if saved_rows else {}
+    saved = [{"job_id": row.job_id,
+              "job_title": _saved_titles.get(row.job_id),
+              "saved_at": row.created_at} for row in saved_rows]
 
     notif_rows, notifications_truncated = capped(
         db.query(Notification)
@@ -874,6 +942,14 @@ def export_my_data(u: User = Depends(get_current_user),
         .filter(VerificationRequest.user_id == u.id)
         .order_by(VerificationRequest.created_at,
                   VerificationRequest.id))
+    _file_counts = {}
+    if verif_rows:
+        _file_counts = {rid: n for rid, n in db.query(
+            VerificationFile.request_id,
+            func.count(VerificationFile.id)).filter(
+            VerificationFile.request_id.in_(
+                [r.id for r in verif_rows])).group_by(
+            VerificationFile.request_id).all()}
     verification = [{
         "id": r.id, "role": r.role, "organization": r.organization,
         "business_type": r.business_type, "address": r.address,
@@ -881,7 +957,7 @@ def export_my_data(u: User = Depends(get_current_user),
         "document_type": r.document_type, "status": r.status,
         "rejection_reason": redact(r.rejection_reason),
         "created_at": r.created_at, "reviewed_at": r.reviewed_at,
-        "files_count": len(r.files),
+        "files_count": _file_counts.get(r.id, 0),
     } for r in verif_rows]
 
     contact_rows, contact_truncated = capped(
@@ -925,13 +1001,14 @@ def export_my_data(u: User = Depends(get_current_user),
         db.query(BlockedUser)
         .filter(BlockedUser.blocker_id == u.id)
         .order_by(BlockedUser.created_at, BlockedUser.id))
-    blocked = []
-    for row in blocked_rows:
-        target = db.get(User, row.blocked_id)
-        blocked.append({
-            "user_id": row.blocked_id,
-            "full_name": target.full_name if target else None,
-            "blocked_at": row.created_at})
+    _names = {t.id: t.full_name for t in db.query(User.id, User.full_name)
+              .filter(User.id.in_(
+                  {r.blocked_id for r in blocked_rows})).all()
+              } if blocked_rows else {}
+    blocked = [{
+        "user_id": row.blocked_id,
+        "full_name": _names.get(row.blocked_id),
+        "blocked_at": row.created_at} for row in blocked_rows]
 
     ai_rows, ai_truncated = capped(
         db.query(PendingAiAction)
@@ -1008,18 +1085,20 @@ def export_my_data(u: User = Depends(get_current_user),
                                               per_user=True))])
 def list_blocked(u: User = Depends(get_current_user),
                  db: Session = Depends(get_db)):
-    rows = (db.query(BlockedUser)
+    # One joined query (was one db.get per blocked user); a
+    # deactivated target's name is redacted, matching messages.py.
+    rows = (db.query(BlockedUser, User)
+            .join(User, User.id == BlockedUser.blocked_id)
             .filter(BlockedUser.blocker_id == u.id)
             .order_by(BlockedUser.created_at.desc(), BlockedUser.id.desc())
             .all())
-    out = []
-    for row in rows:
-        target = db.get(User, row.blocked_id)
-        if target is None:
-            continue
-        out.append({"user_id": target.id, "full_name": target.full_name,
-                    "role": target.role, "blocked_at": row.created_at})
-    return {"blocked": out}
+    return {"blocked": [
+        {"user_id": target.id,
+         "full_name": ("Deactivated user"
+                       if getattr(target, "is_deactivated", False)
+                       else target.full_name),
+         "role": target.role, "blocked_at": row.created_at}
+        for row, target in rows]}
 
 
 @router.post("/{user_id}/block",
@@ -1193,7 +1272,21 @@ async def upload_avatar_endpoint(
         await run_in_threadpool(avatar_storage.delete_avatar, stored)
         raise HTTPException(403, "Suspended accounts cannot upload an avatar")
     old = getattr(u, "avatar_path", None)
-    u.avatar_path = stored
+    # Conditional path swap (parallel upload/delete cannot orphan or
+    # resurrect a file), also re-checking suspension/deactivation in
+    # the claim itself.
+    claimed = db.execute(
+        sa_update(User)
+        .where(User.id == uid,
+               func.coalesce(User.avatar_path, "") == (old or ""),
+               func.coalesce(User.is_suspended, False) == False,  # noqa: E712
+               func.coalesce(User.is_deactivated, False) == False)  # noqa: E712
+        .values(avatar_path=stored))
+    if not claimed.rowcount:
+        db.rollback()
+        await run_in_threadpool(avatar_storage.delete_avatar, stored)
+        raise HTTPException(
+            409, "Your profile picture just changed. Please try again.")
     db.commit()
     db.refresh(u)
     if old and old != stored:
@@ -1209,7 +1302,14 @@ async def delete_avatar_endpoint(u: User = Depends(get_current_user),
     old = getattr(u, "avatar_path", None)
     if not old:
         raise HTTPException(404, "No avatar uploaded")
-    u.avatar_path = None
+    claimed = db.execute(
+        sa_update(User)
+        .where(User.id == u.id, User.avatar_path == old)
+        .values(avatar_path=None))
+    if not claimed.rowcount:
+        db.rollback()
+        raise HTTPException(
+            409, "Your profile picture just changed. Please reload.")
     db.commit()
     db.refresh(u)
     # DB no longer points at it; storage cleanup is best-effort.

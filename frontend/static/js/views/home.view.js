@@ -1,5 +1,5 @@
 import { api } from "../core/api.js";
-import { session } from "../core/store.js";
+import { session, captureSession, isSessionCurrent } from "../core/store.js";
 import { verificationBadge } from "../viewmodels/verification.vm.js";
 import { saveJobButtonHTML, bindSaveJobButtons } from "./save-job.view.js";
 import { avatarHtml } from "./avatar.view.js";
@@ -150,9 +150,10 @@ function loadRealJobs() {
     }).catch(() => { if (statsEl.isConnected) statsEl.style.display = "none"; });
   }
   if (jobsEl) {
+    const cap = captureSession(); // is_saved is per-user: never paint a previous session's state
     api.get("/api/jobs?limit=3").then(data => {
       const jobs = normalizePage(data, { keys: ["jobs"], limit: 3 }).rows;
-      if (!jobsEl.isConnected) return;
+      if (!jobsEl.isConnected || !isSessionCurrent(cap)) return;
       const isAdmin = session.user?.role === "admin";
       jobsEl.innerHTML = jobs.length ? jobs.map(j => `
       <div class="mock-card" style="display:block">
@@ -181,7 +182,7 @@ function loadRealJobs() {
       bindSaveJobButtons(jobsEl);
       bindShareJobButtons(jobsEl);
     }).catch(() => {
-      if (jobsEl.isConnected) jobsEl.innerHTML = `<div class="mock-card"><div class="text-muted text-sm">Could not load jobs right now. ${session.user?.role === "admin" ? `<a href="#/admin">Open Admin Panel →</a>` : session.user?.is_suspended ? `<a href="#/suspended">Go to account status →</a>` : `<a href="#/jobs">Browse jobs →</a>`}</div></div>`;
+      if (jobsEl.isConnected && isSessionCurrent(cap)) jobsEl.innerHTML = `<div class="mock-card"><div class="text-muted text-sm">Could not load jobs right now. ${session.user?.role === "admin" ? `<a href="#/admin">Open Admin Panel →</a>` : session.user?.is_suspended ? `<a href="#/suspended">Go to account status →</a>` : `<a href="#/jobs">Browse jobs →</a>`}</div></div>`;
     });
   }
 }

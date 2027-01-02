@@ -77,7 +77,7 @@ export function initialsOfName(name) {
 // Normalize list endpoints that may return a bare array or an envelope
 // {items|jobs|applications|messages|notifications|conversations|results|data,
 //  total|count, has_more}. hasMore falls back to "full page returned".
-export function normalizePage(data, { keys = [], limit = 0, offset = 0 } = {}) {
+export function normalizePage(data, { keys = [], limit = 0, offset = 0, headers = null } = {}) {
   const allKeys = [...keys, "items", "results", "data", "rows"];
   let rows = [];
   if (Array.isArray(data)) rows = data;
@@ -85,18 +85,20 @@ export function normalizePage(data, { keys = [], limit = 0, offset = 0 } = {}) {
     for (const k of allKeys) if (Array.isArray(data[k])) { rows = data[k]; break; }
   }
   const totalRaw = data && !Array.isArray(data) ? (data.total ?? data.count ?? null) : null;
-  const total = totalRaw == null || !Number.isFinite(Number(totalRaw)) ? null : Number(totalRaw);
+  let total = totalRaw == null || !Number.isFinite(Number(totalRaw)) ? null : Number(totalRaw);
+  // Bare-array list endpoints carry totals in X-Total-Count/X-Has-More
+  // headers instead of an envelope; honour them when provided.
+  const headerTotal = headers?.get?.("x-total-count");
+  if (headerTotal != null && headerTotal !== "" && Number.isFinite(Number(headerTotal))
+      && Number(headerTotal) >= 0) total = Number(headerTotal);
+  const headerHasMore = headers?.get?.("x-has-more");
   let hasMore;
-  if (data && !Array.isArray(data) && typeof data.has_more === "boolean") hasMore = data.has_more;
+  if (headerHasMore != null && headerHasMore !== "") hasMore = String(headerHasMore).toLowerCase() === "true";
+  else if (data && !Array.isArray(data) && typeof data.has_more === "boolean") hasMore = data.has_more;
   else if (total != null) hasMore = offset + rows.length < total;
   else if (limit > 0) hasMore = rows.length >= limit;
   else hasMore = false;
   return { rows, total, hasMore, count: total ?? rows.length };
-}
-export function mergeUniqueById(existing, incoming) {
-  const seen = new Set((existing || []).map(x => String(x?.id)));
-  const fresh = (incoming || []).filter(x => x && !seen.has(String(x.id)));
-  return { merged: [...(existing || []), ...fresh], fresh };
 }
 
 // Single precedence for account-status route guards: suspended wins

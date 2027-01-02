@@ -204,7 +204,7 @@ def _ai_verified_city(v: str):
     30 days and positive verdicts after 180 days, so one AI mistake is
     not permanent. Returns canonical spelling or None.
     """
-    key = _strip_city_suffixes(v)
+    key = _strip_city_suffixes(v)[:80]  # VARCHAR(80) cache key
     stale = None
     try:
         from .database import SessionLocal

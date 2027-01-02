@@ -31,7 +31,7 @@ function memberSinceLabel(value) {
 
 export async function employerProfileView(ctx) {
   const id = Number(ctx.params.id);
-  if (!id || Number.isNaN(id) || id < 1) {
+  if (!Number.isInteger(id) || id < 1) {
     return emptyState("🔍", "Employer not found", "The employer you're looking for doesn't exist.");
   }
 
@@ -48,6 +48,11 @@ export async function employerProfileView(ctx) {
   const name = employer.company_name || employer.full_name || "Employer";
   const memberSince = memberSinceLabel(employer.member_since);
   const jobs = Array.isArray(employer.jobs) ? employer.jobs : [];
+  // Backend pages jobs (default 50) and reports jobs_total/has_more:
+  // label with the real total, note when only the first page shows.
+  const jobsTotal = employer.jobs_total != null
+      && Number.isFinite(Number(employer.jobs_total))
+    ? Number(employer.jobs_total) : jobs.length;
   const isAdmin = session.user?.role === "admin";
 
   setTimeout(() => {
@@ -73,7 +78,7 @@ export async function employerProfileView(ctx) {
             <div class="card__meta mt-2">
               ${employer.city ? `<span>📍 ${escape(employer.city)}</span>` : ""}
               ${memberSince ? `<span>🗓 Member since ${escape(memberSince)}</span>` : ""}
-              <span>💼 ${jobs.length} ${jobs.length === 1 ? "job" : "jobs"} listed</span>
+              <span>💼 ${jobsTotal} ${jobsTotal === 1 ? "job" : "jobs"} listed${jobsTotal > jobs.length ? ` (showing first ${jobs.length})` : ""}</span>
             </div>
             ${employer.verification_status !== "verified" ? `<p class="text-sm mt-2" style="color:var(--accent-600)">⚠ This employer is not verified by ShiftHub yet. Apply carefully and do not pay any fee to anyone.</p>` : ""}
           </div>

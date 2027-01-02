@@ -29,6 +29,7 @@ from typing import Optional
 from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy import or_, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..cities import CITIES, looks_gibberish, validate_city
@@ -348,7 +349,7 @@ def _ai_fields(message: str, role: str) -> dict:
 # ---------------------------------------------------------------------------
 
 def _proposal_dict(row: PendingAiAction) -> dict:
-    expires = row.expires_at
+    expires = row.expires_at or datetime.utcnow()
     if expires.tzinfo is None:
         expires = expires.replace(tzinfo=timezone.utc)
     return {"id": row.id, "type": row.type, "summary": row.summary,
@@ -360,19 +361,30 @@ def _create_proposal(db: Session, user: User, type_: str, payload: dict,
     check_rate_limit(f"ai-action-proposal:user:{user.id}", 10)
     # A new proposal supersedes any earlier pending one for this user,
     # so a later exact 'yes' can only confirm the latest summary shown.
-    db.execute(update(PendingAiAction)
-               .where(PendingAiAction.user_id == user.id,
-                      PendingAiAction.status == "pending")
-               .values(status="cancelled"))
-    row = PendingAiAction(
-        id=str(uuid.uuid4()), user_id=user.id, type=type_,
-        payload=payload, summary=summary, details=details,
-        status="pending",
-        expires_at=datetime.utcnow() + PROPOSAL_TTL)
-    db.add(row)
-    db.commit()
-    db.refresh(row)
-    return _proposal_dict(row)
+    # The DB partial unique index (one pending per user) is the real
+    # guard under parallel chat turns: if another turn inserted first,
+    # cancel theirs and retry so exactly one live proposal remains.
+    for _attempt in range(3):
+        db.execute(update(PendingAiAction)
+                   .where(PendingAiAction.user_id == user.id,
+                          PendingAiAction.status == "pending")
+                   .values(status="cancelled"))
+        row = PendingAiAction(
+            id=str(uuid.uuid4()), user_id=user.id, type=type_,
+            payload=payload, summary=summary, details=details,
+            status="pending",
+            expires_at=datetime.utcnow() + PROPOSAL_TTL)
+        db.add(row)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            continue
+        db.refresh(row)
+        return _proposal_dict(row)
+    raise HTTPException(
+        409, "Another action proposal was just created. "
+             "Please review that one first.")
 
 
 def _reply(text: str, proposal: Optional[dict] = None) -> dict:
@@ -879,11 +891,25 @@ def _post_proposal(db, user, message, history):
     pay_label = payload["pay"] + (" (suggested pay — confirm only if "
                                   "this rate is right)" if pay_is_suggestion
                                   else "")
+    # Summary must carry every material field (address, deadline,
+    # skills, description): a text 'yes' confirms from this text
+    # alone, and the details card truncates long values.
+    _desc = (payload.get("description") or "").strip()
+    _desc_note = (f' Description: "{_desc[:300]}'
+                  + ("…" if len(_desc) > 300 else "") + '"'
+                  if _desc else "")
     summary = (f"Post job: {payload['title']} in {canonical_city}, "
                f"{pay_label}, {payload['job_type']}, "
                f"{payload['category']} category"
                + (f", shift {payload['shift']}" if payload["shift"] else "")
-               + ". It will go to admin approval before students see it.")
+               + (f", address {payload['address']}"
+                  if payload.get("address") else "")
+               + (f", deadline {payload['deadline']}"
+                  if payload.get("deadline") else "")
+               + (f", skills: {', '.join(payload['required_skills'])}"
+                  if payload.get("required_skills") else "")
+               + "." + _desc_note
+               + " It will go to admin approval before students see it.")
     details = {**payload, "pay_is_suggestion": pay_is_suggestion,
                "moderation_status": "pending"}
     proposal = _create_proposal(db, user, "post_job", payload,
@@ -1014,7 +1040,8 @@ def handle_chat_action(db: Session, user: Optional[User], message: str,
                   .filter(PendingAiAction.user_id == user.id,
                           PendingAiAction.status == "pending",
                           PendingAiAction.expires_at > datetime.utcnow())
-                  .order_by(PendingAiAction.created_at.desc())
+                  .order_by(PendingAiAction.created_at.desc(),
+                            PendingAiAction.id.desc())
                   .first())
         if latest is not None:
             check_rate_limit(f"ai-action-confirm:user:{user.id}", 10)

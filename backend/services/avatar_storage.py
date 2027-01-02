@@ -59,6 +59,7 @@ def compress_avatar(data: bytes) -> bytes:
 
     try:
         img = Image.open(io.BytesIO(data))
+        img.draft("RGB", (MAX_AVATAR_SIDE * 2, MAX_AVATAR_SIDE * 2))
         img.load()
     except Exception:
         raise InvalidAvatar("This file does not look like a real image")

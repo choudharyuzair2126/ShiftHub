@@ -15,7 +15,9 @@ import { jobsVM } from "../viewmodels/jobs.vm.js";
 // update its Saved jobs section/count. A per-job in-flight set makes
 // double-clicks (on any copy of the button) a no-op.
 
-const inFlight = new Set();
+// Map jobId -> token: an old session's finally must not delete the
+// in-flight guard a new session set for the same job.
+const inFlight = new Map();
 // A toggle in flight during logout/user-switch must not block (or
 // paint into) the next session.
 window.addEventListener("sh-session-changed", () => inFlight.clear());
@@ -29,7 +31,7 @@ function escape(s) {
 
 export function saveJobButtonHTML(job, { size = "sm" } = {}) {
   const u = session.user;
-  if (u && (u.role !== "student" || u.is_suspended)) return "";
+  if (u && (u.role !== "student" || u.is_suspended || u.is_deactivated)) return "";
   const saved = !!job.is_saved;
   return `<button type="button" class="btn ${saved ? "btn--soft" : "btn--ghost"} btn--${size}"
     data-save-job="${escape(job.id)}" data-saved="${saved ? "1" : "0"}"
@@ -38,7 +40,7 @@ export function saveJobButtonHTML(job, { size = "sm" } = {}) {
 }
 
 function paintButtons(jobId, saved) {
-  document.querySelectorAll(`[data-save-job="${jobId}"]`).forEach(b => {
+  document.querySelectorAll(`[data-save-job="${CSS.escape(String(jobId))}"]`).forEach(b => {
     b.dataset.saved = saved ? "1" : "0";
     b.setAttribute("aria-pressed", String(saved));
     b.title = saved ? "Remove from saved jobs" : "Save this job";
@@ -65,7 +67,8 @@ export function bindSaveJobButtons(root = document) {
       if (session.user.role !== "student") return; // button hidden for them anyway
       const wasSaved = btn.dataset.saved === "1";
       const cap = captureSession();
-      inFlight.add(jobId);
+      const flightToken = {};
+      inFlight.set(jobId, flightToken);
       paintButtons(jobId, !wasSaved); // optimistic
       try {
         const res = wasSaved ? await jobsVM.unsave(jobId)
@@ -85,7 +88,7 @@ export function bindSaveJobButtons(root = document) {
         paintButtons(jobId, wasSaved); // rollback
         toast.error(err.message || "Could not update saved jobs.");
       } finally {
-        inFlight.delete(jobId);
+        if (inFlight.get(jobId) === flightToken) inFlight.delete(jobId);
       }
     });
   });

@@ -122,7 +122,7 @@ export async function studentDashboardView(ctx) {
       <div class="flex justify-between items-center mb-6" style="flex-wrap:wrap;gap:1rem">
         <div>
           <div class="badge badge--brand">Student dashboard</div>
-          <h1 class="mt-2">Hi, ${escape(session.user.full_name.split(" ")[0])} 👋</h1>
+          <h1 class="mt-2">Hi, ${escape(String(session.user.full_name || "there").split(" ")[0])} 👋</h1>
           <p class="text-muted">Here are jobs picked for you and your application status.</p>
         </div>
         <div class="flex gap-2">
@@ -179,10 +179,7 @@ let savedSeq = 0;
 const SAVED_PAGE_SIZE = 9;
 let savedState = { offset: 0, hasMore: false, loadingMore: false };
 async function fetchSavedPage(offset) {
-  // jobsVM.savedJobs() takes no pagination params, so call the API
-  // client directly with limit/offset.
-  const data = await api.get(
-    `/api/users/me/saved-jobs?limit=${SAVED_PAGE_SIZE}&offset=${offset}`);
+  const data = await jobsVM.savedJobs(SAVED_PAGE_SIZE, offset);
   const jobs = Array.isArray(data?.jobs) ? data.jobs : [];
   const count = data?.count ?? jobs.length;
   return {
@@ -233,6 +230,7 @@ function bindSavedLoadMore(container, seq) {
   btn.dataset.bound = "1";
   btn.addEventListener("click", async () => {
     if (btn.disabled || savedState.loadingMore || !savedState.hasMore) return;
+    const stateAtStart = savedState;
     savedState.loadingMore = true;
     btn.disabled = true;
     btn.textContent = "Loading…";
@@ -240,7 +238,8 @@ function bindSavedLoadMore(container, seq) {
     const requestedOffset = savedState.offset;
     try {
       const data = await fetchSavedPage(requestedOffset);
-      if (mySeq !== savedSeq || !isCurrent(seq) || !container.isConnected) return;
+      if (mySeq !== savedSeq || !isCurrent(seq) || !container.isConnected
+          || savedState !== stateAtStart) return;
       const grid = container.querySelector("[data-saved-grid]");
       if (!grid) return;
       const seen = new Set([...grid.querySelectorAll("[data-saved-card]")]
@@ -270,7 +269,7 @@ function bindSavedLoadMore(container, seq) {
         btn.textContent = "Load more saved jobs";
       }
     } finally {
-      savedState.loadingMore = false;
+      if (savedState === stateAtStart) savedState.loadingMore = false;
     }
   });
 }
@@ -319,6 +318,7 @@ window.addEventListener("sh-saved-jobs-changed", (e) => {
   if (!onDashboard()) return;
   const container = document.getElementById("saved-container");
   if (!container) return;
+  if (!e.detail) return;
   if (e.detail.is_saved) { loadSavedJobs(dashboardSeq); return; }
   const removed = container.querySelector(`[data-saved-card="${Number(e.detail.jobId)}"]`);
   if (removed) {
@@ -362,13 +362,15 @@ function applicationRowHTML(a) {
 
 async function loadDashboardData(ctx, seq = dashboardSeq) {
   loadSavedJobs(seq); // independent: never waits on applications/AI recs
+  const recsPromise = jobsVM.recommended(); // start AI recs in parallel, await below
+  recsPromise.catch(() => {}); // handled at the await; avoid unhandled rejection
   // 1. Load Applications first (Fast)
   try {
     const page = await studentVM.myApplications(APPS_PAGE_SIZE, 0);
     const apps = page.apps;
+    if (!isCurrent(seq)) return; // stale load must not write into a newer page/state
     appsState = { offset: apps.length, hasMore: page.hasMore, total: page.total,
                   loadingMore: false, apps: [...apps] };
-    if (!isCurrent(seq)) return; // stale load must not write into a newer page
     const appContainer = document.getElementById("applications-container");
     const statApps = document.getElementById("stat-apps");
     
@@ -405,10 +407,12 @@ async function loadDashboardData(ctx, seq = dashboardSeq) {
       const appId = Number(ctx.params.chat);
       ctx.params.chat = null;
       if (lastCtx?.params) lastCtx.params.chat = null;
-      const app = apps.find(a => a.id === appId);
-      if (app && !anyModalOpen()) {
-        openChatModal(appId, app.company_name || app.employer_name, app.job_title);
-        window.history.replaceState(null, null, window.location.pathname + "#/dashboard");
+      window.history.replaceState(null, null, window.location.pathname + "#/dashboard");
+      // Not limited to the first page of applications: openChatModal
+      // fetches the counterpart/job itself when not in the list.
+      if (Number.isInteger(appId) && appId > 0 && !anyModalOpen()) {
+        const app = apps.find(a => a.id === appId);
+        openChatModal(appId, app?.company_name || app?.employer_name, app?.job_title);
       }
     }
   } catch (err) {
@@ -419,7 +423,7 @@ async function loadDashboardData(ctx, seq = dashboardSeq) {
 
   // 2. Load AI Recommendations (Slow)
   try {
-    const recs = await jobsVM.recommended();
+    const recs = await recsPromise;
     if (!isCurrent(seq)) return;
     const recContainer = document.getElementById("recommended-container");
     const statRecs = document.getElementById("stat-recs");
@@ -484,12 +488,13 @@ function bindAppsLoadMore(seq) {
   btn.dataset.bound = "1";
   btn.addEventListener("click", async () => {
     if (btn.disabled || appsState.loadingMore || !appsState.hasMore) return;
+    const stateAtStart = appsState;
     appsState.loadingMore = true;
     btn.disabled = true; btn.textContent = "Loading…";
     const requestedOffset = appsState.offset;
     try {
       const page = await studentVM.myApplications(APPS_PAGE_SIZE, requestedOffset);
-      if (!isCurrent(seq) || !btn.isConnected) return;
+      if (!isCurrent(seq) || !btn.isConnected || appsState !== stateAtStart) return;
       const seen = new Set(appsState.apps.map(a => String(a.id)));
       const fresh = page.apps.filter(a => !seen.has(String(a.id)));
       appsState.apps = [...appsState.apps, ...fresh];
@@ -506,7 +511,7 @@ function bindAppsLoadMore(seq) {
     } catch (e) {
       if (isCurrent(seq)) toast.error(e.message || "Could not load more applications.");
       if (btn.isConnected) { btn.disabled = false; btn.textContent = "Load more applications"; }
-    } finally { appsState.loadingMore = false; }
+    } finally { if (appsState === stateAtStart) appsState.loadingMore = false; }
   });
 }
 
@@ -576,11 +581,14 @@ function bindActions() {
       if (!confirm(`Cancel your application for "${b.dataset.job || "this job"}"? The employer will be notified. You can apply again later.`)) return;
       b.disabled = true;
       b.textContent = "Cancelling…";
+      const cap = captureSession();
       try {
         await studentVM.withdraw(Number(b.dataset.withdraw));
+        if (!isSessionCurrent(cap)) return;
         toast.success("Application cancelled.");
         if (onDashboard()) window.dispatchEvent(new Event("hashchange"));
       } catch (e) {
+        if (!isSessionCurrent(cap)) return;
         toast.error(e.message);
         b.disabled = false;
         b.textContent = "Cancel application";
@@ -600,11 +608,13 @@ function bindActions() {
         if (note === null) return;
       }
       b.disabled = true;
+      const cap = captureSession();
       try {
         const updated = await studentVM.editCoverNote(Number(b.dataset.coverNote), note.trim());
+        if (!isSessionCurrent(cap)) return;
         b.dataset.note = updated.cover_note || "";
         toast.success("Cover note updated.");
-      } catch (e) { toast.error(e.message); }
+      } catch (e) { if (isSessionCurrent(cap)) toast.error(e.message); }
       finally { b.disabled = false; }
     });
   });
@@ -613,10 +623,11 @@ function bindActions() {
 }
 
 function bindProfileAction() {
+  // Idempotent per node (cloneNode replacement dropped keyboard focus
+  // when applications finished loading while the button was focused).
   document.querySelectorAll("[data-profile]").forEach(btn => {
-    btn.replaceWith(btn.cloneNode(true));
-  });
-  document.querySelectorAll("[data-profile]").forEach(btn => {
+    if (btn.dataset.bound === "1") return;
+    btn.dataset.bound = "1";
     btn.addEventListener("click", openProfile);
   });
 }
@@ -627,6 +638,7 @@ function bindProfileAction() {
 
 function openProfile(preserved = {}) {
   const u = session.user;
+  if (!u) return;
   const root = document.getElementById("modal-root");
   root.innerHTML = `
     <div class="modal-backdrop" data-close>
@@ -765,6 +777,7 @@ function openProfile(preserved = {}) {
   root.querySelector("[data-view-resume]")?.addEventListener("click", async (e) => {
     if (e.currentTarget.disabled) return; // double-click: one fetch, one tab
     const win = window.open("", "_blank");
+    if (win) win.opener = null;
     try {
       const blob = await fetchOwnResume();
       if (!stillOpen()) { if (win) win.close(); return; } // closed during fetch: cancel open
@@ -780,7 +793,7 @@ function openProfile(preserved = {}) {
       if (win && !win.closed) {
         win.location.href = url;
         setTimeout(() => URL.revokeObjectURL(url), 60000);
-      } else if (window.open(url, "_blank")) {
+      } else if (window.open(url, "_blank", "noopener")) {
         setTimeout(() => URL.revokeObjectURL(url), 60000);
       } else {
         URL.revokeObjectURL(url);

@@ -6,11 +6,11 @@ export function loginView() {
     <form data-form="login">
       <div class="field">
         <label>Email</label>
-        <input class="input" type="email" name="email" required placeholder="you@example.com" />
+        <input class="input" type="email" name="email" autocomplete="email" required placeholder="you@example.com" />
       </div>
       <div class="field">
         <label>Password</label>
-        <input class="input" type="password" name="password" required placeholder="••••••••" />
+        <input class="input" type="password" name="password" autocomplete="current-password" required placeholder="••••••••" />
       </div>
       <button class="btn btn--primary w-full mt-2" type="submit">Sign in</button>
     </form>
@@ -28,23 +28,23 @@ export function registerView() {
       <div class="field">
         <label>I am a…</label>
         <!-- Toggles the company name field based on selection -->
-        <select class="select" name="role" onchange="document.getElementById('company-name-field').style.display = this.value === 'employer' ? 'grid' : 'none';">
+        <select class="select" name="role" data-role-select>
           <option value="student">Student looking for work</option>
           <option value="employer">Employer posting jobs</option>
         </select>
       </div>
 
-      <div class="field"><label>Full name</label><input class="input" name="full_name" required maxlength="120" placeholder="Jane Doe" /></div>
+      <div class="field"><label>Full name</label><input class="input" name="full_name" autocomplete="name" required maxlength="120" placeholder="Jane Doe" /></div>
       
       <!-- Hidden by default, shows if user selects Employer -->
       <div class="field" id="company-name-field" style="display: none;">
         <label>Company Name</label>
-        <input class="input" name="company_name" maxlength="120" placeholder="e.g. Tech Corp" />
+        <input class="input" name="company_name" autocomplete="organization" maxlength="120" placeholder="e.g. Tech Corp" />
       </div>
 
-      <div class="field"><label>Email</label><input class="input" type="email" name="email" required placeholder="you@example.com" /></div>
-      <div class="field"><label>City</label><input class="input" name="city" required maxlength="80" placeholder="Sahiwal" list="city-suggestions" />${cityDatalist()}<div class="text-xs text-muted mt-1">Enter a real city name — cities not in the list are AI-verified and may take a few seconds</div></div>
-      <div class="field"><label>Password</label><input class="input" type="password" name="password" minlength="8" required placeholder="At least 8 characters" /></div>
+      <div class="field"><label>Email</label><input class="input" type="email" name="email" autocomplete="email" required placeholder="you@example.com" /></div>
+      <div class="field"><label>City</label><input class="input" name="city" autocomplete="address-level2" required maxlength="80" placeholder="Sahiwal" list="city-suggestions" />${cityDatalist()}<div class="text-xs text-muted mt-1">Enter a real city name — cities not in the list are AI-verified and may take a few seconds</div></div>
+      <div class="field"><label>Password</label><input class="input" type="password" name="password" autocomplete="new-password" minlength="8" required placeholder="At least 8 characters" /></div>
       <button class="btn btn--primary w-full mt-2" type="submit">Create account</button>
     </form>
     <div class="text-sm mt-4 text-center">Already have an account? <a href="#/login">Sign in</a></div>
@@ -54,7 +54,7 @@ export function registerView() {
 export function forgotView() {
   return authShell("Forgot password", "We'll email you a reset link", `
     <form data-form="forgot">
-      <div class="field"><label>Email</label><input class="input" type="email" name="email" required /></div>
+      <div class="field"><label>Email</label><input class="input" type="email" name="email" autocomplete="email" required /></div>
       <button class="btn btn--primary w-full mt-2" type="submit">Send reset link</button>
     </form>
     <div class="text-sm mt-4 text-center"><a href="#/login">← Back to sign in</a></div>
@@ -64,7 +64,7 @@ export function forgotView() {
 export function resetView() {
   return authShell("Reset password", "Choose a new password for your account", `
     <form data-form="reset">
-      <div class="field"><label>New password</label><input class="input" type="password" name="new_password" minlength="8" required placeholder="At least 8 characters" /></div>
+      <div class="field"><label>New password</label><input class="input" type="password" name="new_password" autocomplete="new-password" minlength="8" required placeholder="At least 8 characters" /></div>
       <button class="btn btn--primary w-full mt-2" type="submit">Update password</button>
     </form>
   `);

@@ -93,14 +93,14 @@ def clear_interviews_for_user(db, user, reason: str, actor=None) -> int:
             total += clear_interviews(db, [app], job.title or "",
                                       reason, actor)
         return total
-    apps = (db.query(Application)
+    rows = (db.query(Application, Job)
+            .outerjoin(Job, Application.job_id == Job.id)
             .filter(Application.student_id == user.id,
                     Application.status.in_(("pending", "shortlisted")),
                     Application.interview_at.isnot(None))
             .all())
     total = 0
-    for app in apps:
-        job = db.get(Job, app.job_id)
+    for app, job in rows:
         total += clear_interviews(db, [app],
                                   (job.title if job else "") or "",
                                   reason, actor)

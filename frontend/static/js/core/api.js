@@ -11,10 +11,12 @@ if (typeof window !== "undefined" && window.SHIFTHUB_API_BASE) {
 // For building direct resource URLs (e.g. avatar <img> src) outside fetch.
 export const API_BASE = BASE;
 
+// Storage can throw (private mode / disabled cookies): a token that
+// cannot persist still works for this page via session.token.
 export const tokenStore = {
-  get() { return localStorage.getItem("sh_token") || ""; },
-  set(t) { localStorage.setItem("sh_token", t); },
-  clear() { localStorage.removeItem("sh_token"); },
+  get() { try { return localStorage.getItem("sh_token") || ""; } catch { return ""; } },
+  set(t) { try { localStorage.setItem("sh_token", t); } catch {} },
+  clear() { try { localStorage.removeItem("sh_token"); } catch {} },
 };
 
 let authRedirecting = false;
@@ -100,7 +102,7 @@ async function request(path, { method = "GET", body, formData, auth = true, time
   const { res, text } = await fetchWithTimeout(BASE + cleanPath, {
     method,
     headers,
-    body: formData ? formData : body ? JSON.stringify(body) : undefined,
+    body: formData ? formData : body !== undefined && body !== null ? JSON.stringify(body) : undefined,
   }, timeoutMs ?? (formData ? 120000 : 60000), // 60s default (cold starts); uploads/AI longer
   async (r) => ({ res: r, text: await r.text() }));
   const responseHeaders = res.headers;

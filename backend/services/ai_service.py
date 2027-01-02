@@ -4,11 +4,9 @@ AI chat service for ShiftHub.
 from typing import List, Optional
 import json
 import re
-import traceback
 from datetime import datetime
 
 from ..config import get_settings
-from ..models import User, Job # Added for type hinting in evaluate_match
 from ..shift import normalize_shift, shift_error
 
 settings = get_settings()
@@ -94,7 +92,17 @@ _ACTION_CLAIM_RE = re.compile(
     r"|\bapply\s+(kar\s+diya|kardiya|kr\s*diya|ho\s+gaya|ho\s+gayi|"
     r"ho\s+gya|ho\s+gyi)\b"
     r"|\bapplication\s+(bhej\s+di|bhej\s+diya|submit\s+ho\s+gayi|"
-    r"submit\s+kar\s+di)\b",
+    r"submit\s+kar\s+di)\b"
+    # Bare completed-action sentences ("Job posted ✅", "Posted!",
+    # "Application submitted.") — anchored to a whole line/sentence
+    # so explanatory text ("once posted, students can…") survives.
+    r"|(?m:^\s*(done[,.!]?\s*)?(your\s+)?(job|application|listing|"
+    r"vacancy|post)?\s*(is\s+)?(posted|submitted|published|created|"
+    r"applied)\s*[.!✅🎉]*\s*$)"
+    r"|\b(job|listing|vacancy|post|application)\s+"
+    r"(post|publish|submit|apply)?\s*ho\s+"
+    r"(gaya|gya|gayi|gyi|gai)\b"
+    r"|\bpost\s+ho\s+(gaya|gya|gayi|gyi|gai)\b",
     re.IGNORECASE)
 
 _ACTION_CLAIM_REPLACEMENT = (
@@ -147,11 +155,21 @@ def _load_groq():
 
 def _gemini_generate(model, content):
     """Gemini call with a hard ~10s timeout so a hung provider can't tie
-    up a worker thread indefinitely."""
+    up a worker thread indefinitely. The timeout kwarg is passed only
+    when the SDK signature accepts it — retrying on any TypeError
+    would double-call the provider (and hang, untimed) when the
+    TypeError came from inside the provider itself."""
+    import inspect
     try:
-        return model.generate_content(content, request_options={"timeout": 10})
-    except TypeError:
-        return model.generate_content(content)
+        params = inspect.signature(model.generate_content).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if "request_options" in params or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD
+            for p in params.values()):
+        return model.generate_content(content,
+                                      request_options={"timeout": 10})
+    return model.generate_content(content)
 
 
 # ---------------------------------------------------------------------------

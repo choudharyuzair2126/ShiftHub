@@ -115,9 +115,12 @@ export async function openChatModal(appId, otherPersonName = null, jobTitle = nu
 
   fetchMessages(appId, true, gen);
   stopPolling();
+  let pollInFlight = false; // slow requests must not pile up every 3s
   pollInterval = setInterval(() => {
     if (!isChatActive(gen, appId) || !isSessionCurrent(cap)) { stopPolling(); return; }
-    fetchMessages(appId, false, gen);
+    if (pollInFlight || document.hidden) return;
+    pollInFlight = true;
+    fetchMessages(appId, false, gen).finally(() => { pollInFlight = false; });
   }, 3000);
 
   const form = document.getElementById("chat-form");
@@ -291,10 +294,10 @@ async function fetchMessages(appId, isInitial = false, gen = chatGeneration, for
   try {
     const { messages, hasMore, raw } = await fetchPage(appId, { limit: 50 });
     if (seq !== fetchSeq || gen !== chatGeneration || !state) return;
+    if (!isChatActive(gen, appId) || (cap && !isSessionCurrent(cap))) return;
     const wasBlocked = isBlocked();
     applyBlockedFields(raw);
     if (isBlocked() !== wasBlocked || state.directionKnown) paintBlocked();
-    if (!isChatActive(gen, appId) || (cap && !isSessionCurrent(cap))) return;
     if (isInitial) state.hasMoreOlder = hasMore;
     const { merged, added } = mergeMessages(state.messages, messages);
     state.messages = merged;
@@ -321,18 +324,22 @@ async function loadOlder(gen) {
   const appId = state.appId;
   const cap = state.cap;
   const oldestId = state.messages[0].id;
+  const stateAtStart = state;
   state.loadingOlder = true;
   const btn = document.querySelector("[data-chat-load-older]");
   if (btn) { btn.disabled = true; btn.textContent = "Loading older…"; }
   try {
     let page = await fetchPage(appId, { limit: 50, before_id: oldestId });
+    if (gen !== chatGeneration || state !== stateAtStart
+        || (cap && !isSessionCurrent(cap))) return;
     let { merged, added } = mergeMessages(state.messages, page.messages);
     if (!added && page.messages.length) {
       // before_id ignored by this backend: try offset paging instead.
       page = await fetchPage(appId, { limit: 50, offset: state.messages.length });
+      if (gen !== chatGeneration || state !== stateAtStart
+          || (cap && !isSessionCurrent(cap))) return;
       ({ merged, added } = mergeMessages(state.messages, page.messages));
     }
-    if (gen !== chatGeneration || !state || (cap && !isSessionCurrent(cap))) return;
     state.messages = merged;
     state.hasMoreOlder = added > 0 && page.hasMore;
     state.lastSig = "";
@@ -342,9 +349,11 @@ async function loadOlder(gen) {
       toast.error(e.message || "Could not load older messages.");
     }
   } finally {
-    if (state) state.loadingOlder = false;
-    const b = document.querySelector("[data-chat-load-older]");
-    if (b && state?.hasMoreOlder) { b.disabled = false; b.textContent = "Load older messages"; }
+    if (state === stateAtStart) {
+      state.loadingOlder = false;
+      const b = document.querySelector("[data-chat-load-older]");
+      if (b && state.hasMoreOlder) { b.disabled = false; b.textContent = "Load older messages"; }
+    }
   }
 }
 
@@ -352,7 +361,7 @@ function renderMessages(gen, { isInitial = false, forceScroll = false, prepended
   const container = document.getElementById("chat-messages");
   if (!container || !state) return;
   const msgs = state.messages;
-  const sig = msgs.map(m => `${m.id}:${(m.content || "").length}:${m.is_deleted ? 1 : 0}`).join("|")
+  const sig = msgs.map(m => `${m.id}:${m.sender_id}:${m.is_read ? 1 : 0}:${m.is_deleted ? 1 : 0}:${m.content || ""}`).join("|")
     + `#${state.hasMoreOlder ? 1 : 0}`;
   if (!isInitial && sig === state.lastSig) return;
 

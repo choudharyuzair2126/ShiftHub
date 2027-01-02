@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#4f46e5" />
   <meta name="description" content="ShiftHub — the city-based part-time job portal connecting students with local businesses." />
   <title>ShiftHub — Part-Time Jobs for Students</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -12,48 +13,12 @@
   <link rel="stylesheet" href="/static/css/main.css" />
   <link rel="stylesheet" href="/static/css/components.css" />
 
-  <!--
-    API base URL — this is the ONLY line you change between environments.
-    Locally: leave empty ("") so the browser hits the same origin (FastAPI).
-    Production: replace with your Render backend URL.
-  -->
-  <script>
-    (function () {
-      var host = window.location.hostname;
-      if (host === "localhost" || host === "127.0.0.1") {
-        window.SHIFTHUB_API_BASE = ""; // local dev: same-origin FastAPI
-      } else if (host === "shifthub1.vercel.app") {
-        window.SHIFTHUB_API_BASE = "https://shifthub-s98x.onrender.com/"; // production
-      } else {
-        // Preview/staging/unknown host: never silently talk to the
-        // production database. Same-origin placeholder + loud warning.
-        window.SHIFTHUB_API_BASE = "";
-        window.SHIFTHUB_CONFIG_WARNING = "ShiftHub API is not configured for host \"" + host +
-          "\" — using same-origin. Set SHIFTHUB_API_BASE for this environment.";
-        if (window.console) console.warn(window.SHIFTHUB_CONFIG_WARNING);
-        document.addEventListener("DOMContentLoaded", function () {
-          var bar = document.createElement("div");
-          bar.setAttribute("role", "alert");
-          bar.style.cssText = "position:fixed;left:0;right:0;bottom:0;z-index:99999;background:#b45309;color:#fff;padding:.6rem 1rem;font:600 .85rem sans-serif;text-align:center";
-          bar.textContent = "⚠ " + window.SHIFTHUB_CONFIG_WARNING;
-          document.body.appendChild(bar);
-        });
-      }
-    })();
-  </script>
-
-  <script>
-    (function () {
-      try {
-        var t = localStorage.getItem('sh_theme') || 'light';
-        document.documentElement.setAttribute('data-theme', t);
-      } catch (e) {}
-    })();
-  </script>
+  <script src="/static/js/boot-config.js"></script>
 </head>
 <body>
   <div id="app-loading" class="app-loading"><div class="app-loading__mark"></div></div>
   <div id="app"></div>
+  <noscript><p style="padding:2rem;text-align:center;font-family:sans-serif">ShiftHub needs JavaScript enabled to run.</p></noscript>
   <div id="toast-root" class="toast-root" aria-live="polite"></div>
   <div id="modal-root"></div>
   <script type="module" src="/static/js/app.js"></script>

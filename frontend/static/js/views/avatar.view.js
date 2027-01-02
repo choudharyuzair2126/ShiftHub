@@ -50,8 +50,7 @@ export function avatarHtml(user, { size = 40, version } = {}) {
   const fontSize = Math.max(10, Math.round(px * 0.38));
   const img = url
     ? `<img src="${escape(url)}" alt="${escape(name || "Avatar")}" loading="lazy"
-         style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:50%"
-         onerror="this.remove()" />`
+         style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:50%" />`
     : "";
   return `<span class="avatar" data-avatar-user="${escape(id ?? "")}" role="img" aria-label="${escape(name || "Avatar")}"
     title="${escape(name)}"

@@ -36,20 +36,23 @@ export async function employerDashboardView(ctx) {
   try {
     const page = await jobsVM.mine(POSTINGS_PAGE_SIZE, 0);
     jobs = page.jobs;
-    postingsState = { jobs: [...jobs], offset: jobs.length, hasMore: page.hasMore,
-                      total: page.total, loadingMore: false };
+    if (seq === dashboardSeq) {
+      postingsState = { jobs: [...jobs], offset: jobs.length, hasMore: page.hasMore,
+                        total: page.total, loadingMore: false };
+    }
   } catch (e) {
-    loadError = e.message || "Could not load your jobs.";
+    if (seq === dashboardSeq) loadError = e.message || "Could not load your jobs.";
   }
 
   setTimeout(() => {
     if (seq !== dashboardSeq || !onDashboard()) return; // navigated away meanwhile
     bind(jobs);
     bindVerificationCard();
-    if (ctx && ctx.params && ctx.params.chat && !anyModalOpen()) {
+    if (ctx && ctx.params && ctx.params.chat) {
       const appId = Number(ctx.params.chat);
-      openChatModal(appId);
+      ctx.params.chat = null;
       window.history.replaceState(null, null, window.location.pathname + "#/dashboard");
+      if (Number.isInteger(appId) && appId > 0 && !anyModalOpen()) openChatModal(appId);
     }
   }, 0);
 
@@ -141,12 +144,15 @@ function bind(jobs) {
   once(document.querySelector("[data-postings-load-more]"), async (e) => {
     const btn = e.currentTarget;
     if (btn.disabled || postingsState.loadingMore || !postingsState.hasMore) return;
+    const stateAtStart = postingsState;
+    const cap = captureSession();
     postingsState.loadingMore = true;
     btn.disabled = true; btn.textContent = "Loading…";
     const requestedOffset = postingsState.offset;
     try {
       const page = await jobsVM.mine(POSTINGS_PAGE_SIZE, requestedOffset);
-      if (!onDashboard() || !btn.isConnected) return;
+      if (!onDashboard() || !btn.isConnected || postingsState !== stateAtStart
+          || !isSessionCurrent(cap)) return;
       const seen = new Set(postingsState.jobs.map(j => String(j.id)));
       const fresh = page.jobs.filter(j => !seen.has(String(j.id)));
       postingsState.jobs = [...postingsState.jobs, ...fresh];
@@ -161,9 +167,9 @@ function bind(jobs) {
       if (!postingsState.hasMore) btn.remove();
       else { btn.disabled = false; btn.textContent = "Load more postings"; }
     } catch (err) {
-      if (onDashboard()) toast.error(err.message || "Could not load more postings.");
+      if (onDashboard() && isSessionCurrent(cap)) toast.error(err.message || "Could not load more postings.");
       if (btn.isConnected) { btn.disabled = false; btn.textContent = "Load more postings"; }
-    } finally { postingsState.loadingMore = false; }
+    } finally { if (postingsState === stateAtStart) postingsState.loadingMore = false; }
   });
   document.querySelectorAll("[data-duplicate-job]").forEach(b => {
     if (b.dataset.bound === "1") return; b.dataset.bound = "1";
@@ -194,11 +200,14 @@ function bind(jobs) {
     const rowBtns = b.closest(".flex")?.querySelectorAll("button") || [b];
     rowBtns.forEach(x => { x.disabled = true; });
     const original = b.textContent; b.textContent = "Deleting…";
+    const cap = captureSession();
     try {
       await jobsVM.remove(Number(b.dataset.delJob));
+      if (!isSessionCurrent(cap)) return;
       toast.success("Job deleted");
       if (onDashboard()) window.dispatchEvent(new Event("hashchange"));
     } catch (e) {
+      if (!isSessionCurrent(cap)) return;
       toast.error(e.message);
       rowBtns.forEach(x => { x.disabled = false; });
       b.textContent = original;
@@ -213,11 +222,14 @@ function bind(jobs) {
     const rowBtns = b.closest(".flex")?.querySelectorAll("button") || [b];
     rowBtns.forEach(x => { x.disabled = true; });
     const original = b.textContent; b.textContent = "Updating…";
+    const cap = captureSession();
     try {
       await jobsVM.toggleStatus(Number(b.dataset.toggleJob));
+      if (!isSessionCurrent(cap)) return;
       toast.success("Job status updated");
       if (onDashboard()) window.dispatchEvent(new Event("hashchange"));
     } catch (e) {
+      if (!isSessionCurrent(cap)) return;
       toast.error(e.message);
       rowBtns.forEach(x => { x.disabled = false; });
       b.textContent = original;
@@ -232,11 +244,14 @@ function bind(jobs) {
     const rowBtns = b.closest(".flex")?.querySelectorAll("button") || [b];
     rowBtns.forEach(x => { x.disabled = true; });
     const original = b.textContent; b.textContent = "Resubmitting…";
+    const cap = captureSession();
     try {
       await jobsVM.resubmit(Number(b.dataset.resubmitJob));
+      if (!isSessionCurrent(cap)) return;
       toast.success("Job resubmitted — it will go live after admin approval.");
       if (onDashboard()) window.dispatchEvent(new Event("hashchange"));
     } catch (e) {
+      if (!isSessionCurrent(cap)) return;
       toast.error(e.message);
       rowBtns.forEach(x => { x.disabled = false; });
       b.textContent = original;
@@ -513,18 +528,17 @@ function openPostModal(editJob = null, duplicate = false) {
           .map(x => String(x).trim().slice(0, 60)).filter(Boolean).slice(0, 30);
         setCapped(skillsEl, skills.join(", "));
       }
-      if (truncated) toast.info("AI draft was longer than the field limit and was trimmed — please review it.");
-
       // Never overwrite an employer-chosen non-General category; an
       // invalid draft category is ignored (never blanks the select).
       const validCategories = [...categoryEl.options].map(o => o.value);
       if (draft.category && validCategories.includes(draft.category)
           && categoryEl.value === snap.category
           && snap.category === "General") categoryEl.value = draft.category;
-      if (draft.pay && payEl.value === snap.pay && !snap.pay.trim()) payEl.value = draft.pay;
+      if (draft.pay && payEl.value === snap.pay && !snap.pay.trim()) setCapped(payEl, draft.pay);
       // Backend falls back to the employer's profile city for the draft;
       // show it in the field so the description never names a hidden city.
-      if (draft.city && cityEl.value === snap.city && !snap.city.trim()) cityEl.value = draft.city;
+      if (draft.city && cityEl.value === snap.city && !snap.city.trim()) setCapped(cityEl, draft.city);
+      if (truncated) toast.info("AI draft was longer than the field limit and was trimmed — please review it.");
       // Draft shift is the employer's own shift normalized server-side;
       // apply it to the picker only if they didn't touch the picker
       // while generating (same no-overwrite rule as the other fields).
@@ -573,20 +587,22 @@ function openPostModal(editJob = null, duplicate = false) {
     payload.deadline = payload.deadline ? String(payload.deadline).slice(0, 10) : null;
     if (!isEdit) payload.client_request_id = clientRequestId; // same id on retry of this modal
 
+    const cap = captureSession();
     try {
       if (isEdit) {
         await jobsVM.update(editJob.id, payload); // PATCH /api/jobs/{id}
-        toast.success("Job updated — it will go live after admin approval.");
+        if (isSessionCurrent(cap)) toast.success("Job updated — it will go live after admin approval.");
       } else {
         await jobsVM.create(payload);
-        toast.success("Job submitted! It will go live after admin approval.");
+        if (isSessionCurrent(cap)) toast.success("Job submitted! It will go live after admin approval.");
       }
       isPosting = false;
+      if (!isSessionCurrent(cap)) return;
       if (isModalCurrent(modalEl)) close(true); // only close if same modal still open
       if (onDashboard()) window.dispatchEvent(new Event("hashchange"));
     } catch (err) {
       isPosting = false;            // allow retry only after a real failure
-      if (isModalCurrent(modalEl)) {
+      if (isModalCurrent(modalEl) && isSessionCurrent(cap)) {
         toast.error(err.message);
         submitBtn.disabled = false;
         submitBtn.textContent = isEdit ? "Save changes" : "Post job";
@@ -603,6 +619,7 @@ function openPostModal(editJob = null, duplicate = false) {
 
 function openEmployerProfile() {
   const u = session.user;
+  if (!u) return;
   const root = document.getElementById("modal-root");
   root.innerHTML = `
     <div class="modal-backdrop" data-close>
@@ -712,13 +729,13 @@ function applicantRowHTML(a, job) {
           ${a.student_city ? `📍 ${escape(a.student_city)}` : ""}
           ${a.student_experience ? ` · ⏰ ${escape(a.student_experience)}` : ""}
         </div>
-        ${a.interview_at && a.status !== "rejected" && a.status !== "withdrawn" ? `<div class="text-xs mt-1" style="color:var(--c-brand-text);font-weight:600">📅 Interview: ${escape(formatInterviewPKT(a.interview_at))}${location ? `<div class="text-muted" style="font-weight:400">📍 ${safeLinkHtml(location, escape)}</div>` : ""}${a.interview_note ? `<div class="text-muted" style="font-weight:400;white-space:pre-wrap;word-break:break-word">${escape(a.interview_note)}</div>` : ""}${response ? `<div class="text-muted" style="font-weight:400">Response: ${escape(response.replace(/_/g, " "))}</div>` : ""}</div>` : ""}
+        ${a.interview_at && a.status !== "rejected" && a.status !== "withdrawn" ? `<div class="text-xs mt-1" style="color:var(--c-brand-text);font-weight:600">📅 Interview: ${escape(formatInterviewPKT(a.interview_at))}${location ? `<div class="text-muted" style="font-weight:400">📍 ${safeLinkHtml(location, escape)}</div>` : ""}${a.interview_note ? `<div class="text-muted" style="font-weight:400;white-space:pre-wrap;word-break:break-word">${escape(a.interview_note)}</div>` : ""}${response ? `<div class="text-muted" style="font-weight:400">Response: ${escape(String(response).replace(/_/g, " "))}</div>` : ""}</div>` : ""}
       </td>
       <td><span class="badge badge--brand">${escape(matchScoreLabel(a.match_score))}</span></td>
       <td>
         ${a.status === "withdrawn"
           ? `<span class="badge badge--slate">withdrawn</span>`
-          : `<select class="select" data-status="${escape(a.id)}" style="padding:.35rem .5rem;font-size:.8rem">
+          : `<select class="select" data-status="${escape(a.id)}" aria-label="Application status for ${escape(a.student_name || "applicant")}" style="padding:.35rem .5rem;font-size:.8rem">
           ${["pending","shortlisted","rejected","hired"].map(st => `<option ${st === a.status ? "selected" : ""}>${st}</option>`).join("")}
         </select>`}
       </td>
@@ -775,7 +792,7 @@ async function openApplicants(jobId, jobs) {
         ${apps.length ? `
           <div class="flex gap-2 mb-3" style="flex-wrap:wrap;align-items:center">
             <input class="input" data-applicant-search placeholder="Search name, city, skill…" style="max-width:260px" />
-            <select class="select" data-applicant-status-filter style="max-width:180px">
+            <select class="select" data-applicant-status-filter aria-label="Filter applicants by status" style="max-width:180px">
               <option value="">All statuses</option>
               ${["pending","shortlisted","rejected","hired","withdrawn"].map(st => `<option>${st}</option>`).join("")}
             </select>
@@ -805,6 +822,7 @@ async function openApplicants(jobId, jobs) {
   root.querySelector("[data-modal]").addEventListener("click", e => e.stopPropagation());
   function close() {
     applicantsSeq++;
+    clearTimeout(searchTimer); // pending debounced search must not fire after close
     if (isModalCurrent(modalEl)) root.innerHTML = "";
     clearApplicantsCache();
   }
@@ -864,11 +882,14 @@ async function openApplicants(jobId, jobs) {
         b.disabled = true;
         const original = b.textContent;
         b.textContent = "Cancelling…";
+        const cap = captureSession();
         try {
           await employerVM.cancelInterview(Number(b.dataset.interviewCancel));
+          if (!isSessionCurrent(cap)) return;
           toast.success("Interview cancelled.");
           if (isModalCurrent(modalEl)) { close(); openApplicants(jobId, jobs); }
         } catch (err) {
+          if (!isSessionCurrent(cap)) return;
           toast.error(err.message || "Could not cancel the interview.");
           if (isModalCurrent(modalEl)) { b.disabled = false; b.textContent = original; }
         }
@@ -894,6 +915,7 @@ async function openApplicants(jobId, jobs) {
   // pages. Reload replaces the list from offset 0.
   const applicantQuery = { q: "", status: "" };
   let reloadSeq = 0;
+  let reloading = false;
   let searchTimer = null;
   const paintLoadMore = () => {
     const wrap = root.querySelector("[data-applicants-more-wrap]");
@@ -905,6 +927,7 @@ async function openApplicants(jobId, jobs) {
   };
   const reloadApplicants = async () => {
     const myReload = ++reloadSeq;
+    reloading = true;
     const cap = captureSession();
     try {
       const next = await employerVM.applicants(jobId, APPLICANTS_PAGE_SIZE, 0, applicantQuery);
@@ -928,6 +951,8 @@ async function openApplicants(jobId, jobs) {
       if (myReload === reloadSeq && isModalCurrent(modalEl) && isSessionCurrent(cap)) {
         toast.error(err.message || "Could not search applicants.");
       }
+    } finally {
+      if (myReload === reloadSeq) reloading = false;
     }
   };
   root.querySelector("[data-applicant-search]")?.addEventListener("input", (e) => {
@@ -1011,8 +1036,10 @@ async function openApplicants(jobId, jobs) {
         const prev = sel.dataset.prevValue;
         const next = sel.value;
         sel.disabled = true;
+        const cap = captureSession();
         try {
           await employerVM.setStatus(Number(sel.dataset.status), next);
+          if (!isSessionCurrent(cap) || !isModalCurrent(modalEl)) return;
           sel.dataset.prevValue = next;
           const cached = currentApplicants.find(x => x.id === Number(sel.dataset.status));
           if (cached) {
@@ -1024,7 +1051,7 @@ async function openApplicants(jobId, jobs) {
           toast.success("Status updated");
         } catch (e) {
           sel.value = prev;
-          toast.error(e.message);
+          if (isSessionCurrent(cap) && isModalCurrent(modalEl)) toast.error(e.message);
         } finally { sel.disabled = false; }
       });
     });
@@ -1052,14 +1079,19 @@ async function openApplicants(jobId, jobs) {
 
   async function loadMoreApplicants(e) {
     const btn = e.currentTarget;
-    if (btn.disabled || applicantsState.loadingMore || !applicantsState.hasMore) return;
+    if (btn.disabled || applicantsState.loadingMore || !applicantsState.hasMore
+        || reloading) return;
+    const stateAtStart = applicantsState;
+    const seqAtStart = reloadSeq; // a search/status reload supersedes this page
+    const queryAtStart = { ...applicantQuery };
     applicantsState.loadingMore = true;
     btn.disabled = true; btn.textContent = "Loading…";
     const requestedOffset = applicantsState.offset;
     const cap = captureSession();
     try {
-      const next = await employerVM.applicants(jobId, APPLICANTS_PAGE_SIZE, requestedOffset, applicantQuery);
-      if (!isModalCurrent(modalEl) || !isSessionCurrent(cap)) return;
+      const next = await employerVM.applicants(jobId, APPLICANTS_PAGE_SIZE, requestedOffset, queryAtStart);
+      if (!isModalCurrent(modalEl) || !isSessionCurrent(cap)
+          || seqAtStart !== reloadSeq || applicantsState !== stateAtStart) return;
       const seen = new Set(currentApplicants.map(a => String(a.id)));
       const fresh = next.apps.filter(a => !seen.has(String(a.id)));
       currentApplicants = [...currentApplicants, ...fresh];
@@ -1072,9 +1104,11 @@ async function openApplicants(jobId, jobs) {
       showingLabel();
       paintLoadMore();
     } catch (err) {
-      if (isModalCurrent(modalEl)) toast.error(err.message || "Could not load more applicants.");
+      if (isModalCurrent(modalEl) && isSessionCurrent(cap) && seqAtStart === reloadSeq) {
+        toast.error(err.message || "Could not load more applicants.");
+      }
       if (btn.isConnected) { btn.disabled = false; btn.textContent = "Load more applicants"; }
-    } finally { applicantsState.loadingMore = false; }
+    } finally { if (applicantsState === stateAtStart) applicantsState.loadingMore = false; }
   }
   paintLoadMore();
 
@@ -1084,12 +1118,14 @@ async function openApplicants(jobId, jobs) {
     const originalText = btn.textContent;
     btn.disabled = true;
     btn.textContent = "✨ Shortlisting…";
+    const cap = captureSession();
     try {
       const res = await employerVM.autoShortlist(jobId);
+      if (!isSessionCurrent(cap) || !isModalCurrent(modalEl)) return;
       toast.success(res?.message || `${res?.shortlisted ?? 0} new applicant(s) shortlisted.`);
       if (isModalCurrent(modalEl)) { close(); openApplicants(jobId, jobs); }
     } catch (err) {
-      if (isModalCurrent(modalEl)) {
+      if (isModalCurrent(modalEl) && isSessionCurrent(cap)) {
         toast.error(err.message);
         btn.disabled = false;
         btn.textContent = originalText;
@@ -1217,6 +1253,7 @@ function openInterviewModal(a, jobId, jobs) {
     const note = String(fd.get("interview_note") || "").trim();
     const location = String(fd.get("interview_location") || "").trim();
     submitting = true;
+    const cap = captureSession();
     const submitBtn = root.querySelector("[data-interview-submit]");
     const closeBtns = root.querySelectorAll("button[data-close]");
     submitBtn.disabled = true;
@@ -1224,13 +1261,14 @@ function openInterviewModal(a, jobId, jobs) {
     closeBtns.forEach(x => { x.disabled = true; });
     try {
       await employerVM.scheduleInterview(a.id, when.toISOString(), note, location);
+      submitting = false;
+      if (!isSessionCurrent(cap) || !isModalCurrent(modalEl)) return;
       toast.success(rescheduling ? "Interview rescheduled — student notified."
                                  : "Interview scheduled — student notified.");
-      submitting = false;
       backToApplicants();
     } catch (err) {
       submitting = false;
-      if (isModalCurrent(modalEl)) {
+      if (isModalCurrent(modalEl) && isSessionCurrent(cap)) {
         toast.error(err.message || "Could not schedule the interview.");
         submitBtn.disabled = false;
         submitBtn.textContent = rescheduling ? "Save new time" : "Schedule interview";
@@ -1349,6 +1387,7 @@ function openProfileModal(a) {
   if (resumeBtn) {
     resumeBtn.addEventListener("click", async () => {
       const win = window.open("", "_blank");
+      if (win) win.opener = null;
       try {
         const blob = await fetchResume(resumeBtn);
         if (!stillOpen()) { if (win) win.close(); return; } // closed during fetch: cancel open/download
@@ -1366,7 +1405,7 @@ function openProfileModal(a) {
         if (win && !win.closed) {
           win.location.href = url;
           setTimeout(() => URL.revokeObjectURL(url), 60000);
-        } else if (window.open(url, "_blank")) {
+        } else if (window.open(url, "_blank", "noopener")) {
           setTimeout(() => URL.revokeObjectURL(url), 60000);
         } else {
           URL.revokeObjectURL(url);

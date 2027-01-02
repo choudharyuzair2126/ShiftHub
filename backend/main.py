@@ -163,6 +163,7 @@ _TABLE_COLUMNS = {
         "is_active": "BOOLEAN DEFAULT TRUE",
         "moderation_status": "VARCHAR(20) DEFAULT 'approved'",
         "rejection_reason": "TEXT DEFAULT ''",
+        "moderation_version": "INTEGER DEFAULT 0",
         "deadline": "DATE",
         "views_count": "INTEGER DEFAULT 0",
         "client_request_id": "VARCHAR(64)",
@@ -305,6 +306,7 @@ _TABLE_COALESCE = {
         "job_type": "'Part-time'", "shift": "''",
         "required_skills": "'[]'", "is_active": "TRUE",
         "moderation_status": "'approved'", "rejection_reason": "''",
+        "moderation_version": "0",
         "views_count": "0",
     },
     "applications": {
@@ -652,6 +654,27 @@ def _ensure_schema_columns():
             f"DELETE FROM pending_ai_actions WHERE {expired_pending}",
             f"SELECT 1 FROM pending_ai_actions WHERE {expired_pending} "
             "LIMIT 1")
+        # Duplicate live proposals (parallel chat turns before the
+        # one-pending partial unique index existed): keep the newest
+        # per user, cancel the rest so the index can be created and
+        # no superseded card stays confirmable.
+        dup_pending = (
+            "status = 'pending' AND EXISTS ("
+            "SELECT 1 FROM pending_ai_actions newer "
+            "WHERE newer.user_id = pending_ai_actions.user_id "
+            "AND newer.status = 'pending' "
+            "AND (COALESCE(newer.created_at, CURRENT_TIMESTAMP) > "
+            "COALESCE(pending_ai_actions.created_at, "
+            "CURRENT_TIMESTAMP) "
+            "OR (COALESCE(newer.created_at, CURRENT_TIMESTAMP) = "
+            "COALESCE(pending_ai_actions.created_at, "
+            "CURRENT_TIMESTAMP) AND newer.id > pending_ai_actions.id)))")
+        _run_if(
+            "UPDATE pending_ai_actions SET status = 'cancelled' "
+            f"WHERE {dup_pending}",
+            "SELECT 1 FROM pending_ai_actions "
+            "WHERE status = 'pending' GROUP BY user_id "
+            "HAVING COUNT(*) > 1 LIMIT 1")
 
     # 2f) Jobs client_request_id: '' means none; duplicate
     # (employer, client_request_id) rows keep the earliest idempotency
@@ -859,6 +882,38 @@ def _ensure_schema_columns():
         _run("CREATE INDEX IF NOT EXISTS "
              "ix_pending_ai_actions_user_status "
              "ON pending_ai_actions (user_id, status)")
+        _run("CREATE UNIQUE INDEX IF NOT EXISTS "
+             "uq_pending_ai_action_one_pending_per_user "
+             "ON pending_ai_actions (user_id) WHERE status = 'pending'",
+             warn="uq_pending_ai_action_one_pending_per_user index "
+                  "could NOT be created; parallel AI proposals are "
+                  "only guarded by application checks.")
+    # Composite/expression indexes for the hot list + lookup paths
+    # (unread counts, pending-email clash checks, admin queues).
+    for table, sql in (
+        ("users", "CREATE INDEX IF NOT EXISTS ix_users_pending_email_lower "
+                  "ON users (LOWER(pending_email))"),
+        ("notifications",
+         "CREATE INDEX IF NOT EXISTS ix_notifications_user_read "
+         "ON notifications (user_id, is_read)"),
+        ("messages",
+         "CREATE INDEX IF NOT EXISTS ix_messages_app_sender_read "
+         "ON messages (application_id, sender_id, is_read)"),
+        ("verification_requests",
+         "CREATE INDEX IF NOT EXISTS ix_verification_user_status "
+         "ON verification_requests (user_id, status)"),
+        ("jobs",
+         "CREATE INDEX IF NOT EXISTS ix_jobs_moderation_created "
+         "ON jobs (moderation_status, created_at)"),
+        ("contact_messages",
+         "CREATE INDEX IF NOT EXISTS ix_contact_messages_created "
+         "ON contact_messages (created_at)"),
+        ("admin_audit_logs",
+         "CREATE INDEX IF NOT EXISTS ix_admin_audit_logs_created "
+         "ON admin_audit_logs (created_at)"),
+    ):
+        if has(table):
+            _run(sql)
 
     # Verification one-pending partial unique index (must cover
     # 'uploading' too; recreate an older pending-only version).

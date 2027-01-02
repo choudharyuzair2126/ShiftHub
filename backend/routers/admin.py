@@ -10,19 +10,21 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from pydantic import (BaseModel, ConfigDict, EmailStr, Field,
                       ValidationError, field_validator)
-from sqlalchemy import func, or_, update
+from sqlalchemy import exists, func, insert, or_, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from ..database import get_db
 from ..ratelimit import rate_limit
 from ..deps import require_role
 from ..models import (
     AdminAuditLog, Application, ContactMessage, Job, Notification,
-    PendingAiAction, User, VerificationRequest, deadline_is_expired,
+    PendingAiAction, User, VerificationFile, VerificationRequest,
+    deadline_is_expired,
 )
 from ..schemas import (
-    AdminApplicationOut, AdminDeleteUserRequest, AdminJobOut, AdminJobRejectRequest,
+    AdminApplicationOut, AdminDeleteUserRequest, AdminJobApproveRequest,
+    AdminJobOut, AdminJobRejectRequest,
     AdminRejectRequest, AdminSuspendRequest,
     AdminUserDetailOut, AdminUserOut, AdminVerificationOverride, AdminVerificationSummary,
     AuditLogOut, ContactMessageOut, ContactReplyRequest, VerificationRequestOut,
@@ -47,6 +49,24 @@ from ..services.cloudinary_service import fetch_resume_bytes
 from .verification import request_out
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
+
+# Moderation review versions this process has shown each admin, keyed
+# (admin_id, job_id) -> Job.moderation_version at list-fetch time. The
+# current frontend approves with an empty body, so the server remembers
+# what the admin actually reviewed: if the employer edits the job in
+# between (bumping moderation_version), approve/reject 409s with
+# "reload" instead of publishing unreviewed content. Clients may also
+# echo expected_moderation_version explicitly, which always wins.
+# Bounded; a missing entry (restart / other worker / direct API call)
+# falls back to the status-only claim, never worse than before.
+_seen_moderation: dict = {}
+
+
+def _remember_seen(admin_id, rows):
+    if len(_seen_moderation) > 5000:
+        _seen_moderation.clear()
+    for j in rows:
+        _seen_moderation[(admin_id, j.id)] = j.moderation_version or 0
 
 
 def audit(db: Session, admin: User, action: str, target_type: str,
@@ -190,10 +210,18 @@ def list_verifications(status: str = "pending",
                      User.full_name.ilike(like, escape="\\"),
                      User.email.ilike(like, escape="\\"))))
     rows, has_more, total, effective = _page(
-        query.order_by(VerificationRequest.created_at.desc(),
-                       VerificationRequest.id.desc()),
+        query.options(selectinload(VerificationRequest.files))
+        .order_by(VerificationRequest.created_at.desc(),
+                  VerificationRequest.id.desc()),
         limit, offset, default_limit=200, max_limit=200)
-    items = [request_out(r, db, enrich=True) for r in rows]
+    # Batch the enrich lookups (was one user query + one files query
+    # per row).
+    users = {}
+    if rows:
+        users = {u.id: u for u in db.query(User).filter(
+            User.id.in_({r.user_id for r in rows})).all()}
+    items = [request_out(r, db, enrich=True, user=users.get(r.user_id))
+             for r in rows]
     return _page_response(items, limit, offset, has_more, total, effective)
 
 
@@ -257,7 +285,7 @@ def approve(request_id: int, admin: User = Depends(require_role("admin")),
         _queue_email(to=email_to, to_name=email_name,
                      subject="Verification approved ✓",
                      html=verification_decision_email(
-                         email_name, True, organization))
+                         email_name, True, organization), essential=True)
     return request_out(req, db, enrich=True)
 
 
@@ -285,8 +313,22 @@ def reject(request_id: int, data: AdminRejectRequest,
             raise HTTPException(409, "This request changed meanwhile; please reload")
         user = db.get(User, existing.user_id)
         email_to = email_name = None
-        if user:
-            user.verification_status = "rejected"
+        # Only the user's LATEST request drives their status: updating
+        # the reason on an old rejected request must not downgrade a
+        # user who has since been verified (or has a newer request
+        # pending), nor re-notify/email them about the stale decision.
+        # The NOT EXISTS is inside the UPDATE itself, so a new request
+        # submitted between the check and the write cannot be stomped
+        # back to 'rejected' while it is pending.
+        newer = exists(select(1).where(
+            VerificationRequest.user_id == existing.user_id,
+            VerificationRequest.id > existing.id))
+        status_claimed = db.execute(
+            update(User)
+            .where(User.id == existing.user_id, ~newer)
+            .values(verification_status="rejected"))
+        if user and status_claimed.rowcount:
+            db.expire(user, ["verification_status"])
             notify(db, user.id, "Verification rejected",
                    f"Your verification request was rejected. Reason: {reason}. "
                    "You can submit again with clearer photos/documents.",
@@ -302,7 +344,7 @@ def reject(request_id: int, data: AdminRejectRequest,
             _queue_email(to=email_to, to_name=email_name,
                          subject="Verification not approved",
                          html=verification_decision_email(
-                             email_name, False, organization, reason))
+                             email_name, False, organization, reason), essential=True)
         return request_out(existing, db, enrich=True)
     req = _claim_review(request_id, admin, "rejected", reason, db)
     user = db.get(User, req.user_id)
@@ -322,7 +364,7 @@ def reject(request_id: int, data: AdminRejectRequest,
         _queue_email(to=email_to, to_name=email_name,
                      subject="Verification not approved",
                      html=verification_decision_email(
-                         email_name, False, organization, reason))
+                         email_name, False, organization, reason), essential=True)
     return request_out(req, db, enrich=True)
 
 
@@ -349,15 +391,26 @@ def list_users(q: Optional[str] = None, role: Optional[str] = None,
     rows, has_more, total, effective = _page(
         query.order_by(User.created_at.desc(), User.id.desc()),
         limit, offset, default_limit=200, max_limit=200)
+    # Batched counts for the page (was 2 queries per row: up to 400
+    # queries for a 200-row page).
+    job_counts, app_counts = {}, {}
+    if rows:
+        ids = [u.id for u in rows]
+        job_counts = {uid: n for uid, n in db.query(
+            Job.employer_id, func.count(Job.id))
+            .filter(Job.employer_id.in_(ids))
+            .group_by(Job.employer_id).all()}
+        app_counts = {uid: n for uid, n in db.query(
+            Application.student_id, func.count(Application.id))
+            .filter(Application.student_id.in_(ids))
+            .group_by(Application.student_id).all()}
     out = []
     for u in rows:
         item = AdminUserOut.model_validate(u)
         item.is_primary_admin = bool(getattr(u, "is_primary_admin", False))
         item.is_locked, item.locked_until = _lock_state(u)
-        item.jobs_count = db.query(func.count(Job.id)).filter(Job.employer_id == u.id).scalar() or 0
-        item.applications_count = (
-            db.query(func.count(Application.id)).filter(Application.student_id == u.id).scalar() or 0
-        )
+        item.jobs_count = job_counts.get(u.id, 0)
+        item.applications_count = app_counts.get(u.id, 0)
         out.append(item)
     return _page_response(out, limit, offset, has_more, total, effective)
 
@@ -464,12 +517,25 @@ def suspend_user(user_id: int, data: AdminSuspendRequest,
         if not data.suspended:
             # Repeated reactivate still clears any lockout (H1) and any
             # stale suspension fields, but no duplicate email/audit for
-            # a same-state call.
-            user.failed_login_attempts = 0
-            user.lockout_until = None
-            user.suspension_reason = ""
-            user.suspended_at = None
+            # a same-state call. Conditional on still being unsuspended:
+            # a suspension landing meanwhile must not have its reason
+            # wiped while is_suspended stays True.
+            cleared = db.execute(
+                update(User)
+                .where(User.id == user.id,
+                       func.coalesce(User.is_suspended, False) == False)  # noqa: E712
+                .values(failed_login_attempts=0, lockout_until=None,
+                        suspension_reason="", suspended_at=None))
             db.commit()
+            if not cleared.rowcount:
+                fresh = db.get(User, user_id, populate_existing=True)
+                if not fresh:
+                    raise HTTPException(404, "User not found")
+                return {"ok": True,
+                        "is_suspended": bool(fresh.is_suspended),
+                        "suspension_reason": fresh.suspension_reason or "",
+                        "suspended_at": fresh.suspended_at}
+            db.expire(user)
         return {"ok": True, "is_suspended": bool(user.is_suspended),
                 "suspension_reason": user.suspension_reason or "",
                 "suspended_at": user.suspended_at}
@@ -550,7 +616,7 @@ def suspend_user(user_id: int, data: AdminSuspendRequest,
                 to=email_to,
                 subject="Your ShiftHub account has been suspended",
                 html=suspension_email(email_name, reason, contact_url),
-                to_name=email_name,
+                to_name=email_name, essential=True,
             )
         else:
             send_email(
@@ -560,7 +626,7 @@ def suspend_user(user_id: int, data: AdminSuspendRequest,
                          "Your ShiftHub account has been reactivated"),
                 html=reactivation_email(email_name,
                                         deactivated=email_deactivated),
-                to_name=email_name,
+                to_name=email_name, essential=True,
             )
     except Exception as e:  # send_email queues; guard anyway
         print(f"⚠️  Suspension email queue failed for user {user_id}: "
@@ -676,7 +742,7 @@ def override_verification(user_id: int, data: AdminVerificationOverride,
     if data.status == "verified":
         _queue_email(to=email_to, to_name=email_name,
                      subject="Verification approved ✓",
-                     html=verification_decision_email(email_name, True))
+                     html=verification_decision_email(email_name, True), essential=True)
     else:
         _queue_email(
             to=email_to, to_name=email_name,
@@ -684,7 +750,7 @@ def override_verification(user_id: int, data: AdminVerificationOverride,
             html=verification_decision_email(
                 email_name, False, "",
                 "An admin removed your verified status. You can "
-                "submit verification again from your account."))
+                "submit verification again from your account."), essential=True)
     for provider, key, rtype in file_metas:  # storage cleanup after commit
         storage.delete_file(provider, key, rtype)
     return {"ok": True, "verification_status": user.verification_status}
@@ -697,7 +763,7 @@ def list_jobs(q: Optional[str] = None,
               offset: int = Query(0, ge=0),
               admin: User = Depends(require_role("admin")),
               db: Session = Depends(get_db)):
-    query = db.query(Job)
+    query = db.query(Job).options(joinedload(Job.employer))
     if status == "approved":
         query = query.filter(or_(Job.moderation_status == "approved",
                                  Job.moderation_status.is_(None),
@@ -732,6 +798,7 @@ def list_jobs(q: Optional[str] = None,
                           or_(User.is_deactivated == False,  # noqa: E712
                               User.is_deactivated.is_(None)))
                   .group_by(Application.job_id).all()}
+    _remember_seen(admin.id, rows)
     out = []
     for j in rows:
         item = AdminJobOut.model_validate(j)
@@ -748,14 +815,24 @@ def list_jobs(q: Optional[str] = None,
 
 
 def _claim_moderation(job_id: int, new_status: str, reason: str,
-                      db: Session) -> Job:
+                      db: Session, expected_version=None,
+                      admin_id=None) -> Job:
     """Atomically move a job to approved/rejected (M1), mirroring the
     verification-review claim: the UPDATE only lands if the status is
     still the one we read, so concurrent approve+reject has exactly one
     winner and the loser gets a clean 409 (404 if deleted meanwhile)."""
-    job = db.get(Job, job_id)
+    job = db.get(Job, job_id, populate_existing=True)
     if not job:
         raise HTTPException(404, "Job not found")
+    if expected_version is None and admin_id is not None:
+        expected_version = _seen_moderation.get((admin_id, job_id))
+    if (expected_version is not None
+            and (job.moderation_version or 0) != expected_version):
+        # Employer edited the content after this admin reviewed it:
+        # never publish/reject a version nobody reviewed.
+        raise HTTPException(
+            409, "This job was edited after you reviewed it. "
+                 "Please reload the list and review the new version.")
     current = job.moderation_status  # may be None/'' for legacy rows
     if (current or "approved") == new_status:
         if new_status == "rejected" and (job.rejection_reason or "").strip() != reason:
@@ -774,6 +851,10 @@ def _claim_moderation(job_id: int, new_status: str, reason: str,
             return job, False  # idempotent: already there, no re-notify
     cond = (Job.moderation_status.is_(None) if current is None
             else Job.moderation_status == current)
+    if expected_version is not None:
+        from sqlalchemy import and_ as _and
+        cond = _and(cond, func.coalesce(Job.moderation_version, 0)
+                    == expected_version)
     if new_status == "rejected" and current == "rejected":
         # Only the caller that still sees the old reason wins.
         from sqlalchemy import and_
@@ -787,6 +868,11 @@ def _claim_moderation(job_id: int, new_status: str, reason: str,
         fresh = db.get(Job, job_id)
         if not fresh:
             raise HTTPException(404, "Job not found")
+        if (expected_version is not None
+                and (fresh.moderation_version or 0) != expected_version):
+            raise HTTPException(
+                409, "This job was edited after you reviewed it. "
+                     "Please reload the list and review the new version.")
         if (fresh.moderation_status or "approved") == new_status:
             # Simultaneous same action: the other admin won, this call is
             # an idempotent success — but only the winner notified/audited.
@@ -800,12 +886,18 @@ def _claim_moderation(job_id: int, new_status: str, reason: str,
 
 @router.post("/jobs/{job_id}/approve",
              dependencies=[Depends(rate_limit("admin-action", 300, per_user=True))])
-def approve_job(job_id: int, admin: User = Depends(require_role("admin")),
+def approve_job(job_id: int,
+                data: AdminJobApproveRequest = Body(default=None),
+                admin: User = Depends(require_role("admin")),
                 db: Session = Depends(get_db)):
     before = db.get(Job, job_id)
     if not before:
         raise HTTPException(404, "Job not found")
-    job, claimed = _claim_moderation(job_id, "approved", "", db)
+    job, claimed = _claim_moderation(
+        job_id, "approved", "", db,
+        expected_version=(data.expected_moderation_version
+                          if data else None),
+        admin_id=admin.id)
     if claimed:
         employer = db.get(User, job.employer_id)
         expired = deadline_is_expired(getattr(job, "deadline", None))
@@ -868,7 +960,10 @@ def reject_job(job_id: int, data: AdminJobRejectRequest,
     if not before:
         raise HTTPException(404, "Job not found")
     reason = data.reason.strip()
-    job, claimed = _claim_moderation(job_id, "rejected", reason, db)
+    job, claimed = _claim_moderation(
+        job_id, "rejected", reason, db,
+        expected_version=data.expected_moderation_version,
+        admin_id=admin.id)
     if claimed:
         clear_interviews_for_job(
             db, job,
@@ -933,15 +1028,22 @@ def list_applications(q: Optional[str] = None,
     rows, has_more, total, effective = _page(
         query.order_by(Application.created_at.desc(), Application.id.desc()),
         limit, offset, default_limit=100, max_limit=200)
+    # Batch job/student/employer lookups (was 3 queries per row).
+    jobs = {j.id: j for j in db.query(Job).filter(
+        Job.id.in_({a.job_id for a in rows})).all()} if rows else {}
+    people_ids = ({a.student_id for a in rows}
+                  | {j.employer_id for j in jobs.values()})
+    people = {u.id: u for u in db.query(User).filter(
+        User.id.in_(people_ids)).all()} if people_ids else {}
     out = []
     for a in rows:
         item = AdminApplicationOut.model_validate(a)
-        job = db.get(Job, a.job_id)
-        student = db.get(User, a.student_id)
+        job = jobs.get(a.job_id)
+        student = people.get(a.student_id)
         item.job_title = job.title if job else None
         item.student_name = student.full_name if student else None
         if job:
-            employer = db.get(User, job.employer_id)
+            employer = people.get(job.employer_id)
             item.employer_name = employer.full_name if employer else None
         out.append(item)
     return _page_response(out, limit, offset, has_more, total, effective)
@@ -954,7 +1056,7 @@ def audit_logs(q: Optional[str] = None,
                offset: int = Query(0, ge=0),
                admin: User = Depends(require_role("admin")),
                db: Session = Depends(get_db)):
-    query = db.query(AdminAuditLog)
+    query = db.query(AdminAuditLog).options(joinedload(AdminAuditLog.admin))
     if action:
         query = query.filter(AdminAuditLog.action == action.strip())
     if q:
@@ -1098,10 +1200,28 @@ def reply_contact_message(message_id: int, data: ContactReplyRequest,
     if not msg:
         raise HTTPException(404, "Contact message not found")
     reply_text = data.reply_text.strip()
-    msg.reply_text = reply_text
-    msg.replied_at = datetime.utcnow()
-    msg.replied_by = admin.id
-    msg.is_read = True
+    # Claim on the reply snapshot we read: a parallel reply (or a
+    # delete) landing first wins cleanly with a 409/404 instead of
+    # two emails going out with only the last stored, or a stale-data
+    # 500. Re-replying sequentially still overwrites as before.
+    old_reply, old_replied_at = msg.reply_text, msg.replied_at
+    claimed = db.execute(
+        update(ContactMessage)
+        .where(ContactMessage.id == message_id,
+               func.coalesce(ContactMessage.reply_text, "")
+               == (old_reply or ""),
+               (ContactMessage.replied_at.is_(None)
+                if old_replied_at is None
+                else ContactMessage.replied_at == old_replied_at))
+        .values(reply_text=reply_text, replied_at=datetime.utcnow(),
+                replied_by=admin.id, is_read=True))
+    if not claimed.rowcount:
+        db.rollback()
+        if not db.get(ContactMessage, message_id):
+            raise HTTPException(404, "Contact message not found")
+        raise HTTPException(
+            409, "This message was just replied to. Please reload.")
+    db.expire(msg)
     audit(db, admin, "contact_message_replied", "contact_message", msg.id,
           f"{msg.subject} from {msg.email}: {reply_text[:200]}")
     # Capture everything the email needs, commit first: a mail failure
@@ -1117,7 +1237,7 @@ def reply_contact_message(message_id: int, data: ContactReplyRequest,
     item.email_mismatch = _email_mismatch_for(msg, db)
     try:
         send_email(to=to_email, to_name=to_name, subject=subject,
-                   html=contact_reply_email(to_name, reply_text, original))
+                   html=contact_reply_email(to_name, reply_text, original), essential=True)
     except Exception as e:  # send_email queues; guard anyway
         print(f"⚠️  Contact reply email queue failed for message "
               f"{message_id}: {type(e).__name__}: {e}")
@@ -1174,7 +1294,7 @@ def send_password_reset(user_id: int,
     link = f"{get_settings().APP_BASE_URL}/#/reset?token={token}"
     _queue_email(to=email_to, to_name=email_name,
                  subject="Reset your ShiftHub password",
-                 html=reset_email(email_name, link))
+                 html=reset_email(email_name, link), essential=True)
     return {"ok": True,
             "message": "Password reset email sent. The link expires "
                        "in 30 minutes."}
@@ -1201,7 +1321,7 @@ def resend_verification_email(user_id: int,
     link = f"{get_settings().APP_BASE_URL}/#/verify?token={token}"
     _queue_email(to=email_to, to_name=email_name,
                  subject="Verify your ShiftHub account",
-                 html=verification_email(email_name, link))
+                 html=verification_email(email_name, link), essential=True)
     return {"ok": True, "message": "Verification email sent."}
 
 
@@ -1282,7 +1402,7 @@ def demote_admin(user_id: int,
     db.commit()
     _queue_email(to=email_to, to_name=email_name,
                  subject="Your ShiftHub admin access was removed",
-                 html=admin_demoted_email(email_name))
+                 html=admin_demoted_email(email_name), essential=True)
     return {"ok": True, "user_id": user_id, "role": "student",
             "is_primary_admin": False,
             "message": "Admin access removed. The account is now a "
@@ -1324,17 +1444,30 @@ def broadcast_announcement(data: BroadcastRequest,
         raise HTTPException(422, "Title and message are required")
     roles = (("student", "employer", "admin") if target == "all"
              else (target[:-1],))  # students->student, employers->employer
-    recipients = (db.query(User)
-                  .filter(User.role.in_(roles),
-                          User.id != admin.id,  # sender excluded
-                          func.coalesce(User.is_suspended, False) == False,  # noqa: E712
-                          func.coalesce(User.is_deactivated, False) == False)  # noqa: E712
-                  .all())
+    # Column-only rows streamed in batches + bulk notification
+    # inserts: a broadcast to every user must not materialise full
+    # User objects or one ORM insert per recipient.
+    recipient_rows = (db.query(User.id, User.email, User.full_name,
+                               User.is_verified, User.email_prefs)
+                      .filter(User.role.in_(roles),
+                              User.id != admin.id,  # sender excluded
+                              func.coalesce(User.is_suspended, False) == False,  # noqa: E712
+                              func.coalesce(User.is_deactivated, False) == False)  # noqa: E712
+                      .yield_per(500))
+    recipients = []
     email_list = []
-    for user in recipients:
-        notify(db, user.id, title, message, "announcement")
+    batch = []
+    for user in recipient_rows:
+        recipients.append(user)
+        batch.append({"user_id": user.id, "type": "announcement",
+                      "title": title, "content": message})
+        if len(batch) >= 500:
+            db.execute(insert(Notification), batch)
+            batch = []
         if user.is_verified and email_pref(user, "announcements"):
             email_list.append((user.email, user.full_name))
+    if batch:
+        db.execute(insert(Notification), batch)
     audit(db, admin, "announcement_broadcast", "announcement", None,
           f"Broadcast to {target}: {title} "
           f"({len(recipients)} recipients, {len(email_list)} emails "
@@ -1475,7 +1608,7 @@ def create_admin_account(payload: dict = Body(...),
     db.commit()
     _queue_email(to=email, to_name=email_name,
                  subject="Your ShiftHub admin account",
-                 html=admin_invite_email(email_name))
+                 html=admin_invite_email(email_name), essential=True)
     return {"ok": True, "user_id": new_id, "email": email,
             "role": "admin", "is_primary_admin": False,
             "message": "Admin account created. They can log in "

@@ -1,7 +1,7 @@
 import csv
 import io
 import re as _re
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import List, Optional
 from zoneinfo import ZoneInfo
 
@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi import Response as _HeaderResponse
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import String, and_, cast, exists, func, or_, update
+from sqlalchemy import String, and_, bindparam, cast, exists, func, or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -328,9 +328,18 @@ def _scrub_emails(text):
 
 
 def _enrich(a: Application, db: Session, timeline=None, viewer=None,
-            blocked_pair=None) -> ApplicationOut:
-    """Compute response fields only — never writes/commits in a GET."""
-    out = ApplicationOut.model_validate(a)
+            blocked_pair=None, job=None, student=None,
+            employer=None) -> ApplicationOut:
+    """Compute response fields only — never writes/commits in a GET.
+    List callers pass prefetched job/student/employer + timeline +
+    blocked_pair so a page costs O(1) queries, not O(rows)."""
+    # Build from columns only: model_validate(a) reads the `timeline`
+    # property, which lazy-loads events per row (an N+1 the batched
+    # timeline below then overwrites anyway).
+    out = ApplicationOut(**{
+        c.name: getattr(a, c.name)
+        for c in Application.__table__.columns
+        if c.name in ApplicationOut.model_fields})
     fields = getattr(ApplicationOut, "model_fields", {})
     if "interview_at" in fields:
         # Stored naive UTC; hand the client an unambiguous aware value.
@@ -365,9 +374,12 @@ def _enrich(a: Application, db: Session, timeline=None, viewer=None,
             out.timeline = [ApplicationTimelineItem(**e) for e in entries]
         except Exception:
             out.timeline = entries
-    job = db.get(Job, a.job_id)
-    student = db.get(User, a.student_id)
-    employer = db.get(User, job.employer_id) if job else None
+    if job is None:
+        job = db.get(Job, a.job_id)
+    if student is None:
+        student = db.get(User, a.student_id)
+    if employer is None and job is not None:
+        employer = db.get(User, job.employer_id)
     viewer_id = getattr(viewer, "id", None)
     # Block state relative to the viewer (defaults to the student
     # for internal callers that pass no viewer).
@@ -601,6 +613,8 @@ def _expire_stale_interviews(db: Session, apps) -> None:
     expired-deadline job is kept: hiring after the application
     deadline is normal and scheduling one is explicitly allowed."""
     now = datetime.utcnow()
+    jobs = {j.id: j for j in db.query(Job).filter(
+        Job.id.in_({a.job_id for a in apps})).all()} if apps else {}
     stale = []
     for a in apps:
         when = getattr(a, "interview_at", None)
@@ -610,7 +624,7 @@ def _expire_stale_interviews(db: Session, apps) -> None:
             when = when.astimezone(timezone.utc).replace(tzinfo=None)
         if when >= now:
             continue
-        job = db.get(Job, a.job_id)
+        job = jobs.get(a.job_id)
         if job is not None and deadline_is_expired(job.deadline):
             stale.append((a, job))
     if not stale:
@@ -625,7 +639,9 @@ def _expire_stale_interviews(db: Session, apps) -> None:
         db.refresh(a)
 
 
-@router.get("/mine", response_model=List[ApplicationOut])
+@router.get("/mine", response_model=List[ApplicationOut],
+            dependencies=[Depends(rate_limit("my-applications", 600,
+                                             per_user=True))])
 def my_apps(
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
@@ -644,7 +660,33 @@ def my_apps(
             offset + len(rows) < total).lower()
     _expire_stale_interviews(db, rows)
     timelines = _timeline_for(db, [a.id for a in rows])
-    return [_enrich(a, db, timeline=timelines.get(a.id, []), viewer=user)
+    jobs = {j.id: j for j in db.query(Job).filter(
+        Job.id.in_({a.job_id for a in rows})).all()} if rows else {}
+    employers = {u.id: u for u in db.query(User).filter(
+        User.id.in_({j.employer_id for j in jobs.values()})).all()
+    } if jobs else {}
+    blocked = {}
+    if rows:
+        for blocker, blocked_id in db.query(
+                BlockedUser.blocker_id, BlockedUser.blocked_id).filter(
+                or_(and_(BlockedUser.blocker_id == user.id,
+                         BlockedUser.blocked_id.in_(
+                             {j.employer_id for j in jobs.values()})),
+                    and_(BlockedUser.blocked_id == user.id,
+                         BlockedUser.blocker_id.in_(
+                             {j.employer_id for j in jobs.values()})))).all():
+            other = blocked_id if blocker == user.id else blocker
+            me, them = blocked.get(other, (False, False))
+            blocked[other] = (me or blocker == user.id,
+                              them or blocker != user.id)
+    return [_enrich(a, db, timeline=timelines.get(a.id, []), viewer=user,
+                    job=jobs.get(a.job_id), student=user,
+                    employer=employers.get(
+                        jobs[a.job_id].employer_id)
+                    if a.job_id in jobs else None,
+                    blocked_pair=blocked.get(
+                        jobs[a.job_id].employer_id, (False, False))
+                    if a.job_id in jobs else (False, False))
             for a in rows]
 
 
@@ -728,7 +770,10 @@ def job_apps(
             me, them = pairs_blocked.get(other, (False, False))
             pairs_blocked[other] = (me or blocker == user.id,
                                     them or blocker != user.id)
+    students = {st.id: st for _a, st in pairs}
     return [_enrich(a, db, timeline=timelines.get(a.id, []), viewer=user,
+                    job=j, student=students.get(a.student_id),
+                    employer=user,
                     blocked_pair=pairs_blocked.get(a.student_id,
                                                    (False, False)))
             for a in rows]
@@ -914,15 +959,26 @@ def auto_shortlist(job_id: int, user: User = Depends(require_role("employer")),
     truncated = len(pairs) > 5000
     pairs = pairs[:5000]
     eligible = []
+    score_updates = []
+    students = {}
     for a, student in pairs:
         if _hidden(student):
             continue  # never shortlist a suspended/deactivated student
+        students[student.id] = student
         score = match_score(student, j)
-        # Refresh the stored copy with a targeted UPDATE (never an
-        # ORM write that could overwrite a concurrent status change).
-        db.execute(update(Application).where(Application.id == a.id)
-                   .values(match_score=score))
+        score_updates.append({"b_id": a.id, "b_score": score})
         eligible.append((a.id, a.student_id, a.status, score))
+    if score_updates:
+        # Refresh stored copies in ONE executemany (was one UPDATE per
+        # applicant, up to 5000, while holding the job row lock).
+        # Targeted UPDATEs only — never an ORM write that could
+        # overwrite a concurrent status change.
+        db.execute(
+            update(Application.__table__)
+            .where(Application.id == bindparam("b_id"))
+            .values(match_score=bindparam("b_score"))
+        .execution_options(synchronize_session=None),
+            score_updates)
     eligible.sort(key=lambda t: (t[3], t[0]), reverse=True)
 
     top_ids = {t[0] for t in eligible[:10]}
@@ -947,7 +1003,7 @@ def auto_shortlist(job_id: int, user: User = Depends(require_role("employer")),
             title="Application Update",
             content=f"Your application for '{j.title}' is now SHORTLISTED."))
         record_event(db, Application(id=app_id), "shortlisted", actor=user)
-        student = db.get(User, student_id)
+        student = students.get(student_id)
         if student is not None:
             shortlisted_students.append(student)
     job_title, company = j.title, user.company_name or ""
@@ -1005,13 +1061,16 @@ def bulk_status(job_id: int, data: BulkStatusIn,
         Application.id.in_(ids), Application.job_id == job_id).all()}
     blocked = _blocked_ids(db, user.id,
                            [a.student_id for a in apps.values()])
+    students = {u.id: u for u in db.query(User).filter(
+        User.id.in_({a.student_id for a in apps.values()})).all()
+    } if apps else {}
     updated, skipped, notify_students = [], [], []
     for app_id in ids:
         a = apps.get(app_id)
         if a is None:
             skipped.append({"id": app_id, "reason": "not found for this job"})
             continue
-        student = db.get(User, a.student_id)
+        student = students.get(a.student_id)
         if a.student_id in blocked:
             skipped.append({"id": app_id, "reason": "blocked"})
             continue
@@ -1480,7 +1539,9 @@ def respond_interview(app_id: int, data: InterviewRespondIn,
             "duplicate": False}
 
 
-@router.get("/{app_id}", response_model=ApplicationOut)
+@router.get("/{app_id}", response_model=ApplicationOut,
+            dependencies=[Depends(rate_limit("application-detail", 600,
+                                             per_user=True))])
 def get_app(app_id: int, user: User = Depends(get_current_user),
             db: Session = Depends(get_db)):
     a = db.get(Application, app_id)

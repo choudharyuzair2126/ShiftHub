@@ -40,7 +40,7 @@ function avatarSectionInner() {
       <div class="flex gap-2" style="flex-wrap:wrap;align-items:center">
         <label class="btn btn--soft btn--sm" style="cursor:pointer;margin:0">
           ${u.has_avatar ? "Change photo" : "Choose photo"}
-          <input type="file" accept="image/*" data-avatar-file hidden />
+          <input type="file" accept="image/*" data-avatar-file class="visually-hidden" />
         </label>
         ${u.has_avatar ? `<button type="button" class="btn btn--ghost btn--sm" data-avatar-delete>Delete photo</button>` : ""}
       </div>

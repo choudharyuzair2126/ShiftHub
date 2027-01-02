@@ -912,10 +912,22 @@ class AdminUserDetailOut(AdminUserOut):
 class AdminJobOut(JobOut):
     applicant_count: int = 0
     employer_email: Optional[str] = None
+    # Content version the admin reviewed; echo it back on approve /
+    # reject so an employer edit in between yields a 409, not a
+    # blind publish of unreviewed content.
+    moderation_version: int = 0
+
+    _mod_version = field_validator("moderation_version", mode="before")(
+        _none_to_int)
+
+
+class AdminJobApproveRequest(BaseModel):
+    expected_moderation_version: Optional[int] = Field(default=None, ge=0)
 
 
 class AdminJobRejectRequest(BaseModel):
     reason: str = Field(max_length=1000)
+    expected_moderation_version: Optional[int] = Field(default=None, ge=0)
 
     @field_validator("reason")
     @classmethod

@@ -28,7 +28,7 @@ const CATEGORIES = ["", "General", "Cafe", "Restaurant", "Retail", "Tutoring", "
 const DEFAULT_FILTERS = { q: "", city: "", category: "", sort: "newest", job_type: "", shift: "", min_pay: "" };
 const PAGE_SIZE = 24;
 const state = { filters: { ...DEFAULT_FILTERS }, jobs: [], loading: true, error: "",
-                total: null, hasMore: false, loadingMore: false };
+                total: null, hasMore: false, loadingMore: false, nextOffset: 0 };
 let searchSeq = 0;
 let lastAppliedQuery = null; // hash query already folded into state.filters
 
@@ -79,6 +79,10 @@ function syncHashQuery() {
   lastAppliedQuery = qs;
   try {
     history.replaceState(null, "", `#/jobs${qs ? "?" + qs : ""}`);
+    // replaceState fires no hashchange: tell app.js the painted page's
+    // scroll-memory key changed, or it saves this filter set's scroll
+    // position under the previous query (and never under this one).
+    window.dispatchEvent(new CustomEvent("sh-jobs-query-changed"));
   } catch { /* file:// etc. — module state still holds the filters */ }
 }
 
@@ -94,7 +98,7 @@ export async function jobsView() {
   try {
     const page = await jobsVM.listPage({ ...state.filters, limit: PAGE_SIZE, offset: 0 });
     if (seq === searchSeq) {
-      state.jobs = page.jobs; state.total = page.total; state.hasMore = page.hasMore;
+      state.jobs = page.jobs; state.total = page.total; state.hasMore = page.hasMore; state.nextOffset = page.jobs.length;
     }
   } catch (err) {
     if (seq === searchSeq) {
@@ -143,13 +147,14 @@ async function loadMoreJobs(e) {
   btn.textContent = "Loading…";
   try {
     const page = await jobsVM.listPage(
-      { ...state.filters, limit: PAGE_SIZE, offset: state.jobs.length });
+      { ...state.filters, limit: PAGE_SIZE, offset: state.nextOffset });
     if (seq !== searchSeq) return;
     const seen = new Set(state.jobs.map(j => String(j.id)));
     const fresh = page.jobs.filter(j => !seen.has(String(j.id)));
+    state.nextOffset += page.jobs.length; // raw server count: dedupe must not undercount
     state.jobs = [...state.jobs, ...fresh];
     state.total = page.total ?? state.total;
-    state.hasMore = page.hasMore && fresh.length > 0;
+    state.hasMore = page.hasMore && page.jobs.length > 0;
     paintResults();
   } catch (err) {
     if (seq === searchSeq) {
@@ -157,7 +162,7 @@ async function loadMoreJobs(e) {
       if (btn.isConnected) { btn.disabled = false; btn.textContent = "Load more jobs"; }
     }
   } finally {
-    state.loadingMore = false;
+    if (seq === searchSeq) state.loadingMore = false;
   }
 }
 
@@ -181,7 +186,7 @@ function layout() {
           <p class="text-muted">Filter by city, category, or keyword to find your best match.</p>
         </div>
         <div class="card" style="padding:1rem">
-          <form data-filter-form onsubmit="return false" class="grid jobs-filter" style="gap:.75rem;align-items:end;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">
+          <form data-filter-form class="grid jobs-filter" style="gap:.75rem;align-items:end;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">
             <div class="field" style="margin:0">
               <label>Search</label>
               <input class="input" name="q" placeholder="Job title…" value="${escape(f.q)}" />
@@ -235,6 +240,9 @@ async function runSearch(focusName) {
   state.total = null;
   state.hasMore = false;
   syncHashQuery();
+  // New filter set = new result set: go to the top of the results
+  // (scroll memory for the old query stays saved under its own key).
+  document.getElementById("jobs-results")?.scrollIntoView({ block: "start" });
   // Results only: the filter form (typing, focus, caret) is untouched.
   if (!paintResults()) {
     const root = document.getElementById("view-root");
@@ -243,7 +251,7 @@ async function runSearch(focusName) {
   try {
     const page = await jobsVM.listPage({ ...state.filters, limit: PAGE_SIZE, offset: 0 });
     if (seq !== searchSeq) return;
-    state.jobs = page.jobs; state.total = page.total; state.hasMore = page.hasMore;
+    state.jobs = page.jobs; state.total = page.total; state.hasMore = page.hasMore; state.nextOffset = page.jobs.length;
   } catch (err) {
     if (seq !== searchSeq) return;
     state.jobs = [];
@@ -483,7 +491,7 @@ function renderSkeletons() {
 }
 
 function escape(s) { return String(s ?? "").replace(/[&<>\"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;" }[c])); }
-function truncate(s, n) { return s.length > n ? s.slice(0, n) + "…" : s; }
+function truncate(s, n) { const text = String(s ?? ""); return text.length > n ? text.slice(0, n) + "…" : text; }
 function restoreJobsFocus(name) {
   if (!name) return;
   const el = document.querySelector(`[data-filter-form] [name="${name}"]`);

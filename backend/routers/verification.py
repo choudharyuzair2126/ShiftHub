@@ -18,7 +18,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, RedirectResponse
-from sqlalchemy import or_, update
+from sqlalchemy import func, or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -48,14 +48,16 @@ MIN_BUSINESS_PHOTOS = 2
 MAX_BUSINESS_PHOTOS = 5
 
 
-def request_out(req: VerificationRequest, db: Session, enrich: bool = False) -> VerificationRequestOut:
+def request_out(req: VerificationRequest, db: Session, enrich: bool = False,
+                user=None) -> VerificationRequestOut:
     out = VerificationRequestOut.model_validate(req)
     out.files = req.files
     if (req.status or "") == "uploading":
         out.status_note = ("Upload in progress — not yet submitted for "
                            "admin review")
     if enrich:
-        user = db.get(User, req.user_id)
+        if user is None:
+            user = db.get(User, req.user_id)
         if user:
             out.user_name = user.full_name
             out.user_email = user.email
@@ -264,7 +266,9 @@ async def submit(
                 provider=meta["provider"],
                 storage_key=meta["storage_key"],
                 resource_type=meta["resource_type"],
-                original_name=item["filename"] or "",
+                # VARCHAR(255): a long client filename must not 500
+                # the whole submit on Postgres.
+                original_name=(item["filename"] or "")[:255],
                 content_type=meta["content_type"],
                 size_bytes=meta["size_bytes"],
                 original_size_bytes=item["original_size"],
@@ -286,7 +290,10 @@ async def submit(
             status_cond = or_(status_cond, User.verification_status.is_(None))
         user_flipped = db.execute(
             update(User)
-            .where(User.id == uid, status_cond)
+            .where(User.id == uid, status_cond,
+                   # Suspended users may resubmit (appeal path);
+                   # deactivated/deleted accounts may not flip pending.
+                   func.coalesce(User.is_deactivated, False) == False)  # noqa: E712
             .values(verification_status="pending")
         )
         if user_flipped.rowcount == 0:

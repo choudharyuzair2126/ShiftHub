@@ -58,6 +58,9 @@ def compress_image(data: bytes) -> bytes:
 
     Image.MAX_IMAGE_PIXELS = 40_000_000  # decompression-bomb guard
     img = Image.open(io.BytesIO(data))
+    # JPEG draft decode: shrink during decode, not after a full
+    # 40MP bitmap is already in memory.
+    img.draft("RGB", (MAX_IMAGE_SIDE * 2, MAX_IMAGE_SIDE * 2))
     img = ImageOps.exif_transpose(img)  # respect phone photo rotation
     if img.mode not in ("RGB", "L"):
         background = Image.new("RGB", img.size, (255, 255, 255))

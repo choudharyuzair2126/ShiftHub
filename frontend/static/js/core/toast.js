@@ -1,7 +1,10 @@
 export const toast = {
   show(message, type = "info", ttl = 3600) {
     const root = document.getElementById("toast-root");
+    if (!root) return;
+    while (root.children.length >= 4) root.firstElementChild.remove(); // cap stack
     const el = document.createElement("div");
+    el.setAttribute("role", type === "error" ? "alert" : "status");
     el.className = `toast toast--${type}`;
     el.textContent = message;
     root.appendChild(el);

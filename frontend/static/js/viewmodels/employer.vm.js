@@ -7,8 +7,8 @@ export const employerVM = {
     const params = new URLSearchParams({ limit, offset });
     if (q) params.set("q", q);
     if (status) params.set("status", status);
-    const data = await api.get(`/api/applications/job/${jobId}?${params}`);
-    const page = normalizePage(data, { keys: ["applications"], limit, offset });
+    const { data, headers } = await api.getWithHeaders(`/api/applications/job/${encodeURIComponent(jobId)}?${params}`);
+    const page = normalizePage(data, { keys: ["applications"], limit, offset, headers });
     return { apps: page.rows.map(Application.from), total: page.total, hasMore: page.hasMore };
   },
   // One bulk call for the whole selection (not a parallel PATCH loop).
@@ -16,11 +16,11 @@ export const employerVM = {
   // name) so either backend shape accepts it; returns the raw payload
   // ({acted|updated: [ids], skipped: [{id, reason}]}).
   async bulkStatus(jobId, applicationIds, status) {
-    return api.post(`/api/applications/job/${jobId}/bulk-status`,
+    return api.post(`/api/applications/job/${encodeURIComponent(jobId)}/bulk-status`,
       { application_ids: applicationIds, action: status, status });
   },
   async setStatus(appId, status) {
-    await api.patch(`/api/applications/${appId}/status?status=${status}`, {});
+    await api.patch(`/api/applications/${encodeURIComponent(appId)}/status?status=${encodeURIComponent(status)}`, {});
   },
   async autoShortlist(jobId) {
     return await api.post(`/api/applications/job/${jobId}/auto-shortlist`, {});
@@ -93,8 +93,10 @@ function filenameFromDisposition(header) {
   // RFC 5987 filename*=UTF-8''... wins over plain filename="...".
   const star = /filename\*\s*=\s*[^']*'[^']*'([^;]+)/i.exec(header);
   if (star) {
-    try { return decodeURIComponent(star[1].trim().replace(/^"|"$/g, "")); }
-    catch { /* fall through to plain filename */ }
+    try {
+      const decoded = decodeURIComponent(star[1].trim().replace(/^"|"$/g, ""));
+      return decoded.split(/[\\/]/).pop() || ""; // never a path
+    } catch { /* fall through to plain filename */ }
   }
   const plain = /filename\s*=\s*(?:"([^"]+)"|([^;]+))/i.exec(header);
   const name = plain ? (plain[1] || plain[2] || "").trim() : "";
@@ -104,8 +106,8 @@ function filenameFromDisposition(header) {
 
 export const studentVM = {
   async myApplications(limit = 20, offset = 0) {
-    const data = await api.get(`/api/applications/mine?limit=${limit}&offset=${offset}`);
-    const page = normalizePage(data, { keys: ["applications"], limit, offset });
+    const { data, headers } = await api.getWithHeaders(`/api/applications/mine?limit=${limit}&offset=${offset}`);
+    const page = normalizePage(data, { keys: ["applications"], limit, offset, headers });
     return { apps: page.rows.map(Application.from), total: page.total, hasMore: page.hasMore };
   },
   async respondInterview(appId, action, note = "") {

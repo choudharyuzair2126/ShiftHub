@@ -1,7 +1,7 @@
 """Notifications: paginated list (list shape kept for compatibility,
 totals in X-Total-Count / X-Has-More headers), unread filter,
 mark read, delete one, clear all."""
-from typing import List, Optional
+from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import func, or_
@@ -70,7 +70,15 @@ def mark_single_read(notif_id: int,
                      Notification.user_id == user.id).first())
     if not notif:
         raise HTTPException(404, "Notification not found")
-    notif.is_read = True
+    # Conditional bulk update: a concurrent delete wins cleanly
+    # (404) instead of an ORM stale-data 500.
+    claimed = (db.query(Notification)
+               .filter(Notification.id == notif_id,
+                       Notification.user_id == user.id)
+               .update({"is_read": True}, synchronize_session=False))
+    if not claimed:
+        db.rollback()
+        raise HTTPException(404, "Notification not found")
     db.commit()
     return {"ok": True}
 
@@ -123,6 +131,12 @@ def delete_notification(notif_id: int,
                      Notification.user_id == user.id).first())
     if not notif:
         raise HTTPException(404, "Notification not found")
-    db.delete(notif)
+    deleted = (db.query(Notification)
+               .filter(Notification.id == notif_id,
+                       Notification.user_id == user.id)
+               .delete(synchronize_session=False))
+    if not deleted:
+        db.rollback()
+        raise HTTPException(404, "Notification not found")
     db.commit()
     return {"ok": True}

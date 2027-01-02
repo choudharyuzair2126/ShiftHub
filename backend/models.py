@@ -114,6 +114,11 @@ class Job(Base):
     # Existing jobs predate moderation and are migrated as approved.
     moderation_status = Column(String(20), default="pending")
     rejection_reason = Column(Text, default="")
+    # Bumped on every employer content edit/resubmit. Admin moderation
+    # claims condition on the version the admin actually reviewed, so
+    # an edit landing between the admin's list fetch and the approve
+    # click cannot publish unreviewed content (409, reload instead).
+    moderation_version = Column(Integer, default=0)
     # Application deadline (date, Asia/Karachi end-of-day). NULL =
     # no deadline (legacy jobs never expire).
     deadline = Column(Date, nullable=True)
@@ -413,6 +418,13 @@ class PendingAiAction(Base):
     __tablename__ = "pending_ai_actions"
     __table_args__ = (
         Index("ix_pending_ai_actions_user_status", "user_id", "status"),
+        # At most ONE live proposal per user, enforced by the DB: two
+        # parallel chat turns cannot both leave a confirmable proposal
+        # behind (the older card must be superseded, never still live).
+        Index("uq_pending_ai_action_one_pending_per_user", "user_id",
+              unique=True,
+              sqlite_where=text("status = 'pending'"),
+              postgresql_where=text("status = 'pending'")),
     )
     id = Column(String(36), primary_key=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"),

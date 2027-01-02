@@ -15,7 +15,7 @@ DELETE /api/messages/application/{app_id}/{message_id} (alias
 DELETE /api/messages/{message_id}) soft-deletes your own message:
 content becomes "Message deleted", is_deleted=true in payloads.
 """
-from typing import List, Optional
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import and_, func, or_

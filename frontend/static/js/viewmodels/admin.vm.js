@@ -9,9 +9,10 @@ const page = (data, limit, offset, keys = [], headers = null) => {
   const p = normalizePage(data, { keys, limit, offset });
   let { total, hasMore } = p;
   const headerTotal = headers?.get?.("x-total-count");
-  if (headerTotal != null && Number.isFinite(Number(headerTotal))) total = Number(headerTotal);
+  if (headerTotal != null && headerTotal !== "" && Number.isFinite(Number(headerTotal))
+      && Number(headerTotal) >= 0) total = Number(headerTotal);
   const headerHasMore = headers?.get?.("x-has-more");
-  if (headerHasMore != null) hasMore = headerHasMore === "true";
+  if (headerHasMore != null && headerHasMore !== "") hasMore = String(headerHasMore).toLowerCase() === "true";
   else if (!(data && !Array.isArray(data) && typeof data.has_more === "boolean")
            && total == null) hasMore = false;
   else if (total != null && !(data && !Array.isArray(data)
@@ -33,8 +34,10 @@ const qs = (obj) => {
 
 export const adminVM = {
   stats: () => api.get("/api/admin/stats"),
+  // Backend defaults a MISSING status to "pending", so "all" must be
+  // sent explicitly or the All-statuses filter shows pending only.
   verifications: async (status = "pending", limit = 50, offset = 0, q = "") =>
-    getPage(`/api/admin/verifications${qs({ status, limit, offset, q })}`, limit, offset, ["verifications"]),
+    getPage(`/api/admin/verifications${qs({ status: status || "all", limit, offset, q })}`, limit, offset, ["verifications"]),
   approve: (id) => api.post(`/api/admin/verifications/${id}/approve`, {}),
   reject: (id, reason) => api.post(`/api/admin/verifications/${id}/reject`, { reason }),
   users: async (q = "", role = "", limit = 50, offset = 0) =>

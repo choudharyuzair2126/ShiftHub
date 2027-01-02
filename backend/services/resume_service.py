@@ -70,7 +70,7 @@ def extract_text_from_file(file_bytes: bytes, filename: str) -> str:
                     if not add_table(Table(child, doc)):
                         break
     except Exception as e:
-        print(f"❌ Error extracting text from {filename}: {e}")
+        print(f"❌ Error extracting resume text: {type(e).__name__}: {e}")
 
     text = "".join(parts)[:MAX_TEXT_CHARS]
     text = text.replace(r"\(", "(").replace(r"\)", ")")

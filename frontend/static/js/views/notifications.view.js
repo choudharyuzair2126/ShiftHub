@@ -7,7 +7,9 @@ export function renderNotificationBell(unreadCount) {
   if (!session.user) return "";
   return `
     <div style="position:relative;display:inline-block;margin-right:.5rem">
-      <button class="btn btn--icon btn--ghost" id="notif-bell" style="position:relative">
+      <button type="button" class="btn btn--icon btn--ghost" id="notif-bell" style="position:relative"
+              aria-label="Notifications${unreadCount > 0 ? `, ${unreadCount} unread` : ""}"
+              aria-haspopup="true" aria-expanded="false" aria-controls="notif-panel">
         🔔
         ${unreadCount > 0 ? `
           <span data-notif-badge style="position:absolute;top:-2px;right:-2px;background:var(--c-danger);color:#fff;font-size:10px;font-weight:bold;padding:2px 5px;border-radius:10px;line-height:1;">
@@ -16,7 +18,7 @@ export function renderNotificationBell(unreadCount) {
         ` : ""}
       </button>
       
-      <div id="notif-panel" class="hidden" style="position:absolute;top:100%;right:0;width:min(320px, calc(100vw - 2rem));max-width:calc(100vw - 2rem);background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);z-index:1000;margin-top:.5rem;overflow:hidden">
+      <div id="notif-panel" class="hidden" role="region" aria-label="Notifications" style="position:absolute;top:100%;right:0;width:min(320px, calc(100vw - 2rem));max-width:calc(100vw - 2rem);background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);z-index:1000;margin-top:.5rem;overflow:hidden">
         <div style="padding:.75rem 1rem;border-bottom:1px solid var(--c-border);display:flex;justify-content:space-between;align-items:center;background:var(--c-bg-soft)">
           <b style="font-size:.9rem;color:var(--c-text)">Notifications</b>
           <span class="flex gap-2">
@@ -25,8 +27,8 @@ export function renderNotificationBell(unreadCount) {
           </span>
         </div>
         <div class="flex gap-2" style="padding:.5rem .5rem 0">
-          <button class="btn btn--soft btn--sm" data-notif-filter="all">All</button>
-          <button class="btn btn--ghost btn--sm" data-notif-filter="unread">Unread</button>
+          <button class="btn btn--soft btn--sm" data-notif-filter="all" aria-pressed="true">All</button>
+          <button class="btn btn--ghost btn--sm" data-notif-filter="unread" aria-pressed="false">Unread</button>
         </div>
         <div id="notif-list" style="max-height:300px;overflow-y:auto;padding:.5rem">
           <div class="text-center text-muted text-sm" style="padding:1rem">Loading…</div>
@@ -55,7 +57,9 @@ export function updateNotificationBadge(unreadCount) {
       bell.appendChild(badge);
     }
     badge.textContent = unreadCount > 9 ? "9+" : String(unreadCount);
+    bell.setAttribute("aria-label", `Notifications, ${unreadCount} unread`);
   } else if (badge) {
+    bell.setAttribute("aria-label", "Notifications");
     badge.remove();
   }
 }
@@ -76,21 +80,21 @@ function notifItemHTML(n) {
     <div data-notif-id="${escape(n.id)}" data-app-id="${escape(n.application_id || '')}" data-type="${escape(n.type || 'info')}" data-is-read="${escape(!!n.is_read)}"
          style="padding:.75rem;border-bottom:1px solid var(--c-border);font-size:.85rem;background:${n.is_read ? 'transparent' : 'rgba(99, 102, 241, 0.15)'}; border-radius:6px; margin-bottom:4px; cursor:pointer;">
       <div style="display:flex;justify-content:space-between;gap:.5rem">
-        <div style="font-weight:600;color:var(--c-text)">${escape(n.title)}</div>
-        <button data-notif-delete="${escape(n.id)}" title="Delete notification" style="background:none;border:none;cursor:pointer;color:var(--c-text-muted);font-size:.85rem;line-height:1">✕</button>
+        <button type="button" data-notif-open style="background:none;border:none;cursor:pointer;padding:0;text-align:left;font-weight:600;color:var(--c-text)">${escape(n.title)}</button>
+        <button type="button" data-notif-delete="${escape(n.id)}" title="Delete notification" aria-label="Delete notification" style="background:none;border:none;cursor:pointer;color:var(--c-text-muted);font-size:.85rem;line-height:1">✕</button>
       </div>
       <div style="color:var(--c-text-soft);margin-top:.2rem">${escape(n.content)}</div>
       <div style="font-size:.7rem;color:var(--c-text-muted);margin-top:.35rem">${escape(formatDateTime(n.created_at))}</div>
     </div>`;
 }
 
-async function fetchNotifs(offset) {
-  const filterParam = notifState.filter === "unread" ? "&filter=unread" : "";
+async function fetchNotifs(offset, filter = notifState.filter) {
+  const filterParam = filter === "unread" ? "&filter=unread" : "";
   const { data, headers } = await api.getWithHeaders(
     `/api/notifications?limit=${NOTIF_PAGE}&offset=${offset}${filterParam}`);
   const page = normalizePage(data, { keys: ["notifications"], limit: NOTIF_PAGE, offset });
   let rows = page.rows;
-  if (notifState.filter === "unread") rows = rows.filter(n => !n.is_read);
+  if (filter === "unread") rows = rows.filter(n => !n.is_read);
   // Totals live in headers (list shape is kept for compatibility).
   const hasMoreHeader = headers?.get?.("x-has-more");
   const hasMore = hasMoreHeader != null
@@ -110,6 +114,7 @@ export function bindNotificationEvents() {
     panel.querySelectorAll("[data-notif-filter]").forEach(b => {
       const active = b.dataset.notifFilter === notifState.filter;
       b.className = `btn ${active ? "btn--soft" : "btn--ghost"} btn--sm`;
+      b.setAttribute("aria-pressed", String(active));
     });
   };
   const paintMoreButton = () => {
@@ -140,7 +145,10 @@ export function bindNotificationEvents() {
           if (!list.querySelector("[data-notif-id]") && !notifState.hasMore) {
             list.innerHTML = `<div class="text-center text-muted text-sm" style="padding:1rem">No notifications yet.</div>`;
           }
-        } catch { btn.disabled = false; }
+        } catch (err) {
+          btn.disabled = false;
+          if (isSessionCurrent(cap)) toast.error(err.message || "Could not delete that notification.");
+        }
       });
     });
     rootEl.querySelectorAll("[data-notif-id]").forEach(el => {
@@ -154,13 +162,17 @@ export function bindNotificationEvents() {
         const appId = el.dataset.appId;
         const type = el.dataset.type;
         const isRead = el.dataset.isRead === "true";
+        const cap = captureSession();
         if (!isRead) {
           try {
             await api.patch(`/api/notifications/${notifId}/read`);
+            if (!isSessionCurrent(cap)) return;
             window.dispatchEvent(new CustomEvent("refresh-notifications"));
           } catch {}
         }
+        if (!isSessionCurrent(cap)) return; // logged out / switched meanwhile
         panel.classList.add("hidden");
+        bell.setAttribute("aria-expanded", "false");
         const target = session.user?.role === "admin"
           ? `#/admin`
           : (type === "message" && appId)
@@ -190,7 +202,7 @@ export function bindNotificationEvents() {
       bindItems(list);
       paintMoreButton();
     } catch (err) {
-      if (seq === notifSeq && !panel.classList.contains("hidden")) {
+      if (seq === notifSeq && !panel.classList.contains("hidden") && isSessionCurrent(cap)) {
         list.innerHTML = `<div class="text-center text-danger text-sm" style="padding:1rem">Failed to load.</div>`;
       }
     }
@@ -200,16 +212,18 @@ export function bindNotificationEvents() {
     if (btn.disabled || notifState.loadingMore) return;
     const seq = notifSeq;
     const cap = captureSession();
+    const stateAtStart = notifState;
     notifState.loadingMore = true;
     btn.disabled = true; btn.textContent = "Loading…";
     try {
       // Backend contract is limit/offset (+ X-Has-More): page by
       // offset and dedupe by id, so a notification arriving at the
       // top meanwhile repeats at most one row instead of skipping.
-      const { rows, rawCount, hasMore } = await fetchNotifs(notifState.offset);
+      const { rows, rawCount, hasMore } = await fetchNotifs(stateAtStart.offset, stateAtStart.filter);
+      if (seq !== notifSeq || panel.classList.contains("hidden") || !isSessionCurrent(cap)
+          || notifState !== stateAtStart) return;
       const fresh = rows.filter(n => !notifState.seen.has(String(n.id)));
       notifState.offset += rawCount;
-      if (seq !== notifSeq || panel.classList.contains("hidden") || !isSessionCurrent(cap)) return;
       fresh.forEach(n => notifState.seen.add(String(n.id)));
       const freshIds = fresh.map(n => Number(n.id)).filter(Number.isFinite);
       if (freshIds.length) notifState.oldestId = Math.min(notifState.oldestId ?? Infinity, ...freshIds);
@@ -223,7 +237,7 @@ export function bindNotificationEvents() {
       paintMoreButton();
     } catch {
       if (btn.isConnected) { btn.disabled = false; btn.textContent = "Load more"; }
-    } finally { notifState.loadingMore = false; }
+    } finally { if (notifState === stateAtStart) notifState.loadingMore = false; }
   }
 
   panel.querySelectorAll("[data-notif-filter]").forEach(b => {
@@ -239,10 +253,11 @@ export function bindNotificationEvents() {
   });
   paintFilterButtons();
 
-  bell.addEventListener("click", async (e) => {
+  if (bell.dataset.bound !== "1") { bell.dataset.bound = "1"; bell.addEventListener("click", async (e) => {
     e.stopPropagation();
     const isHidden = panel.classList.contains("hidden");
     panel.classList.toggle("hidden");
+    bell.setAttribute("aria-expanded", String(isHidden));
     const seq = ++notifSeq;
     if (isHidden) {
       panel.style.right = "0px";
@@ -254,9 +269,10 @@ export function bindNotificationEvents() {
       }
       loadFirst(seq, captureSession());
     }
-  });
+  }); }
 
-  markReadBtn?.addEventListener("click", async (e) => {
+  if (markReadBtn && markReadBtn.dataset.bound !== "1") { markReadBtn.dataset.bound = "1";
+  markReadBtn.addEventListener("click", async (e) => {
     e.stopPropagation();
     if (markReadBtn.disabled) return;
     markReadBtn.disabled = true;
@@ -266,10 +282,14 @@ export function bindNotificationEvents() {
       if (!isSessionCurrent(cap)) return;
       window.dispatchEvent(new CustomEvent("refresh-notifications"));
       panel.classList.add("hidden");
-    } catch {} finally { markReadBtn.disabled = false; }
-  });
+      bell.setAttribute("aria-expanded", "false");
+    } catch (err) {
+      if (isSessionCurrent(cap)) toast.error(err.message || "Could not mark notifications as read.");
+    } finally { markReadBtn.disabled = false; }
+  }); }
 
-  clearBtn?.addEventListener("click", async (e) => {
+  if (clearBtn && clearBtn.dataset.bound !== "1") { clearBtn.dataset.bound = "1";
+  clearBtn.addEventListener("click", async (e) => {
     e.stopPropagation();
     if (clearBtn.disabled) return;
     // The backend clear-all deletes ALL of the user's notifications
@@ -293,7 +313,7 @@ export function bindNotificationEvents() {
     } catch (err) {
       if (isSessionCurrent(cap)) toast.error(err.message || "Could not clear notifications.");
     } finally { clearBtn.disabled = false; }
-  });
+  }); }
 
   if (!documentListenerBound) {
     documentListenerBound = true;
@@ -301,6 +321,18 @@ export function bindNotificationEvents() {
       const currentPanel = document.getElementById("notif-panel");
       if (currentPanel && !currentPanel.contains(e.target) && !e.target.closest('#notif-bell')) {
         currentPanel.classList.add("hidden");
+        document.getElementById("notif-bell")?.setAttribute("aria-expanded", "false");
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      const currentPanel = document.getElementById("notif-panel");
+      if (currentPanel && !currentPanel.classList.contains("hidden")
+          && !document.querySelector("#modal-root .modal-backdrop")) {
+        currentPanel.classList.add("hidden");
+        const bellEl = document.getElementById("notif-bell");
+        bellEl?.setAttribute("aria-expanded", "false");
+        bellEl?.focus();
       }
     });
   }

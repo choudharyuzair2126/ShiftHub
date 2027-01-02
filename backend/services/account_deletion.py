@@ -108,7 +108,8 @@ def _counterparty_notifications(db: Session, user: User):
 
 def delete_user_account(db: Session, user_id: int, *,
                         actor_admin: User = None,
-                        reason: str = "") -> dict:
+                        reason: str = "",
+                        expected_password_hash: str = None) -> dict:
     """Delete a non-admin account completely. Commits, then cleans up
     storage and emails the deleted user (both best-effort).
 
@@ -131,6 +132,12 @@ def delete_user_account(db: Session, user_id: int, *,
     if user.role == "admin":
         db.rollback()
         raise ValueError("Admin accounts cannot be deleted")
+    if (expected_password_hash is not None
+            and user.password_hash != expected_password_hash):
+        # Self-delete verified the password moments ago; a concurrent
+        # password change must revoke that authorisation.
+        db.rollback()
+        raise ValueError("Password is incorrect")
 
     name, email, role = user.full_name, user.email, user.role
     resume_path = user.resume_path or ""
@@ -301,7 +308,7 @@ def delete_user_account(db: Session, user_id: int, *,
             subject="Your ShiftHub account has been deleted",
             html=account_deleted_email(
                 name, by_admin=actor_admin is not None, reason=reason),
-            to_name=name,
+            to_name=name, essential=True,
         )
     except Exception as e:  # send_email queues; guard anyway
         print(f"⚠️  Account-deleted email queue failed for {email}: "
