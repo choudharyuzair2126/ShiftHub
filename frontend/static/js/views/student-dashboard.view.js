@@ -1,4 +1,5 @@
 import { cityDatalist } from "../core/cities.js";
+import { icons } from "../core/icons.js";
 import { session, captureSession, isSessionCurrent } from "../core/store.js";
 import { api } from "../core/api.js";
 import { authVM } from "../viewmodels/auth.vm.js";
@@ -14,6 +15,7 @@ import { deadlineHtml, shareJobButtonHTML, bindShareJobButtons } from "./jobs.vi
 import { formatDate, formatInterviewPKT, matchScoreLabel, scorePercent, todayPKT, safeLinkHtml } from "../core/format.js";
 import { verificationBadge } from "../viewmodels/verification.vm.js";
 import { currentModalEl, isModalCurrent, anyModalOpen } from "../core/modal.js";
+import { avatarHtml } from "./avatar.view.js";
 
 const skillsText = (u) => (Array.isArray(u?.skills) ? u.skills : []).join(", ");
 
@@ -31,7 +33,134 @@ function jobExpired(obj) {
   return !!d && d < todayPKT();
 }
 const expiredBadge = (obj) => jobExpired(obj)
-  ? ` <span class="badge badge--rose">Expired</span>` : "";
+  ? ` <span class="badge badge--rose vd-pill vd-pill--expired">Expired</span>` : "";
+
+// ---- v32 vibrant presentation helpers (real data only) ----
+const APP_STATUS_META = {
+  pending:     { label: "Pending",     color: "#d97706" },
+  shortlisted: { label: "Shortlisted", color: "#0891b2" },
+  hired:       { label: "Hired",       color: "#059669" },
+  rejected:    { label: "Rejected",    color: "#e11d48" },
+  withdrawn:   { label: "Withdrawn",   color: "#64748b" },
+};
+const appStatusMeta = (status) => APP_STATUS_META[status] || {
+  label: String(status || "Update").replace(/[_-]+/g, " "),
+  color: "#7c3aed",
+};
+// Decorative inline-SVG illustration for empty states (no emoji).
+function emptyArt(kind = "doc") {
+  const glyph = {
+    doc: `<rect class="a-indigo" x="46" y="30" width="52" height="66" rx="9"/><path class="a-stroke" d="M58 50h28M58 63h28M58 76h17"/>`,
+    bookmark: `<path class="a-violet" d="M52 28h40v70l-20-15-20 15z"/><path class="a-stroke" d="M63 44h18"/>`,
+    search: `<circle class="a-teal" cx="66" cy="58" r="27"/><circle cx="66" cy="58" r="17" fill="none" stroke="#fff" stroke-width="5"/><path class="a-stroke" d="M84 78l18 18" stroke="#ea580c"/>`,
+  }[kind] || "";
+  return `<svg class="vd-art" viewBox="0 0 144 112" aria-hidden="true" focusable="false">
+    <circle class="a-soft" cx="72" cy="56" r="50"/>
+    <circle class="a-amber" cx="24" cy="30" r="7" opacity=".85"/>
+    <circle class="a-cyan" cx="122" cy="82" r="6" opacity=".85"/>
+    <circle class="a-orange" cx="116" cy="24" r="4.5"/>
+    <path class="a-line" d="M18 96h108" fill="none"/>
+    ${glyph}
+  </svg>`;
+}
+function profileChecklistHTML() {
+  const u = session.user || {};
+  const items = [
+    ["City added", !!u.city],
+    ["Education added", !!u.education],
+    ["Skills listed", Array.isArray(u.skills) && u.skills.length > 0],
+    ["CV uploaded", !!u.has_resume],
+    ["Bio written", !!(u.bio && String(u.bio).trim())],
+    ["Identity verified", u.verification_status === "verified"],
+  ];
+  const done = items.filter(([, ok]) => ok).length;
+  const pct = Math.round((done / items.length) * 100);
+  return `<div class="vd-progress__row"><span>Profile strength</span><b>${pct}%</b></div>
+    <div class="vd-progress" role="img" aria-label="Profile ${pct}% complete">
+      <div class="vd-progress__fill" style="width:${pct}%"></div>
+    </div>
+    <ul class="vd-check">${items.map(([label, ok]) => `
+      <li class="${ok ? "" : "is-todo"}"><span class="${ok ? "vd-check__done" : "vd-check__todo"}">${ok ? icons.check : icons.clock}</span>${escape(label)}</li>`).join("")}
+    </ul>
+    ${done < items.length ? `<button class="btn btn--soft btn--sm mt-4" data-profile>Complete your profile</button>` : ""}`;
+}
+// Donut + bars + recent list, computed only from applications already
+// loaded in this view (appsState.apps). The note says so when more
+// pages exist, so partial counts are never presented as totals.
+function paintAppPanels() {
+  const chart = document.getElementById("vd-app-chart");
+  const recent = document.getElementById("vd-app-recent");
+  if (!chart && !recent) return;
+  const apps = appsState.apps || [];
+  const partial = appsState.hasMore || (appsState.total != null && appsState.total > apps.length);
+  const note = partial
+    ? `Based on the ${apps.length} application${apps.length === 1 ? "" : "s"} loaded so far — load more below to include the rest.`
+    : "Every application you have sent, by current status.";
+  if (chart) {
+    if (!apps.length) {
+      chart.innerHTML = `<div class="vd-chart-empty">${emptyArt("doc")}
+        <p>No applications yet, so there is nothing to chart. Your first application will show up here.</p>
+        <a href="#/jobs" class="btn btn--primary btn--sm">Browse jobs</a></div>`;
+    } else {
+      const counts = {};
+      apps.forEach(a => { counts[a.status] = (counts[a.status] || 0) + 1; });
+      const order = ["pending", "shortlisted", "hired", "rejected", "withdrawn"]
+        .filter(k => counts[k]).concat(Object.keys(counts).filter(k => !APP_STATUS_META[k]));
+      let acc = 0;
+      const segments = order.map(k => {
+        const from = (acc / apps.length) * 100;
+        acc += counts[k];
+        const to = (acc / apps.length) * 100;
+        return `${appStatusMeta(k).color} ${from.toFixed(2)}% ${to.toFixed(2)}%`;
+      }).join(", ");
+      const max = Math.max(...order.map(k => counts[k]));
+      chart.innerHTML = `
+        <div class="vd-donut-wrap">
+          <div class="vd-donut" style="background:conic-gradient(${segments})" role="img"
+               aria-label="Applications by status: ${order.map(k => `${escape(appStatusMeta(k).label)} ${counts[k]}`).join(", ")}">
+            <div class="vd-donut__center"><span class="vd-donut__num">${apps.length}</span>
+            <span class="vd-donut__cap">Loaded applications</span></div>
+          </div>
+          <ul class="vd-legend">${order.map(k => `
+            <li><span class="vd-legend__dot" style="background:${appStatusMeta(k).color}"></span>
+            ${escape(appStatusMeta(k).label)}<span class="vd-legend__n">${counts[k]}</span></li>`).join("")}
+          </ul>
+        </div>
+        <div class="vd-bars">${order.map(k => `
+          <div><div class="vd-bar__row"><span class="vd-bar__label">${escape(appStatusMeta(k).label)}</span>
+            <span class="vd-bar__n">${counts[k]}</span></div>
+            <div class="vd-bar__track"><div class="vd-bar__fill"
+              style="width:${Math.round((counts[k] / max) * 100)}%;background:${appStatusMeta(k).color}"></div></div>
+          </div>`).join("")}
+        </div>
+        <p class="vd-panel__note mt-3">${escape(note)}</p>`;
+    }
+  }
+  if (recent) {
+    if (!apps.length) {
+      recent.innerHTML = `<div class="vd-chart-empty"><p>Nothing here yet — when you apply, your latest applications will appear in this list.</p></div>`;
+    } else {
+      const latest = [...apps]
+        .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))
+        .slice(0, 5);
+      recent.innerHTML = `<ul class="vd-recent">${latest.map(a => `
+        <li><span class="vd-recent__dot" style="background:${appStatusMeta(a.status).color}"></span>
+          <div class="vd-recent__main">
+            <div class="vd-recent__title"><a href="#/jobs/${escape(a.job_id)}">${escape(a.job_title || `Job #${a.job_id}`)}</a></div>
+            <div class="vd-recent__meta">${escape(a.company_name || a.employer_name || "")}${a.created_at ? ` · Applied ${escape(formatDate(a.created_at))}` : ""}</div>
+          </div>
+          <span class="badge ${escape(a.statusBadge)} vd-pill vd-pill--${escape(a.status)}">${escape(a.status)}</span>
+        </li>`).join("")}</ul>`;
+    }
+  }
+}
+function paintSavedCount(count) {
+  document.querySelectorAll("[data-saved-count]").forEach(el => {
+    el.textContent = `(${count})`;
+  });
+  const stat = document.getElementById("stat-saved");
+  if (stat) stat.textContent = count;
+}
 
 const TIMELINE_LABELS = {
   applied: "Application submitted",
@@ -40,7 +169,7 @@ const TIMELINE_LABELS = {
   pending: "Application received",
   shortlisted: "Shortlisted",
   rejected: "Rejected",
-  hired: "Hired 🎉",
+  hired: "Hired",
   withdrawn: "Application withdrawn",
   interview_scheduled: "Interview scheduled",
   interview_rescheduled: "Interview rescheduled",
@@ -58,17 +187,17 @@ function timelineLabel(event) {
 function interviewRowHTML(a) {
   if (!a.interview_at || a.status === "withdrawn" || a.status === "rejected") return "";
   const response = a.interview_response || a.interview_status || "";
-  const responseLabel = { accepted: "✓ You accepted this interview",
+  const responseLabel = { accepted: "You accepted this interview",
     declined: "You declined this interview",
-    reschedule_requested: "↩ You asked to reschedule",
-    reschedule: "↩ You asked to reschedule" }[response] || "";
+    reschedule_requested: "You asked to reschedule",
+    reschedule: "You asked to reschedule" }[response] || "";
   const location = a.interview_location || a.location || "";
   const interviewPast = new Date(a.interview_at).getTime() <= Date.now();
   return `<tr><td colspan="5" style="padding-top:0">
-    <div class="card" data-interview-banner="${escape(a.id)}" style="background:var(--c-bg-soft);border:1px solid var(--brand-500,#0f766e);padding:.85rem 1rem">
-      <div style="font-weight:700">📅 Interview ${interviewPast ? "(time has passed)" : "scheduled"}</div>
+    <div class="card ap-interview" data-interview-banner="${escape(a.id)}" style="background:var(--c-bg-soft);border:1px solid var(--brand-300);padding:.85rem 1rem">
+      <div class="ap-inline-title">${icons.calendar} Interview ${interviewPast ? "(time has passed)" : "scheduled"}</div>
       <div class="text-sm mt-1">${escape(formatInterviewPKT(a.interview_at))}</div>
-      ${location ? `<div class="text-sm mt-1">📍 ${safeLinkHtml(location, escape)}</div>` : ""}
+      ${location ? `<div class="text-sm mt-1 ap-meta-line">${icons.pin} ${safeLinkHtml(location, escape)}</div>` : ""}
       ${a.interview_note ? `<div class="text-sm text-muted mt-1" style="white-space:pre-wrap;word-break:break-word">${escape(a.interview_note)}</div>` : ""}
       ${responseLabel ? `<div class="text-sm mt-2" style="font-weight:600">${escape(responseLabel)}</div>` : ""}
       ${interviewPast
@@ -89,7 +218,7 @@ function timelineRowHTML(a) {
 function timelineHTML(a) {
   const events = Array.isArray(a.timeline) ? a.timeline : [];
   if (!events.length) return "";
-  return `<ol style="margin:0;padding-left:1.1rem;display:grid;gap:.35rem">
+  return `<ol class="ap-timeline">
     ${events.map(ev => `<li class="text-sm">
       <b>${escape(timelineLabel(ev?.event))}</b>
       ${ev?.created_at ? `<span class="text-xs text-muted"> · ${escape(formatInterviewPKT(ev.created_at))}</span>` : ""}
@@ -117,52 +246,99 @@ export async function studentDashboardView(ctx) {
   }, 0);
 
   return `
-  <section class="section">
+  <section class="section ap-page ap-dash vdash vdash--student">
     <div class="container">
-      <div class="flex justify-between items-center mb-6" style="flex-wrap:wrap;gap:1rem">
-        <div>
-          <div class="badge badge--brand">Student dashboard</div>
-          <h1 class="mt-2">Hi, ${escape(session.user.full_name.split(" ")[0])} 👋</h1>
-          <p class="text-muted">Here are jobs picked for you and your application status.</p>
+      <div class="vd-hero">
+        <div class="vd-hero__top">
+          <div>
+            <span class="badge badge--brand vd-eyebrow">${icons.briefcase} Student dashboard</span>
+            <h1 class="mt-2 ap-dash-title">Hi, ${escape(session.user.full_name.split(" ")[0])}</h1>
+            <p class="vd-hero__sub">Your applications, saved jobs and recommendations — everything in one place.</p>
+          </div>
+          <div class="flex gap-2 vd-hero__actions">
+            <button class="btn btn--ghost" data-profile>${icons.doc} Edit profile</button>
+            <a href="#/messages" class="btn btn--ghost">${icons.chat} Messages</a>
+            <a href="#/jobs" class="btn btn--primary">${icons.search} Browse all jobs</a>
+          </div>
         </div>
-        <div class="flex gap-2">
-          <button class="btn btn--ghost" data-profile>Edit profile</button>
-          <a href="#/messages" class="btn btn--ghost">Messages</a>
-          <a href="#/jobs" class="btn btn--primary">Browse all jobs</a>
+        <div class="ap-profile-summary">
+          ${avatarHtml(session.user, { size: 64 })}
+          <div class="ap-profile-summary__main">
+            <div class="ap-profile-summary__name">${escape(session.user.full_name)}</div>
+            <div class="text-sm text-muted">${[session.user.city, session.user.education].filter(Boolean).map(escape).join(" · ") || "Add your city and education so employers can find you."}</div>
+            ${Array.isArray(session.user.skills) && session.user.skills.length ? `<div class="chip-list mt-1">${session.user.skills.slice(0, 6).map(s => `<span class="chip">${escape(s)}</span>`).join("")}</div>` : ""}
+          </div>
+          <span class="vd-hero__badges">
+            ${verificationBadge(session.user.verification_status, "student")}
+            <span class="badge ${session.user.has_resume ? "badge--mint" : "badge--slate"}">${session.user.has_resume ? "CV uploaded" : "No CV yet"}</span>
+          </span>
         </div>
       </div>
 
       ${verificationCardHTML()}
-      <div class="grid grid--3 mb-6">
-        <div class="stat"><div class="stat__label">Applications</div><div class="stat__value" id="stat-apps">-</div></div>
-        <div class="stat"><div class="stat__label">Recommended</div><div class="stat__value" id="stat-recs">-</div></div>
-        <div class="stat"><div class="stat__label">Identity verification</div><div class="stat__value" id="stat-identity">${({verified:"Verified ✓",pending:"Pending ⏳",rejected:"Rejected"})[session.user.verification_status] || "Not verified"}</div></div>
+      <div class="grid grid--3 mb-6 ap-stats vd-metrics">
+        <div class="stat vd-metric"><span class="vd-disc">${icons.doc}</span><div>
+          <div class="stat__label">Applications</div><div class="stat__value" id="stat-apps">-</div>
+          <div class="vd-metric__sub">Jobs you have applied to</div></div></div>
+        <div class="stat vd-metric vd-metric--teal"><span class="vd-disc vd-disc--teal">${icons.star}</span><div>
+          <div class="stat__label">Recommended</div><div class="stat__value" id="stat-recs">-</div>
+          <div class="vd-metric__sub">Strong matches for your profile</div></div></div>
+        <div class="stat vd-metric vd-metric--orange"><span class="vd-disc vd-disc--orange">${icons.bookmark}</span><div>
+          <div class="stat__label">Saved jobs</div><div class="stat__value" id="stat-saved">-</div>
+          <div class="vd-metric__sub">Kept here for later</div></div></div>
+        <div class="stat vd-metric vd-metric--violet"><span class="vd-disc vd-disc--violet">${icons.shield}</span><div>
+          <div class="stat__label">Identity verification</div><div class="stat__value stat__value--text" id="stat-identity">${({verified:"Verified",pending:"Pending",rejected:"Rejected"})[session.user.verification_status] || "Not verified"}</div>
+          <div class="vd-metric__sub">Verified students stand out</div></div></div>
       </div>
 
-      <h2>Your applications</h2>
-      <div id="applications-container">
-        <div class="empty mt-2"><div class="text-muted">Loading your applications...</div></div>
-      </div>
-
-      <h2 class="mt-6">Saved jobs <span class="text-muted" data-saved-count></span></h2>
-      <div id="saved-container" class="mt-2">
-        <div class="empty mt-2"><div class="text-muted">Loading your saved jobs...</div></div>
-      </div>
-
-      <h2 class="mt-6">Recommended for you</h2>
-      <div id="recommended-container" class="grid grid--3 mt-2">
-        <!-- Skeleton Loaders for AI Recommendations -->
-        ${Array(3).fill(`
-          <div class="card">
-            <div class="sk sk--line" style="width:60%"></div>
-            <div class="sk sk--line short"></div>
-            <div class="sk sk--line" style="margin-top:1rem;height:40px"></div>
-            <div class="sk sk--line" style="width:80%"></div>
+      <div class="vd-layout">
+        <div class="vd-main">
+          <h2 class="ap-section-title"><span class="vd-disc vd-disc--sm">${icons.doc}</span>Your applications</h2>
+          <div id="applications-container">
+            <div class="empty mt-2"><div class="text-muted">Loading your applications...</div></div>
           </div>
-        `).join("")}
-        <div style="grid-column: 1 / -1; text-align:center; padding: 1rem;">
-          <span class="text-sm text-brand" style="font-weight: 600; color: var(--c-brand-text);">✨ AI is finding your best matches...</span>
+
+          <h2 class="mt-6 ap-section-title"><span class="vd-disc vd-disc--sm vd-disc--orange">${icons.bookmark}</span>Saved jobs <span class="text-muted" data-saved-count></span></h2>
+          <div id="saved-container" class="mt-2">
+            <div class="empty mt-2"><div class="text-muted">Loading your saved jobs...</div></div>
+          </div>
+
+          <h2 class="mt-6 ap-section-title"><span class="vd-disc vd-disc--sm vd-disc--teal">${icons.star}</span>Recommended for you</h2>
+          <div id="recommended-container" class="grid grid--3 mt-2">
+            ${Array(3).fill(`
+              <div class="card">
+                <div class="sk sk--line" style="width:60%"></div>
+                <div class="sk sk--line short"></div>
+                <div class="sk sk--line" style="margin-top:1rem;height:40px"></div>
+                <div class="sk sk--line" style="width:80%"></div>
+              </div>
+            `).join("")}
+            <div style="grid-column: 1 / -1; text-align:center; padding: 1rem;">
+              <span class="text-sm text-brand" style="font-weight: 600; color: var(--c-brand-text);">Finding jobs that match your profile…</span>
+            </div>
+          </div>
         </div>
+
+        <aside class="vd-side">
+          <div class="vd-panel">
+            <div class="vd-panel__head"><span class="vd-disc vd-disc--sm vd-disc--violet">${icons.eye || icons.search}</span>
+              <div><h3 class="vd-panel__title">Applications by status</h3>
+              <div class="vd-panel__note">Where your applications stand right now</div></div></div>
+            <div id="vd-app-chart"><div class="vd-chart-empty"><p>Loading your application chart…</p></div></div>
+          </div>
+          <div class="vd-panel">
+            <div class="vd-panel__head"><span class="vd-disc vd-disc--sm vd-disc--teal">${icons.clock}</span>
+              <div><h3 class="vd-panel__title">Recent activity</h3>
+              <div class="vd-panel__note">Your latest applications</div></div></div>
+            <div id="vd-app-recent"><div class="vd-chart-empty"><p>Loading recent activity…</p></div></div>
+          </div>
+          <div class="vd-panel">
+            <div class="vd-panel__head"><span class="vd-disc vd-disc--sm">${icons.shield}</span>
+              <div><h3 class="vd-panel__title">Your profile</h3>
+              <div class="vd-panel__note">A complete profile gets better matches</div></div></div>
+            ${profileChecklistHTML()}
+          </div>
+        </aside>
       </div>
     </div>
   </section>`;
@@ -211,9 +387,7 @@ async function loadSavedJobs(seq = dashboardSeq) {
   if (mySeq !== savedSeq || !isCurrent(seq)) return;
   const container = document.getElementById("saved-container");
   if (!container) return;
-  document.querySelectorAll("[data-saved-count]").forEach(el => {
-    el.textContent = `(${data.count})`;
-  });
+  paintSavedCount(data.count);
   savedState.offset = data.jobs.length;
   savedState.hasMore = data.hasMore;
   container.innerHTML = data.jobs.length
@@ -252,9 +426,7 @@ function bindSavedLoadMore(container, seq) {
       savedState.offset = Math.max(savedState.offset, requestedOffset) + data.jobs.length
         - Math.max(0, requestedOffset - savedState.offset);
       savedState.hasMore = data.hasMore && data.jobs.length > 0;
-      document.querySelectorAll("[data-saved-count]").forEach(el => {
-        el.textContent = `(${data.count})`;
-      });
+      paintSavedCount(data.count);
       bindSaveJobButtons(grid);
       bindShareJobButtons(grid);
       if (!savedState.hasMore) {
@@ -276,32 +448,35 @@ function bindSavedLoadMore(container, seq) {
 }
 
 function savedEmptyHTML() {
-  return `<div class="empty mt-2"><div class="empty__icon">🔖</div>
-    <p>No saved jobs yet. Tap “Save” on any job to keep it here.</p></div>`;
+  return `<div class="empty mt-2">${emptyArt("bookmark")}
+    <h3>No saved jobs yet</h3>
+    <p>Tap “Save” on any job to keep it here, then come back and apply when you are ready.</p>
+    <a href="#/jobs" class="btn btn--primary mt-4">${icons.search} Browse jobs to save</a></div>`;
 }
 
 function savedJobCard(j) {
   const approved = !j.moderation_status || j.moderation_status === "approved";
   const viewable = j.is_active !== false && approved;
   const badge = j.moderation_status === "rejected"
-    ? `<span class="badge badge--rose">Not approved</span>`
+    ? `<span class="badge badge--rose vd-pill vd-pill--rejected">Not approved</span>`
     : j.moderation_status === "pending"
-      ? `<span class="badge badge--amber">Pending approval</span>`
+      ? `<span class="badge badge--amber vd-pill vd-pill--pending">Pending approval</span>`
       : j.is_active === false
-        ? `<span class="badge badge--slate">Closed</span>` : "";
+        ? `<span class="badge badge--slate vd-pill vd-pill--closed">Closed</span>` : "";
   const title = viewable
     ? `<a href="#/jobs/${escape(j.id)}" style="color:inherit;text-decoration:none">${escape(j.title)}</a>`
     : escape(j.title);
   return `
-  <div class="card" data-saved-card="${escape(j.id)}" style="display:flex;flex-direction:column;height:100%${viewable ? "" : ";opacity:.75"}">
+  <div class="card ap-job-card" data-saved-card="${escape(j.id)}" style="display:flex;flex-direction:column;height:100%${viewable ? "" : ";opacity:.75"}">
     <div class="card__head">
       <div>
         <div class="card__title">${title}</div>
-        <div class="text-muted text-sm">${escape(j.company_name || j.employer_name || "Employer")} · 📍 ${escape(j.city)}</div>
+        <div class="text-muted text-sm">${escape(j.company_name || j.employer_name || "Employer")} · ${icons.pin} ${escape(j.city)}</div>
       </div>
       <span class="flex gap-2" style="flex-wrap:wrap;justify-content:flex-end">${expiredBadge(j)}${badge}</span>
     </div>
-    <div class="card__meta"><span>💰 ${escape(j.payLabel || j.pay || "Negotiable")}</span>${j.shift ? `<span>⏰ ${escape(j.shift)}</span>` : ""}</div>
+    ${j.category || j.job_type ? `<div class="flex gap-2 mt-2" style="flex-wrap:wrap">${j.category ? `<span class="vd-cat-chip">${escape(j.category)}</span>` : ""}${j.job_type ? `<span class="vd-cat-chip">${escape(j.job_type)}</span>` : ""}</div>` : ""}
+    <div class="card__meta"><span class="ap-meta-line">${icons.wallet} <span class="vd-pay">${escape(j.payLabel || j.pay || "Negotiable")}</span></span>${j.shift ? `<span class="ap-meta-line">${icons.clock} ${escape(j.shift)}</span>` : ""}</div>
     ${j.saved_at ? `<div class="text-xs text-muted mt-2">Saved ${escape(formatDate(j.saved_at))}</div>` : ""}
     <div class="flex gap-2 mt-4" style="margin-top:auto;padding-top:1rem;flex-wrap:wrap">
       ${viewable ? `<a href="#/jobs/${escape(j.id)}" class="btn btn--soft btn--sm">View job</a>` : ""}
@@ -322,6 +497,9 @@ window.addEventListener("sh-saved-jobs-changed", (e) => {
   if (e.detail.is_saved) { loadSavedJobs(dashboardSeq); return; }
   const removed = container.querySelector(`[data-saved-card="${Number(e.detail.jobId)}"]`);
   if (removed) {
+    const stat = document.getElementById("stat-saved");
+    const n = Number(stat?.textContent);
+    if (stat && Number.isFinite(n) && n > 0) stat.textContent = n - 1;
     removed.remove();
     // The server list shrank by one: shift the next page back so
     // Load more never skips a job.
@@ -342,19 +520,19 @@ function applicationRowHTML(a) {
           ${escape(a.job_title || `Job #${a.job_id}`)}
         </a>${expiredBadge(a)}
         <div class="text-xs text-muted" style="margin-top:.15rem">
-          ${escape(a.company_name || a.employer_name || "—")}${a.job_city ? ` · 📍 ${escape(a.job_city)}` : ""}${a.job_pay ? ` · 💰 ${escape(a.job_pay)}` : ""}
+          ${escape(a.company_name || a.employer_name || "—")}${a.job_city ? ` · ${escape(a.job_city)}` : ""}${a.job_pay ? ` · ${escape(a.job_pay)}` : ""}
         </div>
       </td>
       <td><span class="badge badge--brand">${escape(matchScoreLabel(a.match_score))}</span></td>
-      <td><span class="badge ${escape(a.statusBadge)}">${escape(a.status)}</span></td>
+      <td><span class="badge ${escape(a.statusBadge)} vd-pill vd-pill--${escape(a.status)}">${escape(a.status)}</span></td>
       <td>${escape(formatDate(a.created_at))}</td>
       <td style="text-align:right;white-space:nowrap">
         ${Array.isArray(a.timeline) && a.timeline.length ? `<button class="btn btn--ghost btn--sm" data-timeline-toggle="${escape(a.id)}" aria-expanded="false">Timeline</button>` : ""}
         ${a.status === "withdrawn" ? `<span class="text-xs text-muted">Withdrawn by you</span>` : `
         ${a.status !== "rejected" ? `<button class="btn btn--primary btn--sm" data-chat="${escape(a.id)}" data-name="${escape(a.company_name || a.employer_name)}" data-job="${escape(a.job_title)}">
-          💬 Message
+          ${icons.chat} Message
         </button>` : ""}
-        ${a.status === "pending" ? `<button class="btn btn--ghost btn--sm" data-cover-note="${escape(a.id)}" data-note="${escape(a.cover_note || "")}">✏️ Cover note</button>` : ""}
+        ${a.status === "pending" ? `<button class="btn btn--ghost btn--sm" data-cover-note="${escape(a.id)}" data-note="${escape(a.cover_note || "")}">Cover note</button>` : ""}
         ${a.status !== "rejected" && a.status !== "hired" ? `<button class="btn btn--ghost btn--sm" data-withdraw="${escape(a.id)}" data-job="${escape(a.job_title || "")}">Cancel application</button>` : ""}`}
       </td>
     </tr>${interviewRowHTML(a)}${timelineRowHTML(a)}`;
@@ -378,10 +556,13 @@ async function loadDashboardData(ctx, seq = dashboardSeq) {
     
     if (appContainer) {
       if (!apps.length) {
-        appContainer.innerHTML = `<div class="empty mt-2"><div class="empty__icon">📄</div><p>You haven't applied to any jobs yet.</p></div>`;
+        appContainer.innerHTML = `<div class="empty mt-2">${emptyArt("doc")}
+          <h3>You haven't applied to any jobs yet</h3>
+          <p>Browse open jobs near you and send your first application — it will be tracked right here.</p>
+          <a href="#/jobs" class="btn btn--primary mt-4">${icons.search} Browse all jobs</a></div>`;
       } else {
         appContainer.innerHTML = `
-          <div class="table-wrap mt-2">
+          <div class="table-wrap mt-2 ap-table">
             <table>
               <thead><tr><th>Job</th><th>Match</th><th>Status</th><th>Applied</th>
               <th style="text-align:right">Actions</th></tr></thead>
@@ -396,6 +577,7 @@ async function loadDashboardData(ctx, seq = dashboardSeq) {
       bindActions();
       bindAppsLoadMore(seq);
     }
+    paintAppPanels();
 
     // Auto-open chat if URL has ?chat=xxx (only if still on this dashboard).
     // Consume the param BEFORE opening so later reloads (e.g. CV-upload
@@ -415,6 +597,10 @@ async function loadDashboardData(ctx, seq = dashboardSeq) {
     if (!isCurrent(seq)) return;
     const c = document.getElementById("applications-container");
     if (c) c.innerHTML = `<p class="text-danger">Failed to load applications.</p>`;
+    const chart = document.getElementById("vd-app-chart");
+    if (chart) chart.innerHTML = `<div class="vd-chart-empty"><p>Your application chart could not be loaded.</p></div>`;
+    const recent = document.getElementById("vd-app-recent");
+    if (recent) recent.innerHTML = `<div class="vd-chart-empty"><p>Recent activity could not be loaded.</p></div>`;
   }
 
   // 2. Load AI Recommendations (Slow)
@@ -430,31 +616,32 @@ async function loadDashboardData(ctx, seq = dashboardSeq) {
       if (!recs.length) {
         recContainer.innerHTML = `
           <div class="empty" style="padding: 3rem 1rem; grid-column: 1 / -1;">
-            <div class="empty__icon">🎯</div>
+            ${emptyArt("search")}
             <h3>No strong matches found</h3>
-            <p style="max-width: 400px; margin: 0 auto;">We only show jobs where your match score is 50% or higher. Try adding more skills, your latest education, or your city in your profile to get better recommendations!</p>
+            <p style="max-width: 400px; margin: 0 auto;">We only show jobs where your match score is 50% or higher. Add more skills, your latest education, or your city in your profile to get better recommendations.</p>
             <button class="btn btn--primary mt-4" data-profile>Update Profile</button>
           </div>`;
         bindProfileAction();
       } else {
         recContainer.innerHTML = recs.slice(0, 6).map(r => `
-            <div class="card card--hover" style="display:flex;flex-direction:column;height:100%">
+            <div class="card card--hover ap-job-card" style="display:flex;flex-direction:column;height:100%">
               <div class="card__head">
                 <div>
                   <div class="card__title"><a href="#/jobs/${escape(r.job.id)}" style="color:inherit;text-decoration:none">${escape(r.job.title)}</a></div>
-                  <div class="text-muted text-sm">${escape(r.job.city)}</div>
+                  <div class="text-muted text-sm">${escape(r.job.company_name || r.job.employer_name || "Employer")} · ${icons.pin} ${escape(r.job.city)}</div>
+                  ${r.job.category || r.job.job_type ? `<div class="flex gap-2 mt-2" style="flex-wrap:wrap">${r.job.category ? `<span class="vd-cat-chip">${escape(r.job.category)}</span>` : ""}${r.job.job_type ? `<span class="vd-cat-chip">${escape(r.job.job_type)}</span>` : ""}</div>` : ""}
                 </div>
                 <div class="match" style="--p:${scorePercent(r.score) ?? 0}">${scorePercent(r.score) ?? "—"}</div>
               </div>
               
               ${r.job.match_reason ? `
-                <div style="background:var(--c-bg-soft);padding:.6rem;border-radius:var(--radius-sm);font-size:.75rem;color:var(--c-text-soft);margin-top:.5rem;flex:1;">
-                  <span style="color:var(--c-brand-text);font-weight:700">✨ AI Insight:</span> ${escape(r.job.match_reason)}
+                <div class="vd-insight" style="flex:1;">
+                  <span class="ap-insight-label">Why this matches:</span> ${escape(r.job.match_reason)}
                 </div>
               ` : ""}
               
               <div class="mt-2">${verificationBadge(r.job.employer_verification_status)}</div>
-              <div class="card__meta mt-2"><span>💰 ${escape(r.job.payLabel)}</span></div>
+              <div class="card__meta mt-2"><span class="ap-meta-line">${icons.wallet} <span class="vd-pay">${escape(r.job.payLabel)}</span></span>${r.job.shift ? `<span class="ap-meta-line">${icons.clock} ${escape(r.job.shift)}</span>` : ""}</div>
               <div class="mt-1">${deadlineHtml(r.job)}</div>
               <div class="flex gap-2 mt-4" style="margin-top:auto;padding-top:1rem;flex-wrap:wrap">
                 <a href="#/jobs/${escape(r.job.id)}" class="btn btn--soft btn--sm">View job</a>
@@ -501,6 +688,7 @@ function bindAppsLoadMore(seq) {
       const count = document.querySelector("[data-apps-count]");
       if (count) count.textContent = appsCountLabel();
       bindActions();
+      paintAppPanels();
       if (!appsState.hasMore) btn.remove();
       else { btn.disabled = false; btn.textContent = "Load more applications"; }
     } catch (e) {
@@ -629,16 +817,16 @@ function openProfile(preserved = {}) {
   const u = session.user;
   const root = document.getElementById("modal-root");
   root.innerHTML = `
-    <div class="modal-backdrop" data-close>
-      <div class="modal" data-modal>
+    <div class="modal-backdrop ap-backdrop" data-close>
+      <div class="modal ap-modal" data-modal>
         <div class="modal__head">
           <h3 style="margin:0">Edit profile</h3>
-          <button class="btn btn--icon btn--ghost" data-close>✕</button>
+          <button class="btn btn--icon btn--ghost ap-close" data-close aria-label="Close">${icons.x}</button>
         </div>
         
-        <div style="background:rgba(99, 102, 241, 0.1);border:1px solid rgba(99, 102, 241, 0.2);color:var(--c-brand-text);padding:.75rem;border-radius:var(--radius-sm);font-size:.85rem;margin-bottom:1.25rem;display:flex;gap:.5rem;align-items:center;">
-          <span style="font-size:1.2rem">💡</span>
-          <span><b>Tip:</b> Upload your CV below to automatically extract and fill your profile details!</span>
+        <div style="background:var(--brand-50);border:1px solid var(--brand-200);color:var(--c-brand-text);padding:.75rem;border-radius:var(--radius-sm);font-size:.85rem;margin-bottom:1.25rem;display:flex;gap:.5rem;align-items:center;">
+          <span class="ap-tip-icon" aria-hidden="true">${icons.doc}</span>
+          <span><b>Tip:</b> Upload your CV below and we will fill in your profile details from it.</span>
         </div>
 
         ${avatarSectionHTML()}
@@ -655,7 +843,7 @@ function openProfile(preserved = {}) {
             <label>Resume / CV</label>
             <input class="input" type="file" name="resume" accept=".pdf,.docx" />
             <div class="text-xs text-muted mt-1" id="cv-status-text">
-              ${u.has_resume ? `Current resume uploaded. <button type="button" class="btn btn--ghost btn--sm" data-view-resume>📄 View resume</button> <button type="button" class="btn btn--ghost btn--sm" data-download-resume>⬇ Download CV</button> <button type="button" class="btn btn--ghost btn--sm" data-delete-resume>🗑 Delete resume</button>` : "Select a PDF or Word file to auto-fill your profile."}
+              ${u.has_resume ? `Current resume uploaded. <button type="button" class="btn btn--ghost btn--sm" data-view-resume>${icons.doc} View resume</button> <button type="button" class="btn btn--ghost btn--sm" data-download-resume>Download CV</button> <button type="button" class="btn btn--ghost btn--sm" data-delete-resume>Delete resume</button>` : "Select a PDF or Word file to auto-fill your profile."}
             </div>
           </div>
           
@@ -825,7 +1013,7 @@ function openProfile(preserved = {}) {
 
     saveBtn.disabled = true;
     saveBtn.textContent = "Processing CV...";
-    statusText.innerHTML = `<span style="color:var(--c-brand-text);font-weight:600">⏳ AI is reading your resume...</span>`;
+    statusText.innerHTML = `<span style="color:var(--c-brand-text);font-weight:600">Reading your resume…</span>`;
 
     const cap = captureSession();
     try {

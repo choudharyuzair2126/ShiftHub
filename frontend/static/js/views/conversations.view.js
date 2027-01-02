@@ -1,4 +1,5 @@
 import { api } from "../core/api.js";
+import { icons } from "../core/icons.js";
 import { session, captureSession, isSessionCurrent } from "../core/store.js";
 import { toast } from "../core/toast.js";
 import { normalizePage, formatDateTime } from "../core/format.js";
@@ -14,6 +15,10 @@ const PAGE = 30;
 let seq = 0;
 let state = { rows: [], offset: 0, hasMore: false, loadingMore: false, fallback: false };
 
+// v32 presentation helpers: initials disc + tone class from a name.
+const vaInitials = (name) => String(name || "?").trim().split(/\s+/).filter(Boolean)
+  .slice(0, 2).map(w => w[0].toUpperCase()).join("") || "?";
+const vaTone = (seed) => `va-tone-${[...String(seed ?? "")].reduce((a, c) => a + c.charCodeAt(0), 0) % 6}`;
 function escape(s) {
   return String(s ?? "").replace(/[&<>\"']/g, c => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -115,10 +120,12 @@ export function conversationsView() {
   state = { rows: [], offset: 0, hasMore: false, loadingMore: false, fallback: false };
   setTimeout(() => { load(mySeq, cap); loadBlockedUsers(mySeq, cap); }, 0);
   return `
-  <section class="section"><div class="container" style="max-width:820px">
-    <div class="badge badge--brand">Inbox</div>
-    <h1 class="mt-2">Messages</h1>
-    <p class="text-muted">Your conversations with ${session.user?.role === "employer" ? "applicants" : "employers"}.</p>
+  <section class="section ap-page ap-inbox"><div class="container" style="max-width:820px">
+    <header class="va-inbox-head">
+      <div class="badge badge--brand">Inbox</div>
+      <h1 class="mt-2 ap-dash-title">Messages</h1>
+      <p class="text-muted">Your conversations with ${session.user?.role === "employer" ? "applicants" : "employers"} — tap a conversation to open the chat.</p>
+    </header>
     <div id="conversations-list" class="mt-4">
       <div class="empty"><div class="text-muted">Loading conversations…</div></div>
     </div>
@@ -153,26 +160,34 @@ async function load(mySeq, cap) {
 
 function rowHTML(c) {
   return `
-  <button type="button" class="card" data-conversation="${escape(c.appId)}"
+  <button type="button" class="card ap-conv-row${c.unread ? " va-conv--unread" : ""}" data-conversation="${escape(c.appId)}"
     data-name="${escape(c.name)}" data-job="${escape(c.jobTitle)}" data-other-id="${escape(c.otherUserId || "")}"
     data-blocked-by-me="${c.blockedByMe ? "1" : ""}" data-blocked-by-them="${c.blockedByThem ? "1" : ""}"
     data-blocked-unknown="${c.blockedUnknown ? "1" : ""}" data-direction-known="${c.directionKnown ? "1" : ""}"
-    style="display:block;width:100%;text-align:left;cursor:pointer;margin-bottom:.75rem">
-    <div class="flex justify-between gap-2" style="flex-wrap:wrap">
-      <b>${escape(c.name)}${c.blockedByMe ? ` <span class="badge badge--rose" data-block-badge>You blocked</span>`
-        : c.blockedByThem ? ` <span class="badge badge--rose" data-block-badge>Blocked you</span>`
-        : c.blockedUnknown ? ` <span class="badge badge--rose" data-block-badge>Blocked</span>` : ""}</b>
-      <span class="text-xs text-muted">${c.lastAt ? escape(formatDateTime(c.lastAt)) : ""}</span>
-    </div>
-    <div class="text-sm text-muted">Re: ${escape(c.jobTitle)}</div>
-    ${c.lastMessage ? `<div class="text-sm mt-1" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escape(c.lastMessage)}</div>` : ""}
-    ${c.unread ? `<span class="badge badge--brand mt-1">${c.unread} unread</span>` : ""}
+    aria-label="Open conversation with ${escape(c.name)}">
+    <span class="va-conv-main">
+      <span class="va-avatar ${vaTone(c.name)}" aria-hidden="true">${escape(vaInitials(c.name))}</span>
+      <span class="va-conv-body">
+        <span class="va-conv-top">
+          <b>${escape(c.name)}${c.blockedByMe ? ` <span class="badge badge--rose" data-block-badge>You blocked</span>`
+            : c.blockedByThem ? ` <span class="badge badge--rose" data-block-badge>Blocked you</span>`
+            : c.blockedUnknown ? ` <span class="badge badge--rose" data-block-badge>Blocked</span>` : ""}</b>
+        </span>
+        <span class="va-conv-job">${icons.briefcase}<span>Re: ${escape(c.jobTitle)}</span></span>
+        ${c.lastMessage ? `<span class="va-conv-preview" style="display:block">${escape(c.lastMessage)}</span>` : ""}
+      </span>
+      <span class="va-conv-meta">
+        <span class="va-conv-time">${c.lastAt ? escape(formatDateTime(c.lastAt)) : ""}</span>
+        ${c.unread ? `<span class="va-unread-pill" aria-label="${c.unread} unread">${c.unread > 99 ? "99+" : c.unread}</span>` : ""}
+      </span>
+      <span class="va-conv-chevron" aria-hidden="true">${icons.arrowRight}</span>
+    </span>
   </button>`;
 }
 
 function paint(list, mySeq, cap) {
   if (!state.rows.length) {
-    list.innerHTML = `<div class="empty"><div class="empty__icon">💬</div>
+    list.innerHTML = `<div class="empty"><div class="empty__icon">${icons.chat}</div>
       <p>No conversations yet. ${session.user?.role === "employer"
         ? "When students apply, message them from View applicants."
         : "Apply to a job, then message the employer from your dashboard."}</p></div>`;
@@ -240,10 +255,11 @@ async function loadBlockedUsers(mySeq, cap) {
       : Array.isArray(data) ? data : [];
     if (!rows.length) { mount.innerHTML = ""; return; }
     mount.innerHTML = `
-      <h2 style="font-size:1.15rem">Blocked users</h2>
+      <h2 class="ap-section-title">Blocked users</h2>
       <p class="text-muted text-sm">People you have blocked. They can't message you. Unblock to allow messages again.</p>
       ${rows.map(u => `
-        <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:.75rem;flex-wrap:wrap;margin-bottom:.75rem" data-blocked-user="${escape(u.user_id)}">
+        <div class="card ap-blocked-row" data-blocked-user="${escape(u.user_id)}">
+          <span class="va-avatar va-tone-5" aria-hidden="true">${escape(vaInitials(u.full_name || `User ${u.user_id}`))}</span>
           <span><b>${escape(u.full_name || `User #${u.user_id}`)}</b>
             <span class="text-xs text-muted">${escape(u.role || "")}${u.blocked_at ? ` · blocked ${escape(formatDateTime(u.blocked_at))}` : ""}</span></span>
           <button type="button" class="btn btn--ghost btn--sm" data-unblock="${escape(u.user_id)}">Unblock</button>

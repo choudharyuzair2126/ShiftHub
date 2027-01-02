@@ -1,0 +1,100 @@
+/* merged.css — v34: v28 familiar base + v32 rich components, toned down.
+   Loaded last. Professional/realistic: indigo primary, teal secondary,
+   amber sparing; gradients only hero/primary/logo, subtle; soft shadows;
+   consistent 10–14px radii; no rainbow/glow/frost excess. */
+:root{
+  --grad-hero:linear-gradient(125deg,#312e81 0%,#4f46e5 62%,#0f766e 130%);
+  --grad-brand:linear-gradient(135deg,#4f46e5,#7c3aed);
+  --shadow-glow:0 4px 14px rgba(79,70,229,.18);
+  --shadow-warm:0 4px 14px rgba(15,23,42,.10);
+  --radius-lg:14px; --radius-xl:16px;
+  /* v32 vibrant tokens, muted */
+  --v-radius:12px; --va-radius:12px; --vh-r:14px;
+  --v-shadow:0 4px 16px rgba(15,23,42,.07);
+  --v-shadow-lg:0 10px 28px rgba(15,23,42,.10);
+  --va-shadow-card:0 4px 16px rgba(15,23,42,.07);
+  --va-shadow-lift:0 10px 28px rgba(15,23,42,.11);
+  --va-shadow-glow:0 4px 14px rgba(79,70,229,.18);
+  --vh-glow:0 4px 14px rgba(79,70,229,.18);
+  --vj-glow:0 4px 14px rgba(79,70,229,.18);
+  --vj-shadow-card:0 4px 16px rgba(15,23,42,.07);
+  --vj-shadow-lift:0 10px 28px rgba(15,23,42,.11);
+  --v-grad-hero:var(--grad-hero);
+  --va-grad-hero:var(--grad-hero);
+  --vj-grad-hero:var(--grad-hero);
+  --vj-grad-mesh:var(--grad-hero);
+  --v-grad-indigo:var(--grad-brand);
+  --va-grad-brand:var(--grad-brand);
+  --vh-grad-brand:var(--grad-brand);
+  --vj-grad-brand:var(--grad-brand);
+  --v-grad-violet:linear-gradient(135deg,#7c3aed,#6d28d9);
+  --va-grad-violet:linear-gradient(135deg,#7c3aed,#6d28d9);
+  --v-grad-teal:linear-gradient(135deg,#0d9488,#0f766e);
+  --vh-grad-teal:linear-gradient(135deg,#0d9488,#0f766e);
+  --va-grad-approve:linear-gradient(135deg,#059669,#0f766e);
+  --va-grad-cool:linear-gradient(135deg,#0d9488,#0891b2);
+  --vh-grad-cool:linear-gradient(135deg,#4f46e5,#0891b2);
+  --vj-grad-cool:linear-gradient(135deg,#0d9488,#0891b2);
+  --v-grad-orange:linear-gradient(135deg,#f59e0b,#d97706);
+  --vh-grad-warm:linear-gradient(135deg,#f59e0b,#d97706);
+  --va-grad-warm:linear-gradient(135deg,#f59e0b,#ea580c);
+  --vj-grad-warm:linear-gradient(135deg,#f59e0b,#ea580c);
+  --v-grad-rose:linear-gradient(135deg,#e11d48,#be123c);
+  --va-grad-rose:linear-gradient(135deg,#e11d48,#be123c);
+  --v-orange:#d97706; --va-orange:#ea580c; --v-rose:#e11d48;
+}
+[data-theme="dark"]{
+  --v-shadow:0 4px 16px rgba(0,0,0,.35);
+  --v-shadow-lg:0 10px 28px rgba(0,0,0,.45);
+  --va-shadow-card:0 4px 16px rgba(0,0,0,.35);
+  --va-shadow-lift:0 10px 28px rgba(0,0,0,.45);
+  --vj-shadow-card:0 4px 16px rgba(0,0,0,.35);
+  --vj-shadow-lift:0 10px 28px rgba(0,0,0,.45);
+  --shadow-glow:0 4px 14px rgba(99,102,241,.25);
+}
+/* no frosted glass excess */
+.nav,.vd-hero .ap-profile-summary,[class*="admin-"],[class*="ap-"]{
+  -webkit-backdrop-filter:none;backdrop-filter:none;
+}
+.nav{background:var(--c-surface)}
+.nav::after{background:var(--c-border);height:1px}
+/* footer: solid deep indigo, no rainbow rule */
+.footer{background:#1e1b4b}
+.footer::before{background:var(--brand-500);height:2px}
+.footer .brand__accent{background:none;-webkit-text-fill-color:#a5b4fc;color:#a5b4fc}
+/* calm floating hero cards: gentle, no spin decor */
+[class*="vh-"]{animation-duration:9s}
+@media (prefers-reduced-motion:reduce){[class*="vh-"]{animation:none}}
+/* consistent radii on rich cards */
+.card,.admin-card,.admin-stat,[class*="vd-"],[class*="vj-"],[class*="vh-card"]{border-radius:12px}
+.btn{border-radius:10px}
+/* tokens the v32 page layers expect (were in v29–v31 themes), muted */
+:root{
+  --accent-50:#fffbeb; --c-cyan:#0891b2; --c-indigo:#4f46e5; --c-orange:#d97706;
+  --c-teal:#0d9488; --c-violet:#7c3aed; --cyan:#0891b2; --cyan-100:#cffafe;
+  --cyan-400:#22d3ee; --cyan-500:#06b6d4; --indigo:#4f46e5; --orange:#d97706;
+  --violet:#7c3aed; --violet-100:#ede9fe; --violet-300:#c4b5fd; --violet-400:#a78bfa;
+  --violet-500:#8b5cf6; --violet-600:#7c3aed; --violet-700:#6d28d9;
+  --teal-50:#f0fdfa; --teal-100:#ccfbf1; --teal-400:#2dd4bf; --teal-500:#14b8a6;
+  --teal-600:#0d9488; --teal-700:#0f766e;
+  --green-100:#dcfce7; --green-500:#22c55e; --green-700:#15803d;
+  --rose-100:#ffe4e6; --rose-600:#e11d48; --pink-500:#ec4899;
+  --ochre:#d97706; --ochre-soft:#fef3c7; --sand:#faf3e3;
+  --cream-panel:#fffaf0; --sage-panel:#eef6f1;
+  --forest-band:#312e81; --forest-deep:#1e1b4b;
+  --radius-2xl:16px;
+  --grad-mesh:var(--grad-hero);
+  --grad-cool:linear-gradient(135deg,#0d9488,#0891b2);
+  --grad-teal:linear-gradient(135deg,#0d9488,#0f766e);
+  --grad-violet:linear-gradient(135deg,#7c3aed,#6d28d9);
+  --grad-warm:linear-gradient(135deg,#f59e0b,#ea580c);
+  --cat-cafe:#d97706; --cat-restaurant:#dc2626; --cat-retail:#0284c7;
+  --cat-tutoring:#0d9488; --cat-delivery:#92400e; --cat-office:#475569;
+  --cat-events:#9333ea; --cat-general:#4f46e5;
+}
+[data-theme="dark"]{
+  --accent-50:#2a2110; --cyan-100:#083344; --violet-100:#2e1065;
+  --teal-50:#042f2e; --teal-100:#134e4a; --green-100:#052e16;
+  --rose-100:#4c0519; --ochre-soft:#451a03; --sand:#292017;
+  --cream-panel:#1c1917; --sage-panel:#12211a;
+}

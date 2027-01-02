@@ -1,4 +1,5 @@
 import { cityDatalist } from "../core/cities.js";
+import { icons } from "../core/icons.js";
 import { session, captureSession, isSessionCurrent } from "../core/store.js";
 import { api } from "../core/api.js";
 import { jobsVM } from "../viewmodels/jobs.vm.js";
@@ -54,33 +55,259 @@ export async function employerDashboardView(ctx) {
   }, 0);
 
   return `
-  <section class="section">
+  <section class="section ap-page ap-dash vdash vdash--employer">
     <div class="container">
-      <div class="flex justify-between items-center mb-6" style="flex-wrap:wrap;gap:1rem">
-        <div>
-          <div class="badge badge--brand">Employer dashboard</div>
-          <h1 class="mt-2">Your postings</h1>
-          <p class="text-muted">Manage your job listings and review applicants.</p>
+      <div class="vd-hero">
+        <div class="vd-hero__top">
+          <div>
+            <span class="badge badge--brand vd-eyebrow">${icons.building || icons.briefcase} Employer dashboard</span>
+            <h1 class="mt-2 ap-dash-title">Your postings</h1>
+            <p class="vd-hero__sub">Your job listings, their status, and the students who applied.</p>
+          </div>
+          <div class="flex gap-2 vd-hero__actions">
+            <button class="btn btn--ghost" data-edit-profile>${icons.doc} Edit profile</button>
+            <a href="#/messages" class="btn btn--ghost">${icons.chat} Messages</a>
+            <button class="btn btn--primary" data-new-job>${icons.briefcase} Post a job</button>
+          </div>
         </div>
-        <div class="flex gap-2">
-          <button class="btn btn--ghost" data-edit-profile>Edit profile</button>
-          <a href="#/messages" class="btn btn--ghost">Messages</a>
-          <button class="btn btn--primary" data-new-job>+ Post a job</button>
+        <div class="ap-profile-summary">
+          ${avatarHtml(session.user, { size: 64 })}
+          <div class="ap-profile-summary__main">
+            <div class="ap-profile-summary__name">${escape(session.user.company_name || session.user.full_name || "")}</div>
+            <div class="text-sm text-muted">${[session.user.city, session.user.full_name].filter(Boolean).map(escape).join(" · ")}</div>
+          </div>
+          <span class="vd-hero__badges">${verificationBadge(session.user.verification_status, "employer")}</span>
         </div>
       </div>
 
       ${verificationCardHTML()}
-      ${loadError ? `<div class="empty"><div class="empty__icon">⚠️</div><h3>Could not load your jobs</h3><p>${escape(loadError)}</p><button class="btn btn--primary mt-4" data-retry-jobs>Try again</button></div>` : jobs.length ? `
-        <p class="text-muted text-sm mb-4" data-postings-count>${postingsCountLabel()}</p>
-        <div class="grid grid--2" data-postings-grid>
-          ${jobs.map(postingCardHTML).join("")}
+      ${loadError ? "" : `<div class="vd-metrics" data-vd-metrics>${employerMetricsHTML(jobs)}</div>`}
+      <div class="vd-layout"${loadError ? ' style="grid-template-columns:minmax(0,1fr)"' : ""}>
+        <div class="vd-main">
+          <h2 class="ap-section-title"><span class="vd-disc vd-disc--sm">${icons.briefcase}</span>Job postings</h2>
+          ${loadError ? `<div class="empty">${emptyArt("alert")}<h3>Could not load your jobs</h3><p>${escape(loadError)}</p><button class="btn btn--primary mt-4" data-retry-jobs>Try again</button></div>` : jobs.length ? `
+            <p class="text-muted text-sm mb-4" data-postings-count>${postingsCountLabel()}</p>
+            <div class="ap-postings" data-postings-grid>
+              ${jobs.map(postingCardHTML).join("")}
+            </div>
+            ${postingsState.hasMore ? `<div class="text-center mt-6"><button class="btn btn--ghost" data-postings-load-more>Load more postings</button></div>` : ""}`
+            : `<div class="empty">${emptyArt()}<h3>No jobs yet</h3>
+               <p>Post your first job to start receiving applications from students near you. Every job goes through a quick admin approval before students see it.</p>
+               <button class="btn btn--primary mt-4" data-new-job>${icons.briefcase} Post your first job</button></div>`}
         </div>
-        ${postingsState.hasMore ? `<div class="text-center mt-6"><button class="btn btn--ghost" data-postings-load-more>Load more postings</button></div>` : ""}`
-        : `<div class="empty"><div class="empty__icon">📢</div><h3>No jobs yet</h3><p>Post your first job to start receiving applications.</p></div>`}
+        <aside class="vd-side" data-vd-side>${loadError ? "" : employerSideHTML(jobs)}</aside>
+      </div>
     </div>
   </section>`;
 }
 
+
+// ---- v32 vibrant presentation helpers (real data only) ----
+// Mutually exclusive posting buckets for the chart/metrics.
+function jobBucket(j) {
+  if (j.moderation_status === "rejected") return "rejected";
+  if (j.moderation_status === "pending") return "pending";
+  return j.is_active ? "published" : "closed";
+}
+const JOB_BUCKET_META = {
+  published: { label: "Published", color: "#059669" },
+  pending:   { label: "Pending approval", color: "#d97706" },
+  rejected:  { label: "Rejected", color: "#e11d48" },
+  closed:    { label: "Closed", color: "#64748b" },
+};
+const applicantsOf = (j) => j.applicant_count ?? j.applications_count ?? j.applicants_count;
+const viewsOf = (j) => j.view_count ?? j.views ?? j.views_count;
+// Sum a numeric field only when at least one posting actually carries
+// it; otherwise report absent so no metric is invented.
+function sumField(jobs, pick) {
+  let total = 0, present = false;
+  jobs.forEach(j => {
+    const v = pick(j);
+    if (v != null && Number.isFinite(Number(v))) { present = true; total += Number(v); }
+  });
+  return { total, present };
+}
+function emptyArt(kind = "briefcase") {
+  const glyph = kind === "alert"
+    ? `<path class="a-orange" d="M72 26l34 58H38z"/><path class="a-stroke" d="M72 48v16M72 74h.01"/>`
+    : `<rect class="a-indigo" x="38" y="42" width="68" height="46" rx="10"/>
+       <path d="M56 42v-6a8 8 0 0 1 8-8h16a8 8 0 0 1 8 8v6" fill="none" stroke="#7c3aed" stroke-width="6"/>
+       <path class="a-stroke" d="M38 62h68M66 62v7h12v-7"/>`;
+  return `<svg class="vd-art" viewBox="0 0 144 112" aria-hidden="true" focusable="false">
+    <circle class="a-soft" cx="72" cy="56" r="50"/>
+    <circle class="a-amber" cx="24" cy="30" r="7" opacity=".85"/>
+    <circle class="a-cyan" cx="122" cy="82" r="6" opacity=".85"/>
+    <circle class="a-teal" cx="116" cy="24" r="4.5"/>
+    <path class="a-line" d="M18 96h108" fill="none"/>
+    ${glyph}
+  </svg>`;
+}
+function employerMetricsHTML(jobs) {
+  const counts = { published: 0, pending: 0, rejected: 0, closed: 0 };
+  jobs.forEach(j => { counts[jobBucket(j)]++; });
+  const applicants = sumField(jobs, applicantsOf);
+  const views = sumField(jobs, viewsOf);
+  const total = postingsState.total != null ? postingsState.total : jobs.length;
+  const loadedNote = postingsState.hasMore
+    ? `Breakdown from ${jobs.length} loaded postings`
+    : "Across all your postings";
+  const fourth = applicants.present
+    ? { cls: "vd-metric--violet", disc: "vd-disc--violet", icon: icons.users,
+        label: "Applicants", value: applicants.total, sub: loadedNote }
+    : views.present
+      ? { cls: "vd-metric--violet", disc: "vd-disc--violet", icon: icons.eye,
+          label: "Job views", value: views.total, sub: loadedNote }
+      : { cls: "vd-metric--violet", disc: "vd-disc--violet", icon: icons.alert,
+          label: "Needs attention", value: counts.pending + counts.rejected,
+          sub: "Pending or rejected postings" };
+  const cards = [
+    { cls: "", disc: "", icon: icons.briefcase, label: "Total postings",
+      value: total, sub: postingsState.hasMore ? `${jobs.length} loaded so far` : "Every job you have posted" },
+    { cls: "vd-metric--teal", disc: "vd-disc--teal", icon: icons.check, label: "Published",
+      value: counts.published, sub: "Live for students to apply" },
+    { cls: "vd-metric--orange", disc: "vd-disc--orange", icon: icons.clock, label: "Pending approval",
+      value: counts.pending, sub: "Waiting for admin review" },
+    fourth,
+  ];
+  return cards.map(c => `
+    <div class="stat vd-metric ${c.cls}"><span class="vd-disc ${c.disc}">${c.icon}</span><div>
+      <div class="stat__label">${escape(c.label)}</div>
+      <div class="stat__value">${escape(c.value)}</div>
+      <div class="vd-metric__sub">${escape(c.sub)}</div></div></div>`).join("");
+}
+function employerSideHTML(jobs) {
+  const counts = { published: 0, pending: 0, rejected: 0, closed: 0 };
+  jobs.forEach(j => { counts[jobBucket(j)]++; });
+  const order = ["published", "pending", "rejected", "closed"].filter(k => counts[k]);
+  const partial = postingsState.hasMore
+    || (postingsState.total != null && postingsState.total > jobs.length);
+  let chart;
+  if (!jobs.length) {
+    chart = `<div class="vd-chart-empty">${emptyArt()}
+      <p>No postings yet, so there is nothing to chart. Post your first job and its status will show up here.</p>
+      <button class="btn btn--primary btn--sm" data-new-job>${icons.briefcase} Post a job</button></div>`;
+  } else {
+    let acc = 0;
+    const segments = order.map(k => {
+      const from = (acc / jobs.length) * 100;
+      acc += counts[k];
+      const to = (acc / jobs.length) * 100;
+      return `${JOB_BUCKET_META[k].color} ${from.toFixed(2)}% ${to.toFixed(2)}%`;
+    }).join(", ");
+    const max = Math.max(...order.map(k => counts[k]));
+    chart = `
+      <div class="vd-donut-wrap">
+        <div class="vd-donut" style="background:conic-gradient(${segments})" role="img"
+             aria-label="Postings by status: ${order.map(k => `${escape(JOB_BUCKET_META[k].label)} ${counts[k]}`).join(", ")}">
+          <div class="vd-donut__center"><span class="vd-donut__num">${jobs.length}</span>
+          <span class="vd-donut__cap">Loaded postings</span></div>
+        </div>
+        <ul class="vd-legend">${order.map(k => `
+          <li><span class="vd-legend__dot" style="background:${JOB_BUCKET_META[k].color}"></span>
+          ${escape(JOB_BUCKET_META[k].label)}<span class="vd-legend__n">${counts[k]}</span></li>`).join("")}
+        </ul>
+      </div>
+      <div class="vd-bars">${order.map(k => `
+        <div><div class="vd-bar__row"><span class="vd-bar__label">${escape(JOB_BUCKET_META[k].label)}</span>
+          <span class="vd-bar__n">${counts[k]}</span></div>
+          <div class="vd-bar__track"><div class="vd-bar__fill"
+            style="width:${Math.round((counts[k] / max) * 100)}%;background:${JOB_BUCKET_META[k].color}"></div></div>
+        </div>`).join("")}
+      </div>
+      ${partial ? `<p class="vd-panel__note mt-3">Based on the ${jobs.length} postings loaded so far — load more to include the rest.</p>` : ""}`;
+  }
+
+  // Applicants-per-job bars when the API provides counts; views as
+  // the fallback. Omitted entirely when neither field is present.
+  const applicants = sumField(jobs, applicantsOf);
+  const views = sumField(jobs, viewsOf);
+  const barField = applicants.present
+    ? { pick: applicantsOf, title: "Applicants per job", unit: "applicant" }
+    : views.present
+      ? { pick: viewsOf, title: "Views per job", unit: "view" } : null;
+  let barsPanel = "";
+  if (barField && jobs.length) {
+    const rows = jobs
+      .map(j => ({ title: j.title, n: Number(barField.pick(j)) || 0 }))
+      .sort((a, b) => b.n - a.n).slice(0, 5);
+    const max = Math.max(1, ...rows.map(r => r.n));
+    const palette = ["#4f46e5", "#0d9488", "#ea580c", "#7c3aed", "#0891b2"];
+    barsPanel = `
+      <div class="vd-panel">
+        <div class="vd-panel__head"><span class="vd-disc vd-disc--sm vd-disc--teal">${icons.users}</span>
+          <div><h3 class="vd-panel__title">${escape(barField.title)}</h3>
+          <div class="vd-panel__note">Top ${rows.length} of your loaded postings</div></div></div>
+        <div class="vd-bars" style="margin-top:0">${rows.map((r, i) => `
+          <div><div class="vd-bar__row"><span class="vd-bar__label">${escape(r.title)}</span>
+            <span class="vd-bar__n">${r.n} ${escape(barField.unit)}${r.n === 1 ? "" : "s"}</span></div>
+            <div class="vd-bar__track"><div class="vd-bar__fill"
+              style="width:${Math.round((r.n / max) * 100)}%;background:${palette[i % palette.length]}"></div></div>
+          </div>`).join("")}
+        </div>
+      </div>`;
+  }
+
+  const attention = jobs.filter(j =>
+    j.moderation_status === "rejected" || j.moderation_status === "pending" || jobExpired(j));
+  const latest = [...jobs]
+    .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))
+    .slice(0, 5);
+  return `
+    <div class="vd-panel">
+      <div class="vd-panel__head"><span class="vd-disc vd-disc--sm vd-disc--violet">${icons.eye}</span>
+        <div><h3 class="vd-panel__title">Postings by status</h3>
+        <div class="vd-panel__note">Published, pending, rejected and closed</div></div></div>
+      ${chart}
+    </div>
+    ${barsPanel}
+    <div class="vd-panel">
+      <div class="vd-panel__head"><span class="vd-disc vd-disc--sm vd-disc--orange">${icons.alert}</span>
+        <div><h3 class="vd-panel__title">Needs attention</h3>
+        <div class="vd-panel__note">Pending, rejected or expired postings</div></div></div>
+      ${attention.length ? `<ul class="vd-recent">${attention.slice(0, 5).map(j => `
+        <li><span class="vd-recent__dot" style="background:${JOB_BUCKET_META[jobBucket(j)].color}"></span>
+          <div class="vd-recent__main">
+            <div class="vd-recent__title">${escape(j.title)}</div>
+            <div class="vd-recent__meta">${j.moderation_status === "rejected"
+              ? `Rejected${j.rejection_reason ? ` — ${escape(j.rejection_reason)}` : ""}`
+              : j.moderation_status === "pending" ? "Waiting for admin approval"
+              : "Deadline has passed — extend it to reopen applications"}</div>
+          </div>
+        </li>`).join("")}</ul>`
+        : `<p class="text-sm text-muted" style="margin:0">All clear — nothing pending, rejected or expired in your loaded postings.</p>`}
+    </div>
+    ${jobs.length ? `
+    <div class="vd-panel">
+      <div class="vd-panel__head"><span class="vd-disc vd-disc--sm vd-disc--teal">${icons.clock}</span>
+        <div><h3 class="vd-panel__title">Recent postings</h3>
+        <div class="vd-panel__note">Your latest job listings</div></div></div>
+      <ul class="vd-recent">${latest.map(j => `
+        <li><span class="vd-recent__dot" style="background:${JOB_BUCKET_META[jobBucket(j)].color}"></span>
+          <div class="vd-recent__main">
+            <div class="vd-recent__title">${escape(j.title)}</div>
+            <div class="vd-recent__meta">${escape(j.city || "")}${j.created_at ? ` · Posted ${escape(formatDate(j.created_at))}` : ""}${applicantsOf(j) != null ? ` · ${escape(applicantsOf(j))} applicant${Number(applicantsOf(j)) === 1 ? "" : "s"}` : ""}</div>
+          </div>
+          <span class="badge vd-pill vd-pill--${jobBucket(j)}">${escape(JOB_BUCKET_META[jobBucket(j)].label)}</span>
+        </li>`).join("")}</ul>
+    </div>` : `
+    <div class="vd-panel">
+      <div class="vd-panel__head"><span class="vd-disc vd-disc--sm">${icons.briefcase}</span>
+        <div><h3 class="vd-panel__title">How posting works</h3>
+        <div class="vd-panel__note">From draft to applicants in three steps</div></div></div>
+      <ol class="vd-steps">
+        <li><span><b>Post your job</b> — title, city, pay and shift. AI can draft the description for you.</span></li>
+        <li><span><b>Admin approval</b> — every job is reviewed before students can see it.</span></li>
+        <li><span><b>Review applicants</b> — shortlist, message and schedule interviews from here.</span></li>
+      </ol>
+    </div>`}`;
+}
+// Repaint metrics + side panels after Load more appends postings.
+function paintEmployerPanels() {
+  const metrics = document.querySelector("[data-vd-metrics]");
+  if (metrics) metrics.innerHTML = employerMetricsHTML(postingsState.jobs);
+  const side = document.querySelector("[data-vd-side]");
+  if (side) { side.innerHTML = employerSideHTML(postingsState.jobs); bind(postingsState.jobs); }
+}
 
 function postingsCountLabel() {
   return postingsState.total != null
@@ -91,39 +318,41 @@ function postingCardHTML(j) {
   const applicants = j.applicant_count ?? j.applications_count ?? j.applicants_count;
   const views = j.view_count ?? j.views ?? j.views_count;
   return `
-    <div class="card" style="${j.is_active ? '' : 'opacity: 0.6;'}">
+    <div class="card ap-posting-row ap-posting--${jobBucket(j)}" style="${j.is_active ? '' : 'opacity: 0.65;'}">
       <div class="card__head">
         <div>
           <div class="card__title">${escape(j.title)}</div>
-          <div class="text-muted text-sm">📍 ${escape(j.city)} · ${escape(j.job_type)}</div>
+          <div class="text-muted text-sm ap-meta-line">${icons.pin} ${escape(j.city)} · ${escape(j.job_type)}</div>
         </div>
         <span class="flex gap-2" style="flex-wrap:wrap;justify-content:flex-end">
-          ${jobExpired(j) ? `<span class="badge badge--rose">Expired</span>` : ""}
-          <span class="badge ${j.moderation_status === "pending" ? "badge--amber" : j.moderation_status === "rejected" ? "badge--rose" : j.is_active ? "badge--mint" : "badge--slate"}">${j.moderation_status === "pending" ? "⏳ Pending approval" : j.moderation_status === "rejected" ? "❌ Not approved" : j.is_active ? "Active" : "Closed"}</span>
+          ${jobExpired(j) ? `<span class="badge badge--rose vd-pill vd-pill--expired">Expired</span>` : ""}
+          <span class="badge vd-pill vd-pill--${jobBucket(j)} ${j.moderation_status === "pending" ? "badge--amber" : j.moderation_status === "rejected" ? "badge--rose" : j.is_active ? "badge--mint" : "badge--slate"}">${j.moderation_status === "pending" ? "Pending" : j.moderation_status === "rejected" ? "Rejected" : j.is_active ? "Published" : "Closed"}</span>
         </span>
       </div>
       ${j.moderation_status === "pending" ? `<p class="text-sm text-muted mt-2">Waiting for admin approval — students will see this job once it is published.</p>` : ""}
       ${j.moderation_status === "rejected" && j.rejection_reason ? `<p class="text-sm mt-2" style="color:var(--c-danger)">Reason: ${escape(j.rejection_reason)}</p>` : ""}
+      ${j.category ? `<div class="flex gap-2 mt-2" style="flex-wrap:wrap"><span class="vd-cat-chip">${escape(j.category)}</span></div>` : ""}
       <div class="card__meta mt-2">
-        <span>💰 ${escape(j.payLabel)}</span>
-        ${j.shift ? `<span>⏰ ${escape(j.shift)}</span>` : ""}
-        ${j.deadline ? `<span>📅 ${jobExpired(j) ? "Deadline passed" : "Apply by"} ${escape(formatDeadline(j.deadline))}</span>` : ""}
-        ${applicants != null ? `<span>👥 ${escape(applicants)} applicant${Number(applicants) === 1 ? "" : "s"}</span>` : ""}
-        ${views != null ? `<span>👁 ${escape(views)} view${Number(views) === 1 ? "" : "s"}</span>` : ""}
+        <span class="ap-meta-line">${icons.wallet} <span class="vd-pay">${escape(j.payLabel)}</span></span>
+        ${j.created_at ? `<span class="ap-meta-line">${icons.calendar} Posted ${escape(formatDate(j.created_at))}</span>` : ""}
+        ${j.shift ? `<span class="ap-meta-line">${icons.clock} ${escape(j.shift)}</span>` : ""}
+        ${j.deadline ? `<span class="ap-meta-line">${icons.calendar} ${jobExpired(j) ? "Deadline passed" : "Apply by"} ${escape(formatDeadline(j.deadline))}</span>` : ""}
+        ${applicants != null ? `<span class="ap-meta-line">${icons.users} ${escape(applicants)} applicant${Number(applicants) === 1 ? "" : "s"}</span>` : ""}
+        ${views != null ? `<span class="ap-meta-line">${icons.eye} ${escape(views)} view${Number(views) === 1 ? "" : "s"}</span>` : ""}
       </div>
-      <div class="flex gap-2 mt-4" style="flex-wrap: wrap;">
+      <div class="flex gap-2 mt-4 ap-row-actions" style="flex-wrap: wrap;">
         ${j.moderation_status === "rejected"
-          ? `<button class="btn btn--primary btn--sm" data-edit-job="${escape(j.id)}">✏️ Edit job</button>
+          ? `<button class="btn btn--primary btn--sm" data-edit-job="${escape(j.id)}">Edit job</button>
              <button class="btn btn--soft btn--sm" data-resubmit-job="${escape(j.id)}">Resubmit for approval</button>`
           : j.moderation_status === "pending"
-            ? `<button class="btn btn--primary btn--sm" data-edit-job="${escape(j.id)}">✏️ Edit job</button>`
+            ? `<button class="btn btn--primary btn--sm" data-edit-job="${escape(j.id)}">Edit job</button>`
             : `<button class="btn btn--soft btn--sm" data-view-apps="${escape(j.id)}">View applicants</button>
-               <button class="btn btn--ghost btn--sm" data-export-csv="${escape(j.id)}" data-job-title="${escape(j.title)}">⬇ Export CSV</button>
-               <button class="btn btn--ghost btn--sm" data-edit-job="${escape(j.id)}">✏️ Edit job</button>
+               <button class="btn btn--ghost btn--sm" data-export-csv="${escape(j.id)}" data-job-title="${escape(j.title)}">Export CSV</button>
+               <button class="btn btn--ghost btn--sm" data-edit-job="${escape(j.id)}">Edit job</button>
                <button class="btn btn--ghost btn--sm" data-toggle-job="${escape(j.id)}">
                  ${j.is_active ? "Close Job" : "Reopen Job"}
                </button>`}
-        ${jobExpired(j) ? `<button class="btn btn--primary btn--sm" data-extend-job="${escape(j.id)}">📅 Extend deadline</button>` : ""}
+        ${jobExpired(j) ? `<button class="btn btn--primary btn--sm" data-extend-job="${escape(j.id)}">${icons.calendar} Extend deadline</button>` : ""}
         <button class="btn btn--ghost btn--sm" data-duplicate-job="${escape(j.id)}">Duplicate</button>
         <button class="btn btn--ghost btn--sm" data-del-job="${escape(j.id)}">Delete</button>
       </div>
@@ -136,8 +365,10 @@ function bind(jobs) {
     el.dataset.bound = "1";
     el.addEventListener("click", fn);
   };
-  once(document.querySelector("[data-new-job]"), () => openPostModal());
-  once(document.querySelector("[data-edit-profile]"), () => openEmployerProfile());
+  document.querySelectorAll("[data-new-job]").forEach(el =>
+    once(el, () => openPostModal()));
+  document.querySelectorAll("[data-edit-profile]").forEach(el =>
+    once(el, () => openEmployerProfile()));
   once(document.querySelector("[data-postings-load-more]"), async (e) => {
     const btn = e.currentTarget;
     if (btn.disabled || postingsState.loadingMore || !postingsState.hasMore) return;
@@ -158,6 +389,7 @@ function bind(jobs) {
       const count = document.querySelector("[data-postings-count]");
       if (count) count.textContent = postingsCountLabel();
       bind(postingsState.jobs);
+      paintEmployerPanels();
       if (!postingsState.hasMore) btn.remove();
       else { btn.disabled = false; btn.textContent = "Load more postings"; }
     } catch (err) {
@@ -348,17 +580,17 @@ function openPostModal(editJob = null, duplicate = false) {
   const editDeadlineExpired = !!rawEditDeadline && rawEditDeadline < deadlineMin;
   const editDeadline = editDeadlineExpired ? "" : rawEditDeadline;
   root.innerHTML = `
-    <div class="modal-backdrop" data-close>
-      <div class="modal" data-modal>
+    <div class="modal-backdrop ap-backdrop" data-close>
+      <div class="modal ap-modal" data-modal>
         <div class="modal__head">
           <h3 style="margin:0">${isEdit ? "Edit job" : duplicate ? "Duplicate job" : "Post a new job"}</h3>
-          <button class="btn btn--icon btn--ghost" data-close>✕</button>
+          <button class="btn btn--icon btn--ghost ap-close" data-close aria-label="Close">${icons.x}</button>
         </div>
 
         <!-- AI DRAFT BUTTON BANNER -->
-        <div style="background:rgba(99, 102, 241, 0.1);border:1px solid rgba(99, 102, 241, 0.2);color:var(--c-brand-text);padding:.75rem;border-radius:var(--radius-sm);font-size:.85rem;margin-bottom:1.25rem;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.5rem;">
-          <span><b>Short on time?</b> Just enter a title and let AI write the rest.</span>
-          <button type="button" class="btn btn--primary btn--sm" id="ai-draft-btn">✨ AI Auto-Fill</button>
+        <div style="background:var(--brand-50);border:1px solid var(--brand-200);color:var(--c-brand-text);padding:.75rem;border-radius:var(--radius-sm);font-size:.85rem;margin-bottom:1.25rem;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.5rem;">
+          <span><b>Short on time?</b> Enter a title and let AI draft the rest. You can edit everything before posting.</span>
+          <button type="button" class="btn btn--primary btn--sm" id="ai-draft-btn">Draft with AI</button>
         </div>
 
         <form data-job-form>
@@ -386,7 +618,7 @@ function openPostModal(editJob = null, duplicate = false) {
                 <button type="button" class="btn btn--ghost btn--sm" data-clear-deadline>Clear</button>
               </div>
               <div class="text-xs text-muted mt-1">${editDeadlineExpired
-                ? `⚠ The previous deadline (${escape(formatDeadline(rawEditDeadline))}) has passed and was cleared — pick a new future date, or leave empty for no deadline.`
+                ? `The previous deadline (${escape(formatDeadline(rawEditDeadline))}) has passed and was cleared — pick a new future date, or leave empty for no deadline.`
                 : "Applications close after this date. Leave empty for no deadline."}</div>
             </div>
           </div>
@@ -453,7 +685,7 @@ function openPostModal(editJob = null, duplicate = false) {
 
     const originalText = aiBtn.textContent;
     aiBtn.disabled = true;
-    aiBtn.textContent = "✨ Generating...";
+    aiBtn.textContent = "Generating…";
 
     // Snapshot at click time: anything the employer types/selects while
     // the AI generates must never be overwritten when the draft arrives.
@@ -605,11 +837,11 @@ function openEmployerProfile() {
   const u = session.user;
   const root = document.getElementById("modal-root");
   root.innerHTML = `
-    <div class="modal-backdrop" data-close>
-      <div class="modal" data-modal>
+    <div class="modal-backdrop ap-backdrop" data-close>
+      <div class="modal ap-modal" data-modal>
         <div class="modal__head">
           <h3 style="margin:0">Edit profile</h3>
-          <button class="btn btn--icon btn--ghost" data-close>✕</button>
+          <button class="btn btn--icon btn--ghost ap-close" data-close aria-label="Close">${icons.x}</button>
         </div>
         ${avatarSectionHTML()}
         <form data-employer-profile-form>
@@ -618,7 +850,7 @@ function openEmployerProfile() {
           <div class="field"><label>City</label><input class="input" name="city" required maxlength="80" value="${escape(u.city || "")}" list="city-suggestions" />${cityDatalist()}</div>
           <div class="field"><label>Phone</label><input class="input" name="phone" maxlength="30" value="${escape(u.phone || "")}" /></div>
           <div class="field"><label>About your business</label><textarea class="textarea" name="bio" maxlength="2000">${escape(u.bio || "")}</textarea></div>
-          ${u.verification_status === "verified" ? `<p class="text-sm" style="color:var(--accent-600)">⚠ Changing your name or company name removes your verified badge — you will need to submit verification again.</p>` : ""}
+          ${u.verification_status === "verified" ? `<p class="text-sm" style="color:var(--accent-600)">Changing your name or company name removes your verified badge — you will need to submit verification again.</p>` : ""}
           <div class="flex gap-2" style="justify-content:flex-end;margin-top:1rem">
             <button type="button" class="btn btn--ghost" data-close>Cancel</button>
             <button type="submit" class="btn btn--primary" data-save-employer-profile>Save changes</button>
@@ -712,16 +944,16 @@ function applicantRowHTML(a, job) {
       <td>
         <div style="display:flex;align-items:center;gap:.5rem">${avatarHtml({id:a.student_id,has_avatar:a.student_has_avatar,name:a.student_name},{size:32})}<div style="font-weight:600;color:var(--c-text)">${escape(a.student_name || `Student #${a.student_id}`)} ${verificationBadge(a.student_verification_status, "student")}</div></div>
         <div class="text-xs text-muted" style="margin-top:.15rem">
-          ${a.student_city ? `📍 ${escape(a.student_city)}` : ""}
-          ${a.student_experience ? ` · ⏰ ${escape(a.student_experience)}` : ""}
+          ${a.student_city ? `${escape(a.student_city)}` : ""}
+          ${a.student_experience ? ` · ${escape(a.student_experience)}` : ""}
         </div>
-        ${a.interview_at && a.status !== "rejected" && a.status !== "withdrawn" ? `<div class="text-xs mt-1" style="color:var(--c-brand-text);font-weight:600">📅 Interview: ${escape(formatInterviewPKT(a.interview_at))}${location ? `<div class="text-muted" style="font-weight:400">📍 ${safeLinkHtml(location, escape)}</div>` : ""}${a.interview_note ? `<div class="text-muted" style="font-weight:400;white-space:pre-wrap;word-break:break-word">${escape(a.interview_note)}</div>` : ""}${response ? `<div class="text-muted" style="font-weight:400">Response: ${escape(response.replace(/_/g, " "))}</div>` : ""}</div>` : ""}
+        ${a.interview_at && a.status !== "rejected" && a.status !== "withdrawn" ? `<div class="text-xs mt-1" style="color:var(--c-brand-text);font-weight:600">Interview: ${escape(formatInterviewPKT(a.interview_at))}${location ? `<div class="text-muted" style="font-weight:400">${safeLinkHtml(location, escape)}</div>` : ""}${a.interview_note ? `<div class="text-muted" style="font-weight:400;white-space:pre-wrap;word-break:break-word">${escape(a.interview_note)}</div>` : ""}${response ? `<div class="text-muted" style="font-weight:400">Response: ${escape(response.replace(/_/g, " "))}</div>` : ""}</div>` : ""}
       </td>
       <td><span class="badge badge--brand">${escape(matchScoreLabel(a.match_score))}</span></td>
       <td>
         ${a.status === "withdrawn"
-          ? `<span class="badge badge--slate">withdrawn</span>`
-          : `<select class="select" data-status="${escape(a.id)}" style="padding:.35rem .5rem;font-size:.8rem">
+          ? `<span class="badge badge--slate vd-pill vd-pill--withdrawn">withdrawn</span>`
+          : `<select class="select vd-status--${escape(a.status)}" data-status="${escape(a.id)}" style="padding:.35rem .5rem;font-size:.8rem">
           ${["pending","shortlisted","rejected","hired"].map(st => `<option ${st === a.status ? "selected" : ""}>${st}</option>`).join("")}
         </select>`}
       </td>
@@ -761,18 +993,18 @@ async function openApplicants(jobId, jobs) {
     : `${apps.filter(a => a.status !== "withdrawn").length}${page.hasMore ? "+" : ""}`;
 
   root.innerHTML = `
-    <div class="modal-backdrop" data-close>
-      <div class="modal" data-modal style="width:min(100%,900px)">
+    <div class="modal-backdrop ap-backdrop" data-close>
+      <div class="modal ap-modal" data-modal style="width:min(100%,900px)">
         <div class="modal__head">
           <div>
             <h3 style="margin:0">Applicants (<span data-applicants-count>${escape(totalLabel)}</span>)</h3>
             <div class="text-muted text-sm">${escape(job?.title || "")}</div>
           </div>
           <div class="flex gap-2" style="flex-wrap:wrap">
-            <button class="btn btn--ghost btn--sm" data-export-csv-modal>⬇ Export CSV</button>
-            <button class="btn btn--ghost btn--sm" data-resumes-zip>⬇ Resumes ZIP</button>
-            <button class="btn btn--primary btn--sm" data-auto-shortlist="${escape(jobId)}">✨ Auto-Shortlist Top 10</button>
-            <button class="btn btn--icon btn--ghost" data-close>✕</button>
+            <button class="btn btn--ghost btn--sm" data-export-csv-modal>Export CSV</button>
+            <button class="btn btn--ghost btn--sm" data-resumes-zip>Resumes ZIP</button>
+            <button class="btn btn--primary btn--sm" data-auto-shortlist="${escape(jobId)}">Auto-shortlist top 10</button>
+            <button class="btn btn--icon btn--ghost ap-close" data-close aria-label="Close">${icons.x}</button>
           </div>
         </div>
         ${apps.length ? `
@@ -788,7 +1020,7 @@ async function openApplicants(jobId, jobs) {
               <span class="text-xs text-muted" data-bulk-count></span>
             </span>
           </div>
-          <div class="table-wrap">
+          <div class="table-wrap ap-table">
             <table>
               <thead><tr>
                 <th><input type="checkbox" data-bulk-select-all aria-label="Select all applicants" /></th>
@@ -1088,7 +1320,7 @@ async function openApplicants(jobId, jobs) {
     if (btn.disabled) return;
     const originalText = btn.textContent;
     btn.disabled = true;
-    btn.textContent = "✨ Shortlisting…";
+    btn.textContent = "Shortlisting…";
     try {
       const res = await employerVM.autoShortlist(jobId);
       toast.success(res?.message || `${res?.shortlisted ?? 0} new applicant(s) shortlisted.`);
@@ -1108,11 +1340,11 @@ async function openApplicants(jobId, jobs) {
 function interviewButtonsHTML(a) {
   if (a.status === "withdrawn" || a.status === "rejected" || a.status === "hired") return "";
   if (a.interview_at) {
-    return `<button class="btn btn--soft btn--sm" data-interview-schedule="${escape(a.id)}">📅 Reschedule interview</button>
+    return `<button class="btn btn--soft btn--sm" data-interview-schedule="${escape(a.id)}">${icons.calendar} Reschedule interview</button>
             <button class="btn btn--ghost btn--sm" data-interview-cancel="${escape(a.id)}">Cancel interview</button>`;
   }
   if (a.status === "pending" || a.status === "shortlisted") {
-    return `<button class="btn btn--soft btn--sm" data-interview-schedule="${escape(a.id)}">📅 Schedule interview</button>`;
+    return `<button class="btn btn--soft btn--sm" data-interview-schedule="${escape(a.id)}">${icons.calendar} Schedule interview</button>`;
   }
   return "";
 }
@@ -1146,14 +1378,14 @@ function openInterviewModal(a, jobId, jobs) {
   const root = document.getElementById("modal-root");
   const rescheduling = !!a.interview_at;
   root.innerHTML = `
-    <div class="modal-backdrop" data-close>
-      <div class="modal" data-modal style="width:min(100%,520px)">
+    <div class="modal-backdrop ap-backdrop" data-close>
+      <div class="modal ap-modal" data-modal style="width:min(100%,520px)">
         <div class="modal__head">
           <div>
             <h3 style="margin:0">${rescheduling ? "Reschedule interview" : "Schedule interview"}</h3>
             <div class="text-muted text-sm">${escape(a.student_name || `Student #${a.student_id}`)}</div>
           </div>
-          <button class="btn btn--icon btn--ghost" data-close>✕</button>
+          <button class="btn btn--icon btn--ghost ap-close" data-close aria-label="Close">${icons.x}</button>
         </div>
         ${rescheduling ? `<p class="text-sm">Current: <b>${escape(formatInterviewPKT(a.interview_at))}</b></p>` : ""}
         <form data-interview-form>
@@ -1248,8 +1480,8 @@ function openInterviewModal(a, jobId, jobs) {
 function openProfileModal(a) {
   const root = document.getElementById("modal-root");
   root.innerHTML = `
-    <div class="modal-backdrop" data-close>
-      <div class="modal" data-modal style="width:min(100%,640px)">
+    <div class="modal-backdrop ap-backdrop" data-close>
+      <div class="modal ap-modal" data-modal style="width:min(100%,640px)">
         <div class="modal__head">
           <div>
             <h3 style="margin:0">${escape(a.student_name || `Student #${a.student_id}`)}</h3>
@@ -1257,7 +1489,7 @@ function openProfileModal(a) {
               Applied ${escape(formatDate(a.created_at))} · Match ${escape(matchScoreLabel(a.match_score))}
             </div>
           </div>
-          <button class="btn btn--icon btn--ghost" data-close>✕</button>
+          <button class="btn btn--icon btn--ghost ap-close" data-close aria-label="Close">${icons.x}</button>
         </div>
 
         <div class="grid grid--2" style="gap:.75rem">
@@ -1308,8 +1540,8 @@ function openProfileModal(a) {
         <h4 class="mt-6 mb-2" style="font-size:.95rem">Resume / CV</h4>
         ${a.student_has_resume
           ? `<div class="flex gap-2" style="flex-wrap:wrap">
-               <button type="button" class="btn btn--primary" data-open-resume="${escape(a.id)}" style="display:inline-flex">📄 Open Resume</button>
-               <button type="button" class="btn btn--ghost" data-download-resume="${escape(a.id)}" style="display:inline-flex">⬇ Download CV</button>
+               <button type="button" class="btn btn--primary" data-open-resume="${escape(a.id)}" style="display:inline-flex">${icons.doc} Open resume</button>
+               <button type="button" class="btn btn--ghost" data-download-resume="${escape(a.id)}" style="display:inline-flex">Download CV</button>
              </div>`
           : `<div class="empty" style="padding:1.25rem"><p style="margin:0;font-size:.9rem">This applicant hasn't uploaded a resume yet.</p></div>`}
 

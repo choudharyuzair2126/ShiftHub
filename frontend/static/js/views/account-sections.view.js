@@ -1,4 +1,5 @@
 import { session, captureSession, isSessionCurrent, isSameUser } from "../core/store.js";
+import { icons } from "../core/icons.js";
 import { toast } from "../core/toast.js";
 import { api } from "../core/api.js";
 import { authVM } from "../viewmodels/auth.vm.js";
@@ -17,7 +18,7 @@ function escape(s) {
   }[c]));
 }
 
-const sectionStyle = "margin-top:1.5rem;padding-top:1.5rem;border-top:1px dashed var(--c-border)";
+const sectionStyle = "margin-top:1.5rem;padding-top:1.5rem;border-top:1px solid var(--c-border)";
 
 // ---------------------------------------------------------------- avatar
 // Profile photo: preview (photo or initials), choose -> compress in
@@ -31,7 +32,7 @@ export function avatarSectionHTML() {
 function avatarSectionInner() {
   const u = session.user || {};
   return `
-    <h4 style="margin:0 0 .75rem">Profile photo</h4>
+    <h4 class="ap-account-title">Profile photo</h4>
     <div class="flex gap-2" style="align-items:center;flex-wrap:wrap">
       <span data-avatar-preview style="display:inline-flex;line-height:0">${avatarHtml({
         id: u.id, has_avatar: !!u.has_avatar,
@@ -186,7 +187,7 @@ export function emailPrefsHTML() {
   const prefs = session.user?.email_prefs || {};
   return `
   <div style="${sectionStyle}" data-email-prefs>
-    <h4 style="margin:0 0 .75rem">Email preferences</h4>
+    <h4 class="ap-account-title">Email preferences</h4>
     ${EMAIL_PREFS.map(([key, label, hint]) => `
     <label class="flex gap-2" style="align-items:flex-start;cursor:pointer;margin-bottom:.75rem">
       <input type="checkbox" data-email-pref="${key}" ${prefs[key] === false ? "" : "checked"}
@@ -244,12 +245,12 @@ function emailSectionInner() {
   const u = session.user || {};
   const pending = (u.pending_email || "").trim();
   return `
-    <h4 style="margin:0 0 .75rem">Email address</h4>
+    <h4 class="ap-account-title">Email address</h4>
     <div class="text-sm" style="margin-bottom:.75rem">Current email:
       <b style="word-break:break-all">${escape(u.email || "")}</b></div>
     ${pending ? `
     <div class="card" style="background:var(--c-bg-soft);padding:1rem;border:1px solid var(--c-border)">
-      <p class="text-sm" style="margin:0 0 .5rem">⏳ Email change pending — we sent a
+      <p class="text-sm" style="margin:0 0 .5rem">Email change pending — we sent a
         confirmation link to <b style="word-break:break-all">${escape(pending)}</b>.
         Check that new inbox (and spam) and click the link to finish.
         Your login email stays <b style="word-break:break-all">${escape(u.email || "")}</b>
@@ -352,10 +353,10 @@ export function bindEmailChange(root) {
 export function securitySectionHTML() {
   return `
   <div style="${sectionStyle}" data-security-section>
-    <h4 style="margin:0 0 .75rem">Security &amp; your data</h4>
+    <h4 class="ap-account-title">Security &amp; your data</h4>
     <div class="flex gap-2" style="flex-wrap:wrap">
       <button type="button" class="btn btn--ghost btn--sm" data-logout-everywhere>Log out everywhere else</button>
-      <button type="button" class="btn btn--ghost btn--sm" data-export-data>⬇ Download my data</button>
+      <button type="button" class="btn btn--ghost btn--sm" data-export-data>Download my data</button>
     </div>
     <div class="text-xs text-muted mt-1">Log out everywhere else signs out every other device/session; this one stays signed in.
       Download my data exports your ShiftHub account data as a file.</div>
@@ -417,7 +418,7 @@ export function dangerZoneHTML() {
   return `
   <div style="${sectionStyle}" data-danger-zone>
     <div style="border:1px solid var(--c-danger);border-radius:var(--radius-sm);padding:1rem">
-      <h4 style="margin:0 0 .5rem;color:var(--c-danger)">⚠ Danger zone — delete my account</h4>
+      <h4 class="ap-danger-title">Danger zone — delete my account</h4>
       <p class="text-sm" style="margin:0 0 .75rem">Deleting your account is
         <b>permanent and cannot be undone</b>. Your profile, jobs, applications,
         messages and verification records will all be permanently deleted.</p>
@@ -430,7 +431,7 @@ export function dangerZoneHTML() {
         Permanently delete my account</button>
     </div>
     <div style="border:1px solid var(--c-border);border-radius:var(--radius-sm);padding:1rem;margin-top:1rem">
-      <h4 style="margin:0 0 .5rem">Deactivate my account</h4>
+      <h4 class="ap-account-title">Deactivate my account</h4>
       <p class="text-sm" style="margin:0 0 .75rem">Deactivation hides your account and signs you out.
         Your data is kept — sign in again any time to reactivate.</p>
       <div class="field"><label>Your password</label>
@@ -544,9 +545,9 @@ export async function confirmEmailChangeView(ctx) {
   if (!result.ok) {
     const signedIn = !!session.user;
     return `
-    <div class="auth-wrap"><div class="auth-card" style="max-width:520px">
+    <div class="auth-wrap ap-auth"><div class="auth-card ap-auth-card ap-auth-card--notice" style="max-width:520px">
       <div class="text-center mb-4">
-        <div style="font-size:3.25rem;line-height:1;margin-bottom:.5rem">⚠️</div>
+        <div class="ap-auth-icon ap-auth-icon--danger" aria-hidden="true">${icons.alert}</div>
         <h2>Email change not confirmed</h2>
         <p class="text-muted text-sm" style="margin-top:.5rem">${escape(result.message || "Invalid or expired email-change link.")}</p>
         <p class="text-muted text-sm">The link may have expired or already been used.
@@ -571,9 +572,9 @@ export async function confirmEmailChangeView(ctx) {
   const sameUser = current && Number(current.id) === Number(confirmed.id);
   if (!sameUser) {
     return `
-    <div class="auth-wrap"><div class="auth-card" style="max-width:520px">
+    <div class="auth-wrap ap-auth"><div class="auth-card ap-auth-card ap-auth-card--notice" style="max-width:520px">
       <div class="text-center mb-4">
-        <div style="font-size:3.25rem;line-height:1;margin-bottom:.5rem">✅</div>
+        <div class="ap-auth-icon" aria-hidden="true">${icons.check}</div>
         <h2>Email updated</h2>
         <p class="text-muted text-sm" style="margin-top:.5rem">The login email for that account is now<br>
           <b style="color:var(--c-text);word-break:break-all">${escape(confirmed.email || "")}</b></p>
@@ -598,9 +599,9 @@ export async function confirmEmailChangeView(ctx) {
     : u.is_deactivated ? "Reactivate account"
     : u.role === "admin" ? "Open Admin Panel" : "Go to Dashboard";
   return `
-  <div class="auth-wrap"><div class="auth-card" style="max-width:520px">
+  <div class="auth-wrap ap-auth"><div class="auth-card ap-auth-card ap-auth-card--notice" style="max-width:520px">
     <div class="text-center mb-4">
-      <div style="font-size:3.25rem;line-height:1;margin-bottom:.5rem">✅</div>
+      <div class="ap-auth-icon" aria-hidden="true">${icons.check}</div>
       <h2>Email updated</h2>
       <p class="text-muted text-sm" style="margin-top:.5rem">Your ShiftHub login email is now<br>
         <b style="color:var(--c-text);word-break:break-all">${escape(u.email || "")}</b></p>
@@ -615,9 +616,9 @@ export async function confirmEmailChangeView(ctx) {
 export function deactivatedView() {
   const u = session.user || {};
   return `
-  <div class="auth-wrap"><div class="auth-card" style="max-width:520px">
+  <div class="auth-wrap ap-auth"><div class="auth-card ap-auth-card ap-auth-card--notice" style="max-width:520px">
     <div class="text-center mb-4">
-      <div style="font-size:3.25rem;line-height:1;margin-bottom:.5rem">💤</div>
+      <div class="ap-auth-icon" aria-hidden="true">${icons.ban}</div>
       <h2>Your account is deactivated</h2>
       <p class="text-muted text-sm" style="margin-top:.5rem">
         ${u.email ? `The account for <b style="color:var(--c-text)">${escape(u.email)}</b> is deactivated.` : "This account is deactivated."}
