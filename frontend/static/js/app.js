@@ -4,7 +4,6 @@ import { session, captureSession, isSessionCurrent } from "./core/store.js";
 import { EVENTS, on } from "./core/events.js";
 import { accountStatusRedirect, SUSPENDED_ALLOWED_PATHS } from "./core/format.js";
 import { toast } from "./core/toast.js";
-import { icons } from "./core/icons.js";
 import { authVM } from "./viewmodels/auth.vm.js";
 import { setChatRefresh, chatVM } from "./viewmodels/chat.vm.js";
 
@@ -203,7 +202,7 @@ function navHTML() {
   return `
   <header class="nav">
     <div class="container nav__inner">
-      <a href="${isSuspended() ? "#/suspended" : "#/"}" class="brand"><span class="brand__mark">S</span> <span class="brand__word">Shift<span class="brand__accent">Hub</span></span></a>
+      <a href="${isSuspended() ? "#/suspended" : "#/"}" class="brand"><span class="brand__mark">S</span> ShiftHub</a>
       <nav class="nav__links">
         ${isSuspended() ? `<a class="nav__link ${isActive("/suspended")}" href="#/suspended">Account status</a>` : u?.is_deactivated ? `<a class="nav__link ${isActive("/deactivated")}" href="#/deactivated">Reactivate account</a>` : u && u.role === "admin" ? `<a class="nav__link ${isActive("/admin")}" href="#/admin">Admin Panel</a>` : `
         <a class="nav__link ${isActive("/jobs")}" href="#/jobs">Jobs</a>
@@ -212,14 +211,14 @@ function navHTML() {
       </nav>
       <div class="nav__spacer"></div>
       <div class="nav__actions">
-        <button class="btn btn--icon btn--ghost nav__theme" data-theme-toggle title="Toggle theme" aria-label="Toggle theme"></button>
+        <button class="btn btn--icon btn--ghost" data-theme-toggle title="Toggle theme">🌙</button>
         
         <div id="notif-bell-root">${isSuspended() || u?.is_deactivated ? "" : renderNotificationBell(unreadNotifCount)}</div>
 
         ${u ? `
           <div class="flex items-center gap-2">
             <a href="${isSuspended() ? "#/suspended" : u.is_deactivated ? "#/deactivated" : u.role === "admin" ? "#/admin" : "#/dashboard"}"
-               class="flex items-center gap-2 nav__user" style="color:inherit;text-decoration:none" title="${escape(u.full_name)}">
+               class="flex items-center gap-2" style="color:inherit;text-decoration:none" title="${escape(u.full_name)}">
               ${avatarHtml(u, { size: 32 })}
               <span class="text-sm text-soft" style="display:inline">${escape(u.full_name)}</span>
             </a>
@@ -250,12 +249,12 @@ function footerHTML() {
   return `
   <footer class="footer">
     <div class="container footer__grid">
-      <div class="footer__col footer__col--brand"><div class="brand mb-2"><span class="brand__mark">S</span> <span class="brand__word">Shift<span class="brand__accent">Hub</span></span></div><p class="text-sm footer__tagline">Part-time jobs for students, posted by local businesses and checked by our team before they go live.</p></div>
-      <div class="footer__col footer__col--product"><div class="footer__title">Product</div><ul class="footer__list">${productLinks}</ul></div>
-      <div class="footer__col footer__col--company"><div class="footer__title">Company</div><ul class="footer__list"><li><a href="#/about">About</a></li><li><a href="#/contact">Contact</a></li><li><a href="#/privacy">Privacy Policy</a></li></ul></div>
-      <div class="footer__col footer__col--contact"><div class="footer__title">Get in touch</div><ul class="footer__list"><li><a href="#/contact">Contact Us form</a></li><li><span class="text-sm footer__loc">Sahiwal, Pakistan</span></li></ul></div>
+      <div><div class="brand mb-2"><span class="brand__mark">S</span> ShiftHub</div><p class="text-sm" style="max-width:280px">City-based part-time jobs for students, powered by AI.</p></div>
+      <div><div class="footer__title">Product</div><ul class="footer__list">${productLinks}</ul></div>
+      <div><div class="footer__title">Company</div><ul class="footer__list"><li><a href="#/about">About</a></li><li><a href="#/contact">Contact</a></li><li><a href="#/privacy">Privacy Policy</a></li></ul></div>
+      <div><div class="footer__title">Get in touch</div><ul class="footer__list"><li><a href="#/contact">Contact Us form</a></li><li><span class="text-sm text-muted">Sahiwal, Pakistan</span></li></ul></div>
     </div>
-    <div class="container footer__bottom"><span>© ${new Date().getFullYear()} ShiftHub. All rights reserved.</span><span>For students and local employers.</span></div>
+    <div class="container footer__bottom"><span>© ${new Date().getFullYear()} ShiftHub. All rights reserved.</span><span>Built with ♥ for students.</span></div>
   </footer>`;
 }
 
@@ -298,7 +297,7 @@ async function render() {
   } catch (err) {
     if (seq !== renderSeq) return; // a newer navigation already won
     html = `<div class="container section"><div class="empty">
-      <div class="empty__icon">${icons.alert}</div><h3>Something went wrong</h3>
+      <div class="empty__icon">⚠️</div><h3>Something went wrong</h3>
       <p>${escape(err.message || "Could not load this page. The server may be waking up — please try again.")}</p>
       <button class="btn btn--primary mt-4" data-retry-render>Try again</button>
     </div></div>`;
@@ -327,7 +326,7 @@ async function render() {
   `;
 
   document.querySelectorAll("[data-theme-toggle]").forEach(btn => {
-    btn.innerHTML = document.documentElement.getAttribute("data-theme") === "dark" ? icons.sun : icons.moon;
+    btn.textContent = document.documentElement.getAttribute("data-theme") === "dark" ? "☀️" : "🌙";
     btn.addEventListener("click", toggleTheme);
   });
   document.querySelector("[data-retry-render]")?.addEventListener("click", () => render());
@@ -435,7 +434,7 @@ function toggleTheme() {
   const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
   root.setAttribute("data-theme", next);
   localStorage.setItem("sh_theme", next);
-  document.querySelectorAll("[data-theme-toggle]").forEach(b => b.innerHTML = next === "dark" ? icons.sun : icons.moon);
+  document.querySelectorAll("[data-theme-toggle]").forEach(b => b.textContent = next === "dark" ? "☀️" : "🌙");
 }
 
 let booting = true;
@@ -461,7 +460,7 @@ async function boot() {
       <div id="chat-widget-root">${renderChatWidget()}</div>
     `;
     document.querySelectorAll("[data-theme-toggle]").forEach(btn => {
-      btn.innerHTML = document.documentElement.getAttribute("data-theme") === "dark" ? icons.sun : icons.moon;
+      btn.textContent = document.documentElement.getAttribute("data-theme") === "dark" ? "☀️" : "🌙";
       btn.addEventListener("click", toggleTheme);
     });
     document.querySelectorAll("[data-logout]").forEach(b => b.addEventListener("click", handleLogout)); // nav + verify-pending buttons
@@ -473,7 +472,7 @@ async function boot() {
     try { await jobsView(); } catch (err) {
       if (bootSeq === renderSeq && !navDuringBoot) {
       const root = document.getElementById("view-root");
-      if (root) root.innerHTML = `<div class="container section"><div class="empty"><div class="empty__icon">${icons.alert}</div><h3>Could not load jobs</h3><p>${escape(err.message || "Please try again.")}</p><button class="btn btn--primary mt-4" onclick="location.reload()">Try again</button></div></div>`;
+      if (root) root.innerHTML = `<div class="container section"><div class="empty"><div class="empty__icon">⚠️</div><h3>Could not load jobs</h3><p>${escape(err.message || "Please try again.")}</p><button class="btn btn--primary mt-4" onclick="location.reload()">Try again</button></div></div>`;
       }
     }
     if (bootSeq === renderSeq && !navDuringBoot) bindJobs();

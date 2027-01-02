@@ -1,14 +1,5 @@
-/* ShiftHub design tokens — v32 vibrant.
-   Rich professional SaaS marketplace: deep indigo + blue + teal primary,
-   cyan / green / orange / violet accents on a tinted indigo ground.
-   Intentional gradients, layered indigo-tinted shadows, generous radii.
-   ALL legacy token names are kept (--forest-*, --ochre, --sand,
-   --sage-panel, --cream-panel, --cat-*, --grad-*) so older CSS follows
-   the new palette without edits. System fonts only, no dependencies. */
 :root {
   color-scheme: light;
-
-  /* Brand — indigo scale */
   --brand-50:  #eef2ff;
   --brand-100: #e0e7ff;
   --brand-200: #c7d2fe;
@@ -17,233 +8,80 @@
   --brand-500: #6366f1;
   --brand-600: #4f46e5;
   --brand-700: #4338ca;
-  --brand-800: #312e81;
-  --brand-900: #1e1b4b;
+  --brand-800: #3730a3;
+  --brand-900: #312e81;
 
-  /* Accents — teal / cyan / orange / violet / green / rose */
-  --teal-50:  #f0fdfa;
-  --teal-100: #ccfbf1;
-  --teal-300: #5eead4;
-  --teal-400: #2dd4bf;
-  --teal-500: #14b8a6;
-  --teal-600: #0d9488;
-  --teal-700: #0f766e;
-  --cyan-100: #cffafe;
-  --cyan-400: #22d3ee;
-  --cyan-500: #06b6d4;
-  --cyan-600: #0891b2;
-  --accent-50:  #fff7ed;   /* orange accent (legacy name) */
-  --accent-100: #ffedd5;
-  --accent-300: #fdba74;
-  --accent-400: #fb923c;
-  --accent-500: #f97316;
-  --accent-600: #ea580c;
-  --accent-700: #c2410c;
-  --violet-100: #ede9fe;
-  --violet-300: #c4b5fd;
-  --violet-400: #a78bfa;
-  --violet-500: #8b5cf6;
-  --violet-600: #7c3aed;
-  --violet-700: #6d28d9;
-  --green-100: #d1fae5;
-  --green-400: #34d399;
-  --green-500: #10b981;
-  --green-600: #059669;
-  --green-700: #047857;
-  --mint-400: #2dd4bf;
-  --mint-500: #14b8a6;
-  --rose-100: #ffe4e6;
-  --rose-400: #fb7185;
+  --accent-400: #fbbf24;
+  --accent-500: #f59e0b;
+  --accent-600: #d97706;
+
+  --mint-400: #34d399;
+  --mint-500: #10b981;
   --rose-500: #f43f5e;
-  --rose-600: #e11d48;
-  --pink-500: #ec4899;
-  --blue-500: #3b82f6;
-  --blue-600: #2563eb;
-  --sky-500:  #0284c7;
+  --sky-500:  #0ea5e9;
 
-  /* Surfaces & text — tinted indigo ground, white cards, deep ink text */
-  --c-bg:            #f4f6fd;
-  --c-bg-soft:       #e9edfb;
-  --c-bg-muted:      #dfe6fa;
+  --c-bg:            #ffffff;
+  --c-bg-soft:       #f8fafc;
+  --c-bg-muted:      #f1f5f9;
   --c-surface:       #ffffff;
-  --c-surface-2:     #f7f8ff;
-  --c-border:        #d9def2;
-  --c-border-strong: #b3bde4;
-  --c-text:          #161a33;
-  --c-text-soft:     #3d4468;
-  --c-text-muted:    #68709a;
+  --c-surface-2:     #f8fafc;
+  --c-border:        #e2e8f0;
+  --c-border-strong: #cbd5e1;
+
+  --c-text:          #0f172a;
+  --c-text-soft:     #334155;
+  --c-text-muted:    #64748b;
   --c-text-invert:   #ffffff;
-  --c-success:       #059669;
-  --c-warning:       #b45309;
-  --c-danger:        #dc2626;
-  --c-brand-text:    #4338ca;
-  --c-info:          #0284c7;
 
-  /* Gradients — subtle and intentional */
-  --grad-brand:   linear-gradient(135deg, #4f46e5 0%, #2563eb 55%, #0f766e 115%);
-  --grad-hero:    linear-gradient(130deg, #1e1b4b 0%, #3730a3 45%, #0f766e 110%);
-  --grad-warm:    linear-gradient(135deg, #f97316 0%, #ec4899 100%);
-  --grad-cool:    linear-gradient(135deg, #06b6d4 0%, #4f46e5 100%);
-  --grad-violet:  linear-gradient(135deg, #7c3aed 0%, #4f46e5 100%);
-  --grad-teal:    linear-gradient(135deg, #0d9488 0%, #059669 100%);
-  --grad-mesh:
-    radial-gradient(60rem 30rem at 12% -10%, rgba(99, 102, 241, .55), transparent 60%),
-    radial-gradient(50rem 26rem at 88% 0%,   rgba(20, 184, 166, .45), transparent 60%),
-    radial-gradient(42rem 24rem at 78% 110%, rgba(249, 115, 22, .32), transparent 60%),
-    linear-gradient(130deg, #1e1b4b 0%, #312e81 48%, #0f766e 115%);
-  --grad-surface: linear-gradient(180deg, #ffffff 0%, #f4f6ff 100%);
+  --c-success:  #10b981;
+  --c-warning:  #f59e0b;
+  --c-danger:   #ef4444;
+  --c-brand-text: #4338ca; /* brand-700: readable on light surfaces */
+  --c-info:     #0ea5e9;
 
-  /* Layered shadows — indigo-tinted depth, plus a brand glow */
-  --shadow-xs:   0 1px 2px rgba(30, 27, 75, .06);
-  --shadow-sm:   0 1px 3px rgba(30, 27, 75, .07), 0 4px 12px rgba(79, 70, 229, .07);
-  --shadow-md:   0 2px 6px rgba(30, 27, 75, .07), 0 10px 26px rgba(79, 70, 229, .12);
-  --shadow-lg:   0 4px 10px rgba(30, 27, 75, .08), 0 20px 44px rgba(79, 70, 229, .16);
-  --shadow-xl:   0 8px 18px rgba(30, 27, 75, .10), 0 32px 64px rgba(49, 46, 129, .22);
-  --shadow-glow: 0 6px 18px rgba(79, 70, 229, .38), 0 2px 6px rgba(37, 99, 235, .28);
-  --shadow-warm: 0 6px 18px rgba(249, 115, 22, .36), 0 2px 6px rgba(236, 72, 153, .24);
-  --ring:        0 0 0 3px rgba(99, 102, 241, .32);
+  --grad-hero:    linear-gradient(135deg, #6366f1 0%, #8b5cf6 50%, #ec4899 100%);
+  --grad-brand:   linear-gradient(135deg, var(--brand-600), var(--brand-400));
+  --grad-surface: linear-gradient(180deg, #ffffff, #f8fafc);
 
-  /* Radii */
-  --radius-xs:   6px;
-  --radius-sm:   9px;
-  --radius-md:   12px;
-  --radius-lg:   16px;
-  --radius-xl:   22px;
-  --radius-2xl:  28px;
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, .05);
+  --shadow-sm: 0 2px 8px rgba(15, 23, 42, .06);
+  --shadow-md: 0 8px 24px rgba(15, 23, 42, .08);
+  --shadow-lg: 0 20px 40px rgba(15, 23, 42, .12);
+  --shadow-xl: 0 30px 60px rgba(79, 70, 229, .18);
+  --ring:      0 0 0 3px rgba(99, 102, 241, .18);
+
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-xl: 28px;
   --radius-pill: 999px;
 
-  /* Legacy names — remapped onto the vibrant palette */
-  --forest-deep: #1e1b4b;
-  --forest-band: #3730a3;
-  --ochre:       #f97316;
-  --ochre-soft:  #ffedd5;
-  --sand:        #fef3c7;
-  --sage-panel:  #d7f5ee;
-  --cream-panel: #fff7ed;
-  --cat-cafe:       #ea580c;
-  --cat-restaurant: #e11d48;
-  --cat-retail:     #2563eb;
-  --cat-tutoring:   #0d9488;
-  --cat-delivery:   #d97706;
-  --cat-office:     #7c3aed;
-  --cat-events:     #db2777;
-  --cat-general:    #64748b;
+  --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-body:    "Inter", system-ui, sans-serif;
 
-  --font-display: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --font-body:    system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --container: 1200px;
-  --nav-h: 66px;
+  --nav-h: 68px;
 }
 
-/* Dark theme — deep indigo-navy surfaces, same vibrant accents.
-   Brand 800/900 stay light enough to read as text on dark surfaces;
-   600/700 remain saturated fills for buttons and active pills. */
 [data-theme="dark"] {
   color-scheme: dark;
+  --c-bg:            #0b1020;
+  --c-bg-soft:       #0f172a;
+  --c-bg-muted:      #1e293b;
+  --c-surface:       #111827;
+  --c-surface-2:     #0f172a;
+  --c-border:        #1f2937;
+  --c-border-strong: #334155;
 
-  --brand-50:  #1c2044;
-  --brand-100: #232859;
-  --brand-200: #2e3570;
-  --brand-300: #818cf8;
-  --brand-400: #a5b4fc;
-  --brand-500: #818cf8;
-  --brand-600: #6366f1;
-  --brand-700: #4f46e5;
-  --brand-800: #a5b4fc;
-  --brand-900: #e0e7ff;
+  --c-text:          #f1f5f9;
+  --c-text-soft:     #cbd5e1;
+  --c-text-muted:    #94a3b8;
+  --c-danger:        #f87171; /* lighter red: readable on dark surfaces */
+  --c-brand-text:    #a5b4fc; /* brand-300: readable on dark surfaces */
 
-  --teal-50:  #0c2b28;
-  --teal-100: #0f3a35;
-  --teal-300: #5eead4;
-  --teal-400: #2dd4bf;
-  --teal-500: #14b8a6;
-  --teal-600: #0d9488;
-  --teal-700: #2dd4bf;
-  --cyan-100: #0b3040;
-  --cyan-400: #22d3ee;
-  --cyan-500: #06b6d4;
-  --cyan-600: #22d3ee;
-  --accent-50:  #331d0c;
-  --accent-100: #452a12;
-  --accent-300: #fdba74;
-  --accent-400: #fb923c;
-  --accent-500: #f97316;
-  --accent-600: #fb923c;
-  --accent-700: #fdba74;
-  --violet-100: #2a1f52;
-  --violet-300: #c4b5fd;
-  --violet-400: #a78bfa;
-  --violet-500: #8b5cf6;
-  --violet-600: #7c3aed;
-  --violet-700: #c4b5fd;
-  --green-100: #0d3325;
-  --green-400: #34d399;
-  --green-500: #10b981;
-  --green-600: #34d399;
-  --green-700: #6ee7b7;
-  --mint-400: #2dd4bf;
-  --mint-500: #14b8a6;
-  --rose-100: #3d1220;
-  --rose-400: #fb7185;
-  --rose-500: #f43f5e;
-  --rose-600: #fb7185;
-  --pink-500: #f472b6;
-  --blue-500: #60a5fa;
-  --blue-600: #3b82f6;
-  --sky-500:  #38bdf8;
-
-  --c-bg:            #0d1024;
-  --c-bg-soft:       #12162f;
-  --c-bg-muted:      #1a1f42;
-  --c-surface:       #171b3a;
-  --c-surface-2:     #1e2347;
-  --c-border:        #2c3260;
-  --c-border-strong: #454e8a;
-  --c-text:          #eef0ff;
-  --c-text-soft:     #c3c8ec;
-  --c-text-muted:    #9298c4;
-  --c-text-invert:   #ffffff;
-  --c-success:       #34d399;
-  --c-warning:       #fbbf24;
-  --c-danger:        #fb7185;
-  --c-brand-text:    #a5b4fc;
-  --c-info:          #38bdf8;
-
-  --grad-brand:   linear-gradient(135deg, #6366f1 0%, #2563eb 55%, #0d9488 115%);
-  --grad-hero:    linear-gradient(130deg, #141236 0%, #312e81 48%, #0f766e 115%);
-  --grad-warm:    linear-gradient(135deg, #f97316 0%, #db2777 100%);
-  --grad-cool:    linear-gradient(135deg, #0891b2 0%, #6366f1 100%);
-  --grad-violet:  linear-gradient(135deg, #8b5cf6 0%, #6366f1 100%);
-  --grad-teal:    linear-gradient(135deg, #0d9488 0%, #059669 100%);
-  --grad-mesh:
-    radial-gradient(60rem 30rem at 12% -10%, rgba(99, 102, 241, .50), transparent 60%),
-    radial-gradient(50rem 26rem at 88% 0%,   rgba(20, 184, 166, .38), transparent 60%),
-    radial-gradient(42rem 24rem at 78% 110%, rgba(249, 115, 22, .26), transparent 60%),
-    linear-gradient(130deg, #100e2e 0%, #26215e 48%, #0b4f47 115%);
-  --grad-surface: linear-gradient(180deg, #1b2044 0%, #171b3a 100%);
-
-  --shadow-xs:   0 1px 2px rgba(0, 0, 0, .35);
-  --shadow-sm:   0 1px 3px rgba(0, 0, 0, .40), 0 4px 14px rgba(0, 0, 0, .30);
-  --shadow-md:   0 2px 6px rgba(0, 0, 0, .42), 0 12px 28px rgba(0, 0, 0, .38);
-  --shadow-lg:   0 4px 10px rgba(0, 0, 0, .45), 0 22px 46px rgba(0, 0, 0, .48);
-  --shadow-xl:   0 8px 18px rgba(0, 0, 0, .50), 0 34px 66px rgba(0, 0, 0, .55);
-  --shadow-glow: 0 6px 20px rgba(99, 102, 241, .50), 0 2px 8px rgba(37, 99, 235, .38);
-  --shadow-warm: 0 6px 20px rgba(249, 115, 22, .42), 0 2px 8px rgba(219, 39, 119, .30);
-  --ring:        0 0 0 3px rgba(129, 140, 248, .45);
-
-  --forest-deep: #0a0c20;
-  --forest-band: #312e81;
-  --ochre:       #fb923c;
-  --ochre-soft:  #452a12;
-  --sand:        #33270f;
-  --sage-panel:  #0f2e2b;
-  --cream-panel: #2a1f52;
-  --cat-cafe:       #fb923c;
-  --cat-restaurant: #fb7185;
-  --cat-retail:     #60a5fa;
-  --cat-tutoring:   #2dd4bf;
-  --cat-delivery:   #fbbf24;
-  --cat-office:     #a78bfa;
-  --cat-events:     #f472b6;
-  --cat-general:    #94a3b8;
+  --grad-surface: linear-gradient(180deg, #111827, #0b1020);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, .35);
+  --shadow-lg: 0 20px 40px rgba(0, 0, 0, .45);
+  --shadow-xl: 0 30px 60px rgba(99, 102, 241, .25);
 }
