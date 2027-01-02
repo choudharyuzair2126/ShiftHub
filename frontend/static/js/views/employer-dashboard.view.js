@@ -701,13 +701,10 @@ const APPLICANTS_PAGE_SIZE = 20;
 let applicantsState = { offset: 0, hasMore: false, total: null, loadingMore: false };
 
 function applicantRowHTML(a, job) {
-  const searchText = [a.student_name, a.student_city, a.student_email,
-    ...(Array.isArray(a.student_skills) ? a.student_skills : [])]
-    .filter(Boolean).join(" ").toLowerCase();
   const location = a.interview_location || a.location || "";
   const response = a.interview_response || a.interview_status || "";
   return `
-    <tr data-applicant-row="${escape(a.id)}" data-row-status="${escape(a.status)}" data-search="${escape(searchText)}">
+    <tr data-applicant-row="${escape(a.id)}">
       <td>${a.status === "withdrawn" ? "" : `<input type="checkbox" data-bulk-select="${escape(a.id)}" aria-label="Select applicant" />`}</td>
       <td>
         <div style="display:flex;align-items:center;gap:.5rem">${avatarHtml({id:a.student_id,has_avatar:a.student_has_avatar,name:a.student_name},{size:32})}<div style="font-weight:600;color:var(--c-text)">${escape(a.student_name || `Student #${a.student_id}`)} ${verificationBadge(a.student_verification_status, "student")}</div></div>
@@ -933,7 +930,6 @@ async function openApplicants(jobId, jobs) {
       }
     }
   };
-  const applyApplicantFilter = () => { /* server-filtered: nothing to hide client-side */ };
   root.querySelector("[data-applicant-search]")?.addEventListener("input", (e) => {
     applicantQuery.q = e.currentTarget.value.trim();
     clearTimeout(searchTimer);
@@ -1024,7 +1020,6 @@ async function openApplicants(jobId, jobs) {
             const row = root.querySelector(`[data-applicant-row="${cached.id}"]`);
             if (row) row.outerHTML = applicantRowHTML(cached, job);
             bindRows();
-            applyApplicantFilter();
           }
           toast.success("Status updated");
         } catch (e) {

@@ -103,16 +103,6 @@ function showingHTML(shown, total, hasMore, noun) {
     ? `Showing ${shown} of ${total} ${noun}`
     : `Showing ${shown} ${noun}${hasMore ? "+" : ""}`}</p>`;
 }
-// Client-side text filter over already-loaded rows/cards.
-function bindTextFilter(inputEl, container, rowSelector) {
-  inputEl?.addEventListener("input", () => {
-    const q = inputEl.value.trim().toLowerCase();
-    container.querySelectorAll(rowSelector).forEach(row => {
-      row.style.display = !q || row.textContent.toLowerCase().includes(q) ? "" : "none";
-    });
-  });
-}
-
 export async function adminDashboardView() {
   if (!session.user) { setTimeout(() => { window.location.hash = "#/login"; }, 0); return `<div class="container section"><p>Redirecting…</p></div>`; }
   if (session.user.role !== "admin") {

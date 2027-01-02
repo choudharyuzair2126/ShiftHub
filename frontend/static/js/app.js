@@ -30,6 +30,8 @@ const router = new Router();
 let unreadNotifCount = 0;
 let notifPollInterval = null;
 let renderSeq = 0;
+let lastRenderedPath = null; // route of last painted page, for scroll handling
+if ("scrollRestoration" in history) history.scrollRestoration = "manual";
 
 const isAdmin = () => session.user?.role === "admin";
 const isSuspended = () => !!session.user?.is_suspended;
@@ -41,7 +43,7 @@ const SUSPENDED_PATHS = SUSPENDED_ALLOWED_PATHS;
 const adminBlockedPath = (path) => isAdmin() && (path === "/dashboard" || path === "/jobs" || path.startsWith("/jobs/") || path.startsWith("/employers/") || path === "/messages");
 
 const PUBLIC_ROUTES = ["/", "/login", "/register", "/forgot", "/reset", "/verify", "/verify-pending", "/about", "/contact", "/privacy", "/confirm-email-change"];
-const isPublicPath = (path) => PUBLIC_ROUTES.includes(path) || path.startsWith("/jobs") || path.startsWith("/employers/");
+const isPublicPath = (path) => PUBLIC_ROUTES.includes(path) || path === "/jobs" || path.startsWith("/jobs/") || path.startsWith("/employers/");
 
 const routes = {
   "/": homeView,
@@ -165,12 +167,15 @@ async function refreshCurrentView() {
   if (!LIVE_REFRESH_PATHS(path) || !session.user) return;
   const cap = captureSession();
   const seq = ++renderSeq; // invalidate any slower in-flight render
-  const scrollY = window.scrollY;
   let html;
   try { ({ html } = await router.resolve()); } catch { return; }
   if (seq !== renderSeq || router.current().path !== path || !isSessionCurrent(cap)) return;
   const root = document.getElementById("view-root");
   if (!root) return;
+  // Capture scroll only now, just before the swap: capturing before
+  // the await would yank the user back to where they were when the
+  // refresh started if they scrolled while it loaded.
+  const scrollY = window.scrollY;
   if (path === "/jobs") {
     // Keep the filter form node (typing/focus); swap results only,
     // same as render() does for the jobs page.
@@ -312,6 +317,7 @@ async function render() {
     const currentResults = document.getElementById("jobs-results");
     if (freshResults && currentResults) {
       currentResults.innerHTML = freshResults.innerHTML;
+      lastRenderedPath = path; // same page: keep scroll where the user is
       bindJobs();
       if (session.user) startNotificationPolling(); else stopNotificationPolling();
       return;
@@ -324,6 +330,14 @@ async function render() {
     ${footerHTML()}
     <div id="chat-widget-root">${isSuspended() || session.user?.is_deactivated ? "" : renderChatWidget()}</div>
   `;
+
+  // New page opens at the top. Without this the browser keeps the
+  // previous page's scroll position, so e.g. View job from far down
+  // the jobs list landed mid-page on Similar jobs. Same-route
+  // re-renders (fake hashchange after a dashboard action, live
+  // refresh) keep the user's place.
+  if (path !== lastRenderedPath) window.scrollTo(0, 0);
+  lastRenderedPath = path;
 
   document.querySelectorAll("[data-theme-toggle]").forEach(btn => {
     btn.textContent = document.documentElement.getAttribute("data-theme") === "dark" ? "☀️" : "🌙";
@@ -475,6 +489,7 @@ async function boot() {
       if (root) root.innerHTML = `<div class="container section"><div class="empty"><div class="empty__icon">⚠️</div><h3>Could not load jobs</h3><p>${escape(err.message || "Please try again.")}</p><button class="btn btn--primary mt-4" onclick="location.reload()">Try again</button></div></div>`;
       }
     }
+    lastRenderedPath = "/jobs";
     if (bootSeq === renderSeq && !navDuringBoot) bindJobs();
   } else {
     await render();

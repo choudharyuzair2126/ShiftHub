@@ -1,4 +1,4 @@
-# ShiftHub — Updated 2 January 2027 (FINAL v39)
+# ShiftHub — Updated 2 January 2027 (FINAL v40)
 Verification system + Admin Panel + all bug fixes + admin creation via
 environment variables (no Render shell needed). If this line is at the top,
 you have the latest code.

@@ -3,7 +3,6 @@ import { session } from "./store.js";
 export class Router {
   constructor() {
     this.handlers = new Map();
-    window.addEventListener("hashchange", () => {});
   }
   on(path, handler) { this.handlers.set(path, handler); return this; }
   navigate(path) { window.location.hash = path.startsWith("#") ? path : `#${path}`; }
