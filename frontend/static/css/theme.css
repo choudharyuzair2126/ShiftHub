@@ -52,7 +52,11 @@
   --radius-lg: 10px;
   --radius-xl: 12px;
   --radius-pill: 999px;
-  --font-display: Georgia, "Iowan Old Style", Charter, "Times New Roman", serif;
+  --font-display: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --forest-deep:#0f3527; --forest-band:#14402f; --ochre:#d9a441; --ochre-soft:#f3e3bd;
+  --sand:#f6ecd7; --sage-panel:#e3eee2; --cream-panel:#fbf3df;
+  --cat-cafe:#b07f2e; --cat-restaurant:#b3502e; --cat-retail:#3e6b7e; --cat-tutoring:#2b6249;
+  --cat-delivery:#8a5a2b; --cat-office:#5b5f7a; --cat-events:#9a4a63; --cat-general:#6b756c;
   --font-body: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --container: 1180px;
   --nav-h: 62px;
@@ -86,6 +90,8 @@
   --c-brand-text: #9cc7ae;
   --c-info:     #8fb4c4;
   --grad-hero:    #0e241b;
+  --forest-deep:#0a241a; --forest-band:#0e2f22; --ochre:#e0af52; --ochre-soft:#4a3a18;
+  --sand:#2b2517; --sage-panel:#1d2f24; --cream-panel:#2a2415;
   --grad-brand:   var(--brand-600);
   --grad-surface: var(--c-surface);
   --shadow-md: 0 4px 14px rgba(0, 0, 0, .35);

@@ -31,6 +31,7 @@ function escape(s) {
   }[c]));
 }
 
+const AVATAR_COLORS=["#1f4d39","#b07f2e","#3e6b7e","#b3502e","#5b5f7a","#9a4a63","#2b6249","#8a5a2b"];
 function displayName(u) {
   return String(
     u.company_name || u.company || u.full_name || u.name || u.employer_name || ""
@@ -55,7 +56,7 @@ export function avatarHtml(user, { size = 40, version } = {}) {
     : "";
   return `<span class="avatar" data-avatar-user="${escape(id ?? "")}" role="img" aria-label="${escape(name || "Avatar")}"
     title="${escape(name)}"
-    style="position:relative;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;width:${px}px;height:${px}px;border-radius:50%;background:var(--brand-700);color:var(--c-text-invert);font-family:var(--font-body);font-weight:700;font-size:${fontSize}px;overflow:hidden;vertical-align:middle">${escape(initialsOf(name))}${img}</span>`;
+    style="position:relative;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;width:${px}px;height:${px}px;border-radius:50%;background:${AVATAR_COLORS[[...name].reduce((a,c)=>a+c.charCodeAt(0),0)%AVATAR_COLORS.length]};color:var(--c-text-invert);font-family:var(--font-body);font-weight:700;font-size:${fontSize}px;overflow:hidden;vertical-align:middle">${escape(initialsOf(name))}${img}</span>`;
 }
 
 const AVATAR_TARGET_BYTES = 100 * 1024;

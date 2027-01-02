@@ -463,7 +463,7 @@ export function jobCardHTML(j) {
   const expired = isJobExpired(j);
   const deadline = deadlineHtml(j);
   return `
-    <article class="card card--hover job-card${expired ? " job-card--expired" : ""}">
+    <article class="card card--hover job-card${expired ? " job-card--expired" : ""}" data-category="${escape(String(j.category || "general").toLowerCase().replace(/[^a-z]/g, ""))}">
       <div class="card__head">
         <div class="job-card__who">
           ${avatarHtml(j, { size: 40 })}
@@ -473,7 +473,7 @@ export function jobCardHTML(j) {
             <div class="job-card__badge">${verificationBadge(j.employer_verification_status)}</div>
           </div>
         </div>
-        <span class="badge badge--brand">${escape(j.job_type || "Part-time")}</span>
+        <span>${j.category ? `<span class="badge badge--cat">${escape(j.category)}</span> ` : ""}<span class="badge badge--brand">${escape(j.job_type || "Part-time")}</span></span>
       </div>
       ${j.description ? `<p class="job-card__desc">${escape(truncate(j.description, 140))}</p>` : ""}
       <ul class="job-card__facts">

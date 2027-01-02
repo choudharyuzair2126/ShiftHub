@@ -313,3 +313,20 @@ img { max-width: 100%; display: block; }
     transition-duration: .01ms !important;
   }
 }
+
+/* ---- v30 rich layer: stronger brand, flat colour only ---- */
+body{background:var(--c-bg)}
+h1,h2,h3,h4{font-weight:800;letter-spacing:-.02em}
+h2{font-size:clamp(1.5rem,3.5vw,2rem)}
+a{text-underline-offset:3px}
+.nav{border-bottom:3px solid var(--brand-700);box-shadow:0 2px 10px rgba(18,53,39,.08)}
+.brand{font-weight:800;font-size:1.25rem;letter-spacing:-.02em}
+.brand__mark{background:var(--forest-band);box-shadow:inset 0 -3px 0 var(--ochre);width:36px;height:36px;font-size:1.1rem}
+.nav__link{font-weight:600}
+.nav__link.is-active{background:var(--brand-700);color:#f7f5ee;box-shadow:inset 0 -3px 0 var(--ochre)}
+[data-theme="dark"] .nav__link.is-active{background:var(--brand-600);color:#0e1a13}
+.footer{background:var(--forest-deep);border-top:4px solid var(--ochre);color:#e9e4d2;margin-top:0}
+.footer .brand,.footer__title{color:#fbf6e6}
+.footer p,.footer__list a{color:#cfd8c8}
+.footer__list a:hover{color:var(--ochre)}
+.footer__bottom{border-top-color:rgba(247,245,238,.18);color:#aebba8}

@@ -57,7 +57,7 @@ export function homeView() {
     <div class="container hero__grid">
       <div>
         <div class="pg-eyebrow">Part-time work for students</div>
-        <h1>Work that fits around your classes.</h1>
+        <h1>Work that fits around your <span class="hl">classes</span>.</h1>
         <p class="hero__lead">ShiftHub lists part-time jobs from local businesses — cafes, shops, tuition centres, offices — in your own city, with the shift hours and pay stated up front. Every job is checked by an admin before it appears here, and employers who have verified their business carry a badge you can see before you apply.</p>
         <div class="hero__cta">
           ${heroCTAs()}
@@ -101,7 +101,8 @@ export function homeView() {
   <section class="home-section home-section--soft">
     <div class="container">
       <div class="home-audiences">
-        <div class="home-audience">
+        <div class="home-audience home-audience--student">
+          <div class="home-audience__disc" aria-hidden="true">${icons.users}</div>
           <h3>If you are a student</h3>
           <p>Most part-time work is found by walking shop to shop or through word of mouth. Here you can see what is actually open near you, and when the shifts are, before you spend a bus fare.</p>
           <ul>
@@ -116,7 +117,8 @@ export function homeView() {
               ? `<a href="#/suspended" class="btn btn--primary btn--sm">Go to account status</a>`
               : `<a href="#/jobs" class="btn btn--primary btn--sm">Browse jobs</a>`}
         </div>
-        <div class="home-audience">
+        <div class="home-audience home-audience--business">
+          <div class="home-audience__disc" aria-hidden="true">${icons.briefcase}</div>
           <h3>If you run a local business</h3>
           <p>Cafes, shops and tuition centres often need someone for a few hours a day, and students nearby are looking for exactly that. Post the shift once instead of putting a notice in the window.</p>
           <ul>
@@ -171,7 +173,7 @@ export function homeView() {
 function step(n, title, desc) {
   return `
   <li class="home-step">
-    <div class="home-step__n">${n}</div>
+    <div class="home-step__n" aria-label="${n}">${n.replace("Step ","")}</div>
     <h3>${title}</h3>
     <p>${desc}</p>
   </li>`;

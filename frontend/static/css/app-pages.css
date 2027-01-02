@@ -330,3 +330,21 @@
   .ap-stats { grid-template-columns: 1fr; }
   .ap-dash-head .btn { flex: 1 1 auto; }
 }
+
+/* ---- v30 rich layer ---- */
+.ap-dash-title{font-weight:800;letter-spacing:-.02em}
+.ap-section-title{font-weight:800;border-left:4px solid var(--ochre);padding-left:.6rem}
+.ap-page .card{border-color:var(--c-border-strong)}
+.ap-job-card{border-left:5px solid var(--brand-600)}
+.ap-job-card[data-category="cafe"]{border-left-color:var(--cat-cafe)}
+.ap-job-card[data-category="restaurant"]{border-left-color:var(--cat-restaurant)}
+.ap-job-card[data-category="retail"]{border-left-color:var(--cat-retail)}
+.ap-job-card[data-category="tutoring"]{border-left-color:var(--cat-tutoring)}
+.ap-job-card[data-category="delivery"]{border-left-color:var(--cat-delivery)}
+.ap-job-card[data-category="office"]{border-left-color:var(--cat-office)}
+.ap-job-card[data-category="events"]{border-left-color:var(--cat-events)}
+.ap-auth-side{background-color:var(--forest-band);color:#f4f0e0;
+ background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='56'%3E%3Ccircle cx='6' cy='6' r='2' fill='%23ffffff' fill-opacity='.09'/%3E%3C/svg%3E")}
+.ap-auth-side h1,.ap-auth-side h2,.ap-auth-side p,.ap-auth-side li,.ap-auth-side__title{color:#f4f0e0}
+
+.chat-fab{background:var(--brand-700);box-shadow:0 4px 0 var(--forest-deep),0 10px 22px rgba(18,53,39,.3);border:2px solid var(--ochre)}
