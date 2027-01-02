@@ -294,3 +294,25 @@ img { max-width: 100%; display: block; }
   .table-wrap { border-radius: var(--radius-md); }
   th, td { padding: .6rem .75rem; font-size: .8rem; }
 }
+/* ---- Polish pass (v28 look unchanged, small refinements) ---- */
+h1, h2, h3 { line-height: 1.2; text-wrap: balance; }
+p { text-wrap: pretty; }
+img { height: auto; }
+::selection { background: var(--brand-200); color: var(--brand-900); }
+[data-theme="dark"] ::selection { background: var(--brand-700); color: #fff; }
+:focus-visible { outline: 2px solid var(--brand-500); outline-offset: 2px; }
+.btn, .input, .select { min-height: 42px; }
+.btn--sm { min-height: 34px; }
+.btn:disabled { opacity: .65; }
+tbody tr { transition: background .15s ease; }
+tbody tr:hover td { background: var(--c-bg-soft); }
+.table-wrap { -webkit-overflow-scrolling: touch; }
+* { scrollbar-width: thin; scrollbar-color: var(--c-border-strong) transparent; }
+@media (max-width: 640px) {
+  .nav__link, .btn--icon { min-height: 44px; }
+  .btn--icon { min-width: 44px; }
+  .footer__list a { display: inline-block; padding: .25rem 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}

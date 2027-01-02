@@ -72,10 +72,10 @@
   white-space: nowrap;
 }
 .badge--brand  { background: var(--brand-50); color: var(--brand-700); }
-.badge--mint   { background: rgba(16,185,129,.12); color: var(--mint-500); }
-.badge--amber  { background: rgba(245,158,11,.15); color: var(--accent-600); }
-.badge--rose   { background: rgba(244,63,94,.12); color: var(--rose-500); }
-.badge--sky    { background: rgba(14,165,233,.12); color: var(--sky-500); }
+.badge--mint   { background: rgba(16,185,129,.12); color: #047857; }
+.badge--amber  { background: rgba(245,158,11,.15); color: #b45309; }
+.badge--rose   { background: rgba(244,63,94,.12); color: #be123c; }
+.badge--sky    { background: rgba(14,165,233,.12); color: #0369a1; }
 .badge--slate  { background: var(--c-bg-muted); color: var(--c-text-soft); }
 [data-theme="dark"] .badge--brand { background: rgba(99,102,241,.18); color: var(--brand-300); }
 [data-theme="dark"] .badge--amber { background: rgba(245,158,11,.18); color: var(--accent-400); }
